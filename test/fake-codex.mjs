@@ -21,7 +21,7 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
   const { id, method, params, result } = JSON.parse(line)
   if (method === 'initialize') out({ id, result: {} })
   if (method === 'model/list') out({ id, result: { data: [{ model: 'm1', displayName: 'M1', isDefault: true, defaultReasoningEffort: 'low', supportedReasoningEfforts: [{ reasoningEffort: 'low' }, { reasoningEffort: 'high' }] }, { model: 'm2', displayName: 'M2', isDefault: false, defaultReasoningEffort: 'high', supportedReasoningEfforts: [] }, { model: 'm3', hidden: true, supportedReasoningEfforts: [] }], nextCursor: null } })
-  if (method === 'config/read') out({ id, result: { config: {} } })
+  if (method === 'config/read') out({ id, result: { config: process.env.FAKE_CODEX_SUMMARY ? { model_reasoning_summary: process.env.FAKE_CODEX_SUMMARY } : {} } })
   if (method === 'account/rateLimits/read') out({ id, result: { rateLimits: { primary: { usedPercent: 12, windowDurationMins: 300, resetsAt: 1000 }, secondary: { usedPercent: 3, windowDurationMins: 10080, resetsAt: null } } } })
   if (method === 'thread/start' || method === 'thread/resume') desk = params.config?.['mcp_servers.orio'] ?? null
   if (method === 'thread/start') out({ id, result: { thread: { id: 't1' } } })
@@ -44,9 +44,20 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
     // 計画が了承されたら、書かれていた道具を使う
     if (text.includes('あとで:')) { later = text.split('あとで:')[1]; return say('[[PLAN]]\n頼みます') }
     if (later && text.includes('了承')) { const tool = later; later = ''; return void useDesk(`道具:${tool}`) }
-    if (text.includes('判定は')) return say(params.approvalsReviewer ?? 'なし')
+    if (text.includes('要約は')) return say(params.summary ?? 'なし')
+    if (text.includes('判定は'))return say(params.approvalsReviewer ?? 'なし')
     if (text.includes('道具:')) return void useDesk(text)
     if (text.includes('落ちて')) process.exit(3)
+    if (text.includes('進捗サンプル')) {
+      const plan = ['調査', '実装', '確認'].map((step, i) => ({ step, status: ['completed', 'inProgress', 'pending'][i] }))
+      const report = (plan, turnId = 'u1') => out({ method: 'turn/plan/updated', params: { threadId: 't1', turnId, plan } })
+      out({ method: 'turn/started', params: { threadId: 't1', turn: { id: 'u1' } } })
+      report(plan)
+      report([], 'old-turn')
+      if (text.includes('保留')) return
+      if (text.includes('空にする')) report([])
+      return say(text.includes('段階です') ? '[[PLAN]]\nここを直します' : '完了')
+    }
     if (text.includes('待って')) return
     if (text.includes('images')) return say(`[[ANSWER]]\n${params.input.filter((x) => x.type === 'localImage').length}枚`)
     if (text.includes('思考して')) {

@@ -10,7 +10,10 @@ import { checkRule, childEnv, ClaudeAdapter, CodexAdapter, commandRisk, Desk, de
 
 const temp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'orio-test-')))
 const hubs = []
-after(() => { for (const hub of hubs) hub.close(); fs.rmSync(temp, { recursive: true, force: true }) })
+after(async () => {
+  for (const hub of hubs) hub.close()
+  await fs.promises.rm(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 20 })
+})
 const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
 
 function setup(name, claudeQuery, painter, claudeWaits = []) {

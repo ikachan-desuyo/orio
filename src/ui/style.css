@@ -105,9 +105,9 @@ svg.i{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.7;stro
 .command-items{margin:2px 0 0 11px;padding-left:8px;border-left:1px solid var(--line)}
 .thought > summary{align-items:center;min-height:28px}.thought summary::-webkit-details-marker{display:none}
 .thought > summary > .i{flex:none;width:14px;height:14px;align-self:center}.thought[open] > summary > .i{transform:rotate(90deg)}
-.thought > p{margin:6px 0 0 22px}
+.thought.flat{display:flex;gap:8px;align-items:center;min-height:28px;padding:2px 4px 2px 26px}.thought.flat b{font-weight:500;color:var(--ink);white-space:nowrap}
 .thought-text{margin:6px 0 0 22px;padding:8px 10px;border-left:2px solid var(--line);color:var(--mute);font:13px/1.6 "Yu Gothic UI",sans-serif;white-space:pre-wrap;overflow-wrap:anywhere;max-height:420px;overflow:auto}
-.phone .thought > summary{min-height:42px}
+.phone .thought > summary,.phone .thought.flat{min-height:42px}
 .command-items summary{align-items:center;min-height:28px}
 .phone .command-group summary{min-height:42px}
 .bad{color:#f0a099}
@@ -127,10 +127,31 @@ svg.i{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.7;stro
 .q input{width:100%;margin-top:6px;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:8px 12px}
 .note{color:var(--mute);white-space:pre-wrap;overflow-wrap:anywhere}.note.error{color:var(--ink);background:color-mix(in srgb,#ff6a5a 17%,var(--bg));border-radius:8px;padding:9px 12px}
 .now{color:var(--mute);display:flex;gap:9px;align-items:center}
-.dot{width:8px;height:8px;border-radius:4px;background:var(--ac);animation:p 1.3s ease-in-out infinite;flex:none}@keyframes p{50%{opacity:.25}}
-@media(prefers-reduced-motion:reduce){.dot{animation:none}}
+.dot{width:8px;height:8px;border-radius:4px;background:var(--ac);animation:p 1.2s ease-in-out infinite;flex:none;will-change:opacity,transform}@keyframes p{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.15;transform:scale(.8)}}
+/* 動きを減らす設定のときも、進行中だと分かるように、大きさは変えずにゆっくり明滅だけ残す */
+@media(prefers-reduced-motion:reduce){.dot{animation:q 2s ease-in-out infinite}@keyframes q{50%{opacity:.35}}}
 
 .comp{padding:0 18px 16px}
+.step-meter{display:inline-flex;align-items:center;gap:7px;color:var(--ac);font-variant-numeric:tabular-nums;white-space:nowrap}
+.step-meter progress{appearance:none;-webkit-appearance:none;width:clamp(34px,11vw,100px);height:4px;border:0;border-radius:4px;background:var(--line);overflow:hidden}
+.step-meter progress::-webkit-progress-bar{background:var(--line);border-radius:4px}
+.step-meter progress::-webkit-progress-value{background:var(--ac);border-radius:4px}
+.step-meter progress::-moz-progress-bar{background:var(--ac);border-radius:4px}
+.task .step-meter{display:flex;width:min(100%,140px);margin-top:3px;font-size:11px}
+.task .step-meter progress{flex:1;min-width:0;height:2px}
+.task-progress{max-width:860px;margin:0 auto 6px;border:1px solid var(--line);border-radius:8px;background:var(--pane);font-size:13px}
+.task-progress summary{display:flex;align-items:center;gap:8px;min-height:34px;padding:4px 9px;cursor:pointer;border-radius:7px}
+.task-progress summary::-webkit-details-marker{display:none}
+.task-progress summary:hover{background:var(--soft)}
+.task-progress summary>.i{flex:none;width:14px;height:14px;color:var(--ac)}
+.task-progress[open] summary>.i{transform:rotate(90deg)}
+.step-heading,.task-progress .step-meter{flex:none;white-space:nowrap}
+.step-current{min-width:0;color:var(--mute);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.task-progress ul{margin:0;padding:5px 9px 7px;max-height:min(26vh,15rem);overflow:auto;list-style:none;border-top:1px solid var(--line)}
+.task-progress li{display:flex;align-items:baseline;gap:8px;padding:2px 0;overflow-wrap:anywhere;color:var(--mute)}
+.task-progress li.doing{color:var(--ink);font-weight:600}
+.step-mark{flex:none;width:14px;text-align:center}
+.task-progress li:is(.done,.doing) .step-mark{color:var(--ac)}
 .comp>.box{max-width:860px;margin:auto;border:1px solid var(--line);border-radius:12px;background:var(--pane);padding:10px}
 .box:focus-within{border-color:var(--mute)}
 .box .shots{padding:6px 4px 10px}

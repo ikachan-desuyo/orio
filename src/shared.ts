@@ -79,6 +79,7 @@ export interface ThoughtItem extends Base {
 export type Item = UserItem | TextItem | ToolItem | ThoughtItem | PlanItem | ApprovalItem | QuestionItem | NoticeItem
 
 export type Status = 'idle' | 'running' | 'waiting'
+export interface ProgressStep { text: string; status: 'pending' | 'doing' | 'done' }
 /** 作業。中に、AIとの会話であるタスクをいくつも持てる */
 export interface Work { id: string; folder: string; title: string; createdAt: number }
 /** タスク。1つのAIとの1つの会話 */
@@ -93,6 +94,8 @@ export interface SessionMeta {
   createdAt: number; updatedAt: number
   status: Status
   activity: string
+  /** AIから届いた、今の依頼の手順 */
+  progress?: ProgressStep[]
   /** 今の依頼を始めた時刻。動いていなければ 0 か無い */
   runningSince?: number
   /** ほかのタスクをまとめる役 */

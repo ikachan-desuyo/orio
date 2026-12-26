@@ -3,8 +3,9 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import readline from 'node:readline'
+import { normalizeProgress } from '../progress.mts'
 import type { Limit, ModelInfo, Risk } from '../shared.ts'
-import { clip, GO_AHEAD, PLAN_PROMPT, stripMark, type Adapter, type Run } from './adapter.ts'
+import { clip, GO_AHEAD, PLAN_PROMPT, reportProgress, stripMark, type Adapter, type Run } from './adapter.ts'
 import { DESK, deskCall } from './desk.ts'
 import { commandRisk, fileRisk } from './risk.ts'
 import { childEnv, findTool } from './tools.ts'
@@ -153,7 +154,7 @@ export class GeminiAdapter implements Adapter {
         sink.thought(thought.key, thought.text.trimStart())
       }
       else if (x.sessionUpdate === 'tool_call' || x.sessionUpdate === 'tool_call_update') tool(x)
-      else if (x.sessionUpdate === 'plan') { const step = x.entries?.find((e: Json) => e.status === 'in_progress'); if (step) sink.activity(step.content) }
+      else if (x.sessionUpdate === 'plan') reportProgress(sink, normalizeProgress(x.entries, 'content'))
     }
     const permit = async (params: Json): Promise<Json> => {
       const options: Json[] = params.options ?? []

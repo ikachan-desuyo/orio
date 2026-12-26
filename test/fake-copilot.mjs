@@ -23,7 +23,12 @@ const ask = (call) => new Promise((resolve) => {
 })
 
 async function answer(text) {
-  if (text.includes('了承しました')) say(`続き: 実行しました（${mode}）`)
+  if (text.includes('進捗サンプル')) {
+    const entries = ['調査', '実装', '確認'].map((content, i) => ({ content, status: ['completed', 'in_progress', 'pending'][i] }))
+    tell({ sessionUpdate: 'plan', entries })
+    if (text.includes('保留')) return
+    say('完了')
+  } else if (text.includes('了承しました')) say(`続き: 実行しました（${mode}）`)
   else if (text.includes('様子')) say(`mode=${mode} model=${model} args=${argv.join(' ')}`)
   else if (text.includes('計画して')) say('[[PLAN]]\n直します')
   else if (text.includes('書き込んで')) {

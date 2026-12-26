@@ -76,6 +76,7 @@ export class Hub implements HubApi {
     const planned = this.#afterRestart()
     // 前回の終了で途切れた作業を、動いているように見せない
     for (const meta of this.#store.sessions.values()) {
+      if (meta.progress !== undefined) { delete meta.progress; this.#store.save(meta.id) }
       // 途中だったやり取りは、勝手に再開しない
       if (!planned && (meta.inbox.length || meta.askers.length)) { Object.assign(meta, { held: meta.inbox.length > 0, askers: [] }); this.#store.save(meta.id) }
       if (meta.status === 'idle') continue
@@ -552,7 +553,7 @@ export class Hub implements HubApi {
   async stop(id: string) {
     const running = this.#running.get(id)
     if (!running) return
-    this.#patch(id, { held: true })
+    this.#patch(id, { held: true, progress: undefined })
     running.abort.abort()
     for (const answer of running.answers.values()) answer(null)
     await running.finished
@@ -935,7 +936,7 @@ export class Hub implements HubApi {
   #start(id: string, stage: Stage, text: string, images: string[]) {
     const running: Running = { stage, abort: new AbortController(), answers: new Map(), finished: Promise.resolve() }
     this.#running.set(id, running)
-    this.#patch(id, { status: 'running', activity: '始めています', runningSince: Date.now(), updatedAt: Date.now() })
+    this.#patch(id, { status: 'running', activity: '始めています', progress: undefined, runningSince: Date.now(), updatedAt: Date.now() })
     running.finished = this.#run(id, running, stage, text, images)
   }
 
@@ -967,7 +968,7 @@ export class Hub implements HubApi {
     else if (plan !== null) this.#put(id, { type: 'plan', text: plan || '（計画の本文を受け取れませんでした。もう一度頼んでください）', status: 'waiting' })
     const aborted = running.abort.signal.aborted
     const waits = plan !== null && !error && !aborted
-    this.#patch(id, { status: waits ? 'waiting' : 'idle', activity: waits ? '計画の確認待ち' : '', runningSince: 0, updatedAt: Date.now() })
+    this.#patch(id, { status: waits ? 'waiting' : 'idle', activity: waits ? '計画の確認待ち' : '', progress: undefined, runningSince: 0, updatedAt: Date.now() })
     this.#store.saveNow(id)
     // 再起動を頼んだタスクをユーザーが止めたら、再起動もやめる
     if (aborted && this.#restart?.by === id) this.#dropRestart('再起動の予約も取り消しました。')
@@ -1071,6 +1072,7 @@ export class Hub implements HubApi {
         }
       },
       activity: (activity) => { if (alive() && this.#store.get(id).status === 'running') this.#patch(id, { activity: activity.slice(0, 80) }) },
+      progress: (steps) => { if (alive()) this.#patch(id, { progress: steps.length ? steps : undefined }) },
       notice: (text) => { if (text && alive()) this.#put(id, { type: 'notice', level: 'info', text }) },
       approve: async (request) => {
         if (!alive()) return 'no'

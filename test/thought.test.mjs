@@ -146,6 +146,24 @@ test('Codex: 思考の要約を段落ごとに受け取り、要約が無いも�
   assert.equal(session.items.at(-1).text, '計画の本文')
 })
 
+test('Codex: 思考の要約を頼む。自分の設定で決めているときと、ほかのサービスにつないでいるときは頼まない', async (t) => {
+  const fake = (env) => () => ({ file: process.execPath, args: [path.resolve('test/fake-codex.mjs')], env: { ...process.env, ...env } })
+  const host = { name: 'つなぎ先', async models() { return [{ id: 'm1', label: 'M1', efforts: [], standard: true }] }, async thread() { return {} }, explain: (x) => x, async spent() {} }
+  const { hub, folder } = setup(t, {
+    codex: new CodexAdapter(fake({}), 300),
+    claude: new CodexAdapter(fake({ FAKE_CODEX_SUMMARY: 'detailed' }), 300),
+    gemini: new CodexAdapter(fake({}), 300, host),
+  })
+  const reply = async (agent) => {
+    const { id } = hub.createSession(folder, agent, 'ask')
+    await hub.send(id, '要約は')
+    return (await settled(hub, id)).items.at(-1).text
+  }
+  assert.equal(await reply('codex'), 'auto')
+  assert.equal(await reply('claude'), 'なし')
+  assert.equal(await reply('gemini'), 'なし')
+})
+
 test('Claude: 思考のまとまりを逐次受け取り、終わりの知らせで閉じる', async (t) => {
   const query = ({ prompt }) => {
     const run = (async function* () {

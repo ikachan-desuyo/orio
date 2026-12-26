@@ -11,7 +11,13 @@ const end = (stopReason = 'end_turn') => write({ id: prompt, result: { stopReaso
 const file = (name) => ({ rawInput: { Path: path.resolve(name) }, locations: [{ path: `/${path.resolve(name)}` }] })
 
 async function answer(text) {
-  if (text.includes('了承しました')) say('続き: 実行しました')
+  if (text.includes('進捗サンプル')) {
+    const entries = ['調査', '実装', '確認'].map((content, i) => ({ content, status: ['completed', 'in_progress', 'pending'][i] }))
+    tell({ sessionUpdate: 'plan', entries })
+    if (text.includes('保留')) return
+    if (text.includes('空にする')) tell({ sessionUpdate: 'plan', entries: [] })
+    say('完了')
+  } else if (text.includes('了承しました')) say('続き: 実行しました')
   else if (text.includes('教えて')) {
     tell({ sessionUpdate: 'tool_call', toolCallId: 'r', name: 'read_file', kind: 'read', status: 'in_progress', title: 'File a.txt', ...file('a.txt') })
     tell({ sessionUpdate: 'tool_call_update', toolCallId: 'r', kind: 'read', status: 'completed', rawOutput: 'hello' })

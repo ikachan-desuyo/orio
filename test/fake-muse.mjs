@@ -25,7 +25,12 @@ async function turn(turnId, text) {
     { choiceId: 'allow_always', decision: 'allow', scope: 'localPersistent', label: 'Always allow in this workspace' },
     { choiceId: 'reject', decision: 'reject', scope: 'once', label: 'Reject' },
   ]
-  if (text.includes('了承しました')) say(`続き: ${profile}/${mode}`)
+  if (text.includes('進捗サンプル')) {
+    const items = ['調査', '実装', '取りやめ', '確認'].map((text, i) => ({ text, status: ['completed', 'inProgress', 'cancelled', 'pending'][i] }))
+    note('session/todoListChanged', { sessionId: session, revision: 1, items })
+    if (text.includes('保留')) return
+    say('完了')
+  } else if (text.includes('了承しました')) say(`続き: ${profile}/${mode}`)
   else if (text.includes('様子')) say(`profile=${profile} mode=${mode}`)
   else if (text.includes('計画して')) say('[[PLAN]]\n直します')
   else if (text.includes('コマンド')) {

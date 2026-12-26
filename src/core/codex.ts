@@ -1,8 +1,9 @@
 import { execFile, spawn, spawnSync, type ChildProcess } from 'node:child_process'
 import path from 'node:path'
 import readline from 'node:readline'
+import { normalizeProgress } from '../progress.mts'
 import type { Limit, ModelInfo } from '../shared.ts'
-import { clip, GO_AHEAD, PLAN_PROMPT, span, stripMark, type Adapter, type Run } from './adapter.ts'
+import { clip, GO_AHEAD, PLAN_PROMPT, reportProgress, span, stripMark, type Adapter, type Run } from './adapter.ts'
 import { DESK, deskCall } from './desk.ts'
 import { commandRisk, fileRisk } from './risk.ts'
 import { childEnv, findTool } from './tools.ts'
@@ -188,6 +189,16 @@ export class CodexAdapter implements Adapter {
     return { model, effort }
   }
 
+  /**
+   * 思考の要約を頼むか。自分の設定ファイルで model_reasoning_summary を決めていれば、それに従って何も渡さない。
+   * ほかのサービスにつないでいるときは、要約に応じるか分からないので頼まない
+   */
+  async #summary(folder: string): Promise<{ summary?: 'auto' }> {
+    if (this.host) return {}
+    const { config } = await this.#request('config/read', { includeLayers: false, cwd: folder ?? null }).catch(() => ({ config: null }))
+    return config?.model_reasoning_summary ? {} : { summary: 'auto' }
+  }
+
   async limits(): Promise<Limit[]> {
     await this.#start()
     const { rateLimits, rateLimitsByLimitId } = await this.#request('account/rateLimits/read', {})
@@ -199,7 +210,7 @@ export class CodexAdapter implements Adapter {
 
   async #turn(run: Run): Promise<{ plan: string | null }> {
     await this.#start()
-    const pick = await this.#pick(run), extra = await this.host?.thread(pick.model!)
+    const pick = await this.#pick(run), extra = await this.host?.thread(pick.model!), summary = await this.#summary(run.folder)
     const settings = {
       ...extra,
       cwd: run.folder,
@@ -240,7 +251,7 @@ export class CodexAdapter implements Adapter {
     try {
       const started = await this.#request('turn/start', {
         threadId: thread, cwd: run.folder, approvalPolicy: settings.approvalPolicy, ...pick,
-        ...reviewer,
+        ...reviewer, ...summary,
         sandboxPolicy: run.stage === 'plan'
           ? { type: 'readOnly', networkAccess: false }
           : { type: 'workspaceWrite', writableRoots: roots, networkAccess: false, excludeTmpdirEnvVar: false, excludeSlashTmp: false },
@@ -301,8 +312,7 @@ export class CodexAdapter implements Adapter {
       case 'item/started': this.#item(active, params.item, false, say); break
       case 'item/completed': this.#item(active, params.item, true, say); break
       case 'turn/plan/updated': {
-        const step = params.plan?.find((x: Json) => x.status === 'inProgress')
-        if (step) sink.activity(step.step)
+        if (!active.turn || params.turnId === active.turn) reportProgress(sink, normalizeProgress(params.plan, 'step'))
         break
       }
       case 'error': if (params.willRetry) sink.activity('つなぎ直しています'); break

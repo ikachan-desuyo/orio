@@ -1,7 +1,8 @@
 import { useState } from 'preact/hooks'
+import { progressSummary } from '../progress.mts'
 import { SERVICES, type ServiceId, type SessionMeta, type Work } from '../shared.ts'
 import type { MenuItem, OpenMenu } from './menu.tsx'
-import { Icon } from './parts.tsx'
+import { Icon, ProgressMeter } from './parts.tsx'
 
 /** done は完了して閉じたタスク。通常の一覧には出さない */
 export interface WorkGroup { work: Work; tasks: SessionMeta[]; done: SessionMeta[] }
@@ -47,6 +48,7 @@ export function WorkList({ groups, current, target, onOpen, onNew, onPin, onMenu
           <div class={`taskrow ${x.pinned ? 'pinned' : ''}`} key={x.id} onContextMenu={(e) => onMenu(e, taskMenu(x))}>
             <button class="task" aria-pressed={x.id === current} onClick={() => onOpen(x)}><b>{x.lead && <i class="lead-mark">まとめ</i>}{x.title}</b>
               <small><Thread id={x.service} />{x.status === 'idle' ? `${SERVICES[x.service].label}・${when(x.updatedAt)}` : <span class={x.status === 'waiting' ? 'wait' : ''}>{x.status === 'waiting' ? '確認待ち' : x.activity}</span>}{x.inbox.length > 0 && <span class="wait">伝言{x.inbox.length}件</span>}{x.status === 'idle' && x.askers.length > 0 && <span>返事を待っています</span>}</small>
+              {x.status === 'running' && !!x.progress?.length && <ProgressMeter {...progressSummary(x.progress)} />}
             </button>
             <button class="icon pin" title={x.pinned ? 'ピン止めを外す' : '一番上にピン止め'} aria-label={x.pinned ? 'ピン止めを外す' : '一番上にピン止め'} aria-pressed={x.pinned} onClick={() => onPin(x)}><Icon name="pin" /></button>
           </div>

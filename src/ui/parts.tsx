@@ -4,8 +4,9 @@ import { createContext, type ComponentChildren } from 'preact'
 import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks'
 import { resolveMarkdownImage } from '../file-images.mts'
 import { resolveMarkdownLink } from '../file-links.mts'
+import { progressSummary } from '../progress.mts'
 import { SERVICES, type SessionMeta, type UserItem } from '../shared.ts'
-import type { ApprovalItem, Item, PlanItem, QuestionItem, ThoughtItem, ToolItem } from '../shared.ts'
+import type { ApprovalItem, Item, PlanItem, ProgressStep, QuestionItem, ThoughtItem, ToolItem } from '../shared.ts'
 import { hub, phone } from './api.ts'
 import { finishedToolTime, formatElapsed, toolStart } from './tool-time.mts'
 
@@ -151,17 +152,17 @@ function Tool({ item, grouped = false }: { item: ToolItem; grouped?: boolean }) 
 /** 考えていた時間と、AIが送ってきた思考の中身。返答とは分けて、畳んでおく */
 function Thought({ item }: { item: ThoughtItem }) {
   const elapsed = finishedToolTime(item)
+  const head = <>
+    <b>考えています</b>
+    {item.status === 'running' && <RunningToolTime start={toolStart(item)} />}
+    {elapsed !== null && <span class="tool-time" lang="en">{formatElapsed(elapsed)}</span>}
+  </>
+  // 中身がまだ無い（または届かないAIの）ときは、開いても何も無いので、開けない1行にする。中身が届いたら開けるようになる
+  if (!item.text) return <div class="tool thought flat" title={item.status === 'running' ? '考えている内容はまだ届いていません' : '思考の内容はこのAIからは届きません'}>{head}</div>
   return (
     <details class="tool thought">
-      <summary>
-        <Icon name="next" />
-        <b>考えています</b>
-        {item.status === 'running' && <RunningToolTime start={toolStart(item)} />}
-        {elapsed !== null && <span class="tool-time" lang="en">{formatElapsed(elapsed)}</span>}
-      </summary>
-      {item.text
-        ? <pre class="thought-text">{item.text}</pre>
-        : <p>{item.status === 'running' ? '考えている内容はまだ届いていません。' : '思考の内容はこのAIからは表示されません。'}</p>}
+      <summary><Icon name="next" />{head}</summary>
+      <pre class="thought-text">{item.text}</pre>
     </details>
   )
 }
@@ -177,6 +178,32 @@ export function TurnTime({ since }: { since?: number }) {
   }, [since])
   if (!since) return null
   return <span class="tool-time running" lang="en">Running {formatElapsed(Math.max(0, now - since))}</span>
+}
+
+export function ProgressMeter({ done, total }: { done: number; total: number }) {
+  return <span class="step-meter"><span>{done}/{total}</span><progress value={done} max={total} aria-hidden="true" /></span>
+}
+
+const STEP_STATE = {
+  done: { mark: '✓', label: '完了' },
+  doing: { mark: '●', label: '進行中' },
+  pending: { mark: '○', label: '未着手' },
+}
+
+export function TaskProgress({ steps }: { steps: ProgressStep[] }) {
+  const { done, total, current } = progressSummary(steps)
+  return <details class="task-progress">
+    <summary>
+      <Icon name="next" /><span class="step-heading">進行状況</span><ProgressMeter done={done} total={total} />
+      {current && <span class="step-current" title={current}>{current}</span>}
+    </summary>
+    <ul role="list" aria-label="手順">
+      {steps.map((step, index) => {
+        const { mark, label } = STEP_STATE[step.status]
+        return <li key={index} class={step.status}><span class="step-mark" role="img" aria-label={label} title={label}>{mark}</span>{step.text}</li>
+      })}
+    </ul>
+  </details>
 }
 
 function CommandGroup({ items }: { items: ToolItem[] }) {

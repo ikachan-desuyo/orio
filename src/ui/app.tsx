@@ -13,7 +13,7 @@ import { keyName, ShortcutList, type Shortcut } from './keys.tsx'
 import { Form, Menu, type Field, type FormSpec, type MenuAt, type MenuItem, type OpenMenu } from './menu.tsx'
 import { LinksDialog } from './links.tsx'
 import { LimitsCard, LimitsDialog, ModelPicker, type QuotaReading } from './models.tsx'
-import { ConversationItems, Dialog, Icon, TurnTime, type Act } from './parts.tsx'
+import { ConversationItems, Dialog, Icon, TaskProgress, TurnTime, type Act } from './parts.tsx'
 import { Pairing, PhoneSettings, PushSettings } from './phone.tsx'
 import { register } from './push.ts'
 import { WaitingBar, WaitingList } from './waiting.tsx'
@@ -346,7 +346,7 @@ function App() {
       if (event.type === 'workDeleted') { setApp((x) => x && { ...x, works: x.works.filter((w) => w.id !== event.work) }); setTarget((x) => (x === event.work ? '' : x)) }
       if (event.type === 'session') {
         setApp((x) => x && { ...x, sessions: [...x.sessions.filter((s) => s.id !== event.meta.id), event.meta] })
-        setCurrent((x) => (x?.id === event.meta.id ? { ...x, ...event.meta } : x))
+        setCurrent((x) => (x?.id === event.meta.id ? { ...event.meta, items: x.items } : x))
         setPending((all) => (all.some((x) => x.session.id === event.meta.id) ? all.map((x) => (x.session.id === event.meta.id ? { ...x, session: event.meta } : x)) : all))
         if (event.meta.status !== 'running') setVersion((x) => x + 1)
       }
@@ -826,6 +826,8 @@ function App() {
   const scope = { phone, open: current?.id ?? '' }
   const waiting = waitingScope(pending, scope)
   const finder = dialog === 'find' || dialog === 'commands' || dialog === 'open' || dialog === 'recent' ? dialog : null
+  // スマホの会話画面では下の並びが隠れるので、見出しからも利用枠の残りを開けるようにする
+  const limitsButton = <button class="icon" title="すべてのAIの利用枠の残り" aria-label="利用枠の残り" onClick={() => setDialog('limits')}><Icon name="gauge" /></button>
 
   return (
     <div class={`app ${narrow ? 'narrow' : ''} ${phone ? 'phone' : ''}`}>
@@ -889,11 +891,12 @@ function App() {
               <div class="head">
                 {narrow && <button class="icon" aria-label="一覧に戻る" onClick={() => setOnList(true)}><Icon name="back" /></button>}
                 {work && work.title !== current?.title && <span class="path" title={work.title}>{work.title}<Icon name="next" /></span>}
-                {!current ? <h1>{work ? '新しいタスク' : '新しい作業'}</h1> : <>
+                {!current ? <><h1>{work ? '新しいタスク' : '新しい作業'}</h1>{phone && limitsButton}</> : <>
                 {naming
                   ? <input autofocus aria-label="タスクの名前" defaultValue={current.title} onBlur={(e) => { setNaming(false); hub.rename(current.id, e.currentTarget.value).catch(fail) }} onKeyDown={(e) => { if (e.key === 'Enter' && !e.isComposing) e.currentTarget.blur() }} />
                   : <h1 title="ダブルクリックで名前を変える" onDblClick={() => setNaming(true)}>{current.title}</h1>}
                 <span><Thread id={current.service} />{SERVICES[current.service].label}{current.closed ? '・完了済み' : ''}</span>
+                {phone && limitsButton}
                 {current.closed
                   ? <button class="sub" title="作業の一覧に戻す" onClick={() => reopenTask(current)}>一覧に戻す</button>
                   : <button class="icon" title={closable(current) ? '完了して閉じる（会話は「完了済み」に残ります）' : current.pinned ? 'ピン止めしているタスクは閉じられません。先にピン止めを外してください' : '動いている、確認を待っている、やり取りが残っているタスクは閉じられません'} aria-label="完了して閉じる" disabled={!closable(current)} onClick={() => closeTask(current)}><Icon name="check" /></button>}
@@ -920,6 +923,7 @@ function App() {
               {current && current.inbox.length > 0 && <div class="strip inbox"><span>{current.inbox.map((x) => `「${x.from.title}」`).filter((x, i, all) => all.indexOf(x) === i).join('')}から{current.inbox.length}件届いています。{current.held ? '止めているので、まだ渡していません。' : '手が空いたら渡します。'}</span>
                 {current.held && !running && <button class="sub" onClick={() => act((id) => hub.deliver(id))}>渡す</button>}
                 <button class="sub" onClick={() => act((id) => hub.dropInbox(id))}>取り消す</button></div>}
+              {current?.status === 'running' && !!current.progress?.length && <TaskProgress key={current.id} steps={current.progress} />}
               <div class="box">
               {draft.images.length > 0 && <div class="shots">{draft.images.map((x) => (
                 <div class="shot" key={x.id}><button aria-label="画像を大きく見る" onClick={() => setPicture(x.url)}><img src={x.url} alt="送る画像" /></button>

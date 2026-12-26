@@ -1,4 +1,4 @@
-import type { Limit, ModelInfo, Question, Risk, ToolItem } from '../shared.ts'
+import type { Limit, ModelInfo, ProgressStep, Question, Risk, ToolItem } from '../shared.ts'
 import type { DeskAccess } from './desk.ts'
 import type { Trust } from './trust.ts'
 
@@ -19,11 +19,19 @@ export interface Sink {
    */
   thought(key: string, text: string, done?: boolean): void
   activity(text: string): void
+  progress(steps: ProgressStep[]): void
   notice(text: string): void
   approve(request: ApprovalRequest): Promise<'once' | 'session' | 'no'>
   /** 任せた範囲なので確かめずに許可したことを、記録に残す */
   allowed(request: Omit<ApprovalRequest, 'canRemember'>): void
   question(questions: Question[]): Promise<Record<string, string[]> | null>
+}
+
+export function reportProgress(sink: Sink, steps: ProgressStep[] | null) {
+  if (!steps) return
+  const current = steps.find((step) => step.status === 'doing')
+  if (current) sink.activity(current.text)
+  sink.progress(steps)
 }
 
 export interface Run {

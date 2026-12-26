@@ -3,8 +3,9 @@ import crypto from 'node:crypto'
 import os from 'node:os'
 import path from 'node:path'
 import readline from 'node:readline'
+import { normalizeProgress } from '../progress.mts'
 import type { Limit, ModelInfo, Risk } from '../shared.ts'
-import { clip, GO_AHEAD, PLAN_PROMPT, stripMark, type Adapter, type Run } from './adapter.ts'
+import { clip, GO_AHEAD, PLAN_PROMPT, reportProgress, stripMark, type Adapter, type Run } from './adapter.ts'
 import { DESK, deskCall } from './desk.ts'
 import { commandRisk, fileRisk } from './risk.ts'
 import { childEnv, findTool } from './tools.ts'
@@ -205,6 +206,7 @@ export class MuseAdapter implements Adapter {
       } else if (!talking) return
       else if (method === 'item/started' || method === 'item/updated' || method === 'item/completed') item(params.item)
       else if (method === 'item/delta') delta(params)
+      else if (method === 'session/todoListChanged') reportProgress(sink, normalizeProgress(params.items, 'text'))
       else if (method === 'approval/requested') void decide(params)
     })
     const decide = async (x: Json) => {

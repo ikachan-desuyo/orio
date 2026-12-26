@@ -2,8 +2,9 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import type { CanUseTool, Options, PermissionResult, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
-import type { Limit, ModelInfo, Question, Risk } from '../shared.ts'
-import { clip, GO_AHEAD, type Adapter, type Run } from './adapter.ts'
+import { MAX_PROGRESS_STEPS, normalizeProgress, normalizeStep } from '../progress.mts'
+import type { Limit, ModelInfo, ProgressStep, Question, Risk } from '../shared.ts'
+import { clip, GO_AHEAD, reportProgress, type Adapter, type Run } from './adapter.ts'
 import { DESK, deskCall } from './desk.ts'
 import { commandRisk, fileRisk } from './risk.ts'
 import { childEnv, findTool } from './tools.ts'
@@ -22,6 +23,7 @@ const PLAN_INSTRUCTIONS = `まず、依頼が「調べる・読む・説明す�
 const OWN = `mcp__${DESK}__`
 const EDITS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit'])
 const READS = new Set(['Read', 'Glob', 'Grep'])
+const TASK_TOOLS = new Set(['TaskCreate', 'TaskUpdate', 'TaskList'])
 const MIME: Record<string, string> = { '.png': 'image/png', '.jpg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp' }
 
 function describe(folder: string, name: string, input: Json): { title: string; detail: string; risk: Risk } {
@@ -50,6 +52,38 @@ const isPlanDraft = (input: Json) => /[\\/]\.claude[\\/]plans[\\/][^\\/]+\.md$/.
 const plain = (content: unknown): string =>
   typeof content === 'string' ? content
     : Array.isArray(content) ? content.map((x: Json) => (x.type === 'text' ? x.text : x.type === 'image' ? '［画像］' : '')).join('\n') : ''
+
+/** 作成に成功した道具の結果には、後から更新するときの番号が入る */
+function updateTasks(tasks: Map<string, ProgressStep>, call: Json, output: Json): boolean {
+  if (call.name === 'TaskList' && Array.isArray(output.tasks)) {
+    tasks.clear()
+    for (const task of output.tasks) {
+      const step = normalizeStep(task?.subject, task?.status)
+      if (step && typeof task.id === 'string') tasks.set(task.id, step)
+      if (tasks.size === MAX_PROGRESS_STEPS) break
+    }
+    return true
+  }
+  if (call.name === 'TaskCreate' && tasks.size < MAX_PROGRESS_STEPS) {
+    const { id, subject } = output.task ?? {}
+    const step = normalizeStep(subject, 'pending')
+    if (typeof id !== 'string' || !step) return false
+    tasks.set(id, step)
+    return true
+  }
+  if (call.name === 'TaskUpdate' && output.success === true) {
+    const id = output.taskId
+    const previous = tasks.get(id)
+    if (!previous) return false
+    const status = output.statusChange?.to ?? call.input?.status
+    if (status === 'deleted') return tasks.delete(id)
+    const step = normalizeStep(call.input?.subject ?? previous.text, status ?? previous.status)
+    if (!step) return false
+    tasks.set(id, step)
+    return true
+  }
+  return false
+}
 
 /** Claude Agent SDK から、インストール済みの Claude Code を動かす */
 export class ClaudeAdapter implements Adapter {
@@ -153,6 +187,8 @@ export class ClaudeAdapter implements Adapter {
     const live = new Map<number, { key: string; text: string }>()
     /** 考えている途中のまとまり。中身を見せない設定のモデルでは、届く文字が空のまま */
     const thinking = new Map<number, { key: string; text: string }>()
+    const tasks = new Map<string, ProgressStep>()
+    const taskCalls = new Map<string, Json>()
     let message = ''
     // 返答の後もバックグラウンドの処理が残っていれば、閉じずに待つ。
     // 閉じると Claude Code ごと止まり、処理の完了を受けて続きを返す機会がなくなるため
@@ -217,7 +253,10 @@ export class ClaudeAdapter implements Adapter {
             if (block.type === 'text') {
               // 逐次表示で出し終えた文章は二重に出さない
               if (![...live.values()].some((x) => x.text.trim() === block.text.trim())) sink.text(`${event.uuid}`, block.text)
-            } else if (block.type === 'tool_use' && !['ExitPlanMode', 'AskUserQuestion', 'TodoWrite', 'ToolSearch'].includes(block.name) && !isPlanDraft(block.input)) {
+            } else if (block.type === 'tool_use' && block.name === 'TodoWrite') {
+              reportProgress(sink, normalizeProgress(block.input?.todos, 'content'))
+            } else if (block.type === 'tool_use' && !['ExitPlanMode', 'AskUserQuestion', 'ToolSearch'].includes(block.name) && !isPlanDraft(block.input)) {
+              if (TASK_TOOLS.has(block.name)) taskCalls.set(block.id, block)
               const { title, detail } = describe(folder, block.name, block.input)
               sink.tool(block.id, { title, detail, status: 'running' })
               sink.activity(title)
@@ -225,7 +264,13 @@ export class ClaudeAdapter implements Adapter {
           }
         } else if (event.type === 'user' && Array.isArray(event.message?.content) && !event.parent_tool_use_id) {
           for (const block of event.message.content as Json[]) {
-            if (block.type === 'tool_result') sink.tool(block.tool_use_id, { output: clip(plain(block.content)), status: block.is_error ? 'failed' : 'done' })
+            if (block.type !== 'tool_result') continue
+            sink.tool(block.tool_use_id, { output: clip(plain(block.content)), status: block.is_error ? 'failed' : 'done' })
+            const call = taskCalls.get(block.tool_use_id)
+            taskCalls.delete(block.tool_use_id)
+            if (call && !block.is_error && event.tool_use_result && updateTasks(tasks, call, event.tool_use_result)) {
+              reportProgress(sink, [...tasks.values()])
+            }
           }
         } else if (event.type === 'system' && event.subtype === 'compact_boundary') {
           sink.notice('会話が長くなったため、Claudeがここまでの内容を要約しました。')
