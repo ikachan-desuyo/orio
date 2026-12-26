@@ -52,7 +52,26 @@ export class Store {
   items(id: string): Item[] {
     this.get(id)
     let items = this.#items.get(id)
-    if (!items) this.#items.set(id, (items = (readJson(path.join(this.#dir(id), 'items.json')) as Item[] | null) ?? []))
+    if (!items) this.#items.set(id, (items = this.#load(id)))
+    return items
+  }
+
+  #load(id: string): Item[] {
+    const file = path.join(this.#dir(id), 'items.json')
+    let text: string
+    try { text = fs.readFileSync(file, 'utf8') } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []
+      // 一時的に読めないだけかもしれないので、空の履歴で上書きしない
+      throw new Error(`会話の履歴を開けませんでした。${(error as Error).message}`)
+    }
+    try {
+      const items: unknown = JSON.parse(text)
+      if (Array.isArray(items)) return items
+    } catch { /* 下で控えを残す */ }
+    const copy = `items.broken-${Date.now()}.json`
+    fs.copyFileSync(file, path.join(this.#dir(id), copy))
+    const items: Item[] = [{ id: crypto.randomUUID(), at: Date.now(), type: 'notice', level: 'error', text: `会話の履歴が壊れていて読み取れませんでした。元のファイルは ${path.join(this.#dir(id), copy)} に残してあります。` }]
+    writeJson(file, items)
     return items
   }
 

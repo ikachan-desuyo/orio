@@ -11,7 +11,7 @@ const MAX_CHANGES = 500
 const IMAGES: Record<string, string> = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.bmp': 'image/bmp', '.ico': 'image/x-icon' }
 
 /** 名前の見た目だけでなく、リンクをたどった先もフォルダーの中かを確かめる */
-async function locate(folder: string, relative: string): Promise<string> {
+export async function locate(folder: string, relative: string): Promise<string> {
   const full = path.resolve(folder, relative)
   if (!isInside(folder, full)) throw new Error('フォルダーの外は表示できません。')
   let real: string

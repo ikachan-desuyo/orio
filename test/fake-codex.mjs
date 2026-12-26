@@ -2,17 +2,24 @@
 import readline from 'node:readline'
 const out = (x) => process.stdout.write(JSON.stringify(x) + '\n')
 let approval = null
+let stubborn = false
 const sandboxes = []
 readline.createInterface({ input: process.stdin }).on('line', (line) => {
   const { id, method, params, result } = JSON.parse(line)
   if (method === 'initialize') out({ id, result: {} })
   if (method === 'thread/start') out({ id, result: { thread: { id: 't1' } } })
   if (method === 'thread/resume') out({ id, result: { thread: { id: params.threadId } } })
-  if (method === 'turn/interrupt') { out({ id, result: {} }); end('interrupted') }
+  if (method === 'turn/interrupt' && !stubborn) { out({ id, result: {} }); end('interrupted') }
   if (method === 'turn/start') {
     sandboxes.push(params.sandboxPolicy.type)
-    out({ id, result: { turn: { id: 'u1' } } })
     const text = params.input[0].text
+    if (text.includes('応じない') || text.includes('返事なし')) {
+      stubborn = true
+      out({ method: 'warning', params: { threadId: 't1', message: `pid ${process.pid}` } })
+      if (text.includes('返事なし')) return
+    }
+    out({ id, result: { turn: { id: 'u1' } } })
+    if (stubborn) return
     if (text.includes('落ちて')) process.exit(3)
     if (text.includes('待って')) return
     if (text.includes('images')) return say(`[[ANSWER]]\n${params.input.filter((x) => x.type === 'localImage').length}枚`)

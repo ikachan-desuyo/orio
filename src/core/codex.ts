@@ -1,4 +1,4 @@
-import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
+import { execFile, spawn, spawnSync, type ChildProcess } from 'node:child_process'
 import path from 'node:path'
 import readline from 'node:readline'
 import { clip, GO_AHEAD, type Adapter, type Run } from './adapter.ts'
@@ -26,13 +26,11 @@ interface Active { run: Run; turn: string; texts: Map<string, string>; last: str
 
 /** 途中まで届いた印も画面に出さないように取り除く */
 export function stripMark(text: string): { kind: 'plan' | 'answer' | null; text: string } {
+  // 本文が印の文字に触れていることもあるので、行の頭にある最初の印を優先する
+  const found = /^[ \t]*\[\[(PLAN|ANSWER)\]\]/m.exec(text) ?? /\[\[(PLAN|ANSWER)\]\]/.exec(text)
+  if (found) return { kind: found[1] === 'PLAN' ? 'plan' : 'answer', text: text.slice(found.index + found[0].length).trim() }
   const head = text.trimStart()
-  for (const [mark, kind] of [[PLAN_MARK, 'plan'], [ANSWER_MARK, 'answer']] as const) {
-    const at = text.lastIndexOf(mark)
-    if (at >= 0) return { kind, text: text.slice(at + mark.length).trim() }
-    if (head && mark.startsWith(head)) return { kind: null, text: '' }
-  }
-  return { kind: null, text }
+  return { kind: null, text: head && [PLAN_MARK, ANSWER_MARK].some((mark) => mark.startsWith(head)) ? '' : text }
 }
 
 /** Codexは実行するコマンドをシェルごと1行にして渡す。読みやすいように、中身のスクリプトだけを取り出す */
@@ -63,8 +61,9 @@ export class CodexAdapter implements Adapter {
   #waiting = new Map<number, { resolve(value: any): void; reject(error: Error): void }>()
   #active = new Map<string, Active>()
   #loaded = new Set<string>()
+  #forced = new WeakSet<ChildProcess>()
 
-  constructor(private command = () => ({ file: findTool('codex'), args: ['app-server'] })) {}
+  constructor(private command = () => ({ file: findTool('codex'), args: ['app-server'] }), private patience = 4000) {}
 
   #start(): Promise<void> {
     return (this.#ready ??= this.#launch().catch((error) => { this.#ready = null; throw error }))
@@ -88,7 +87,8 @@ export class CodexAdapter implements Adapter {
       for (const active of [...this.#active.values()]) active.done(error)
     }
     child.on('error', gone)
-    child.on('exit', (code) => gone(new Error(`Codexが止まりました（終了コード ${code}）。${tail.trim()}`)))
+    child.on('exit', (code) => gone(new Error(this.#forced.has(child)
+      ? 'Codexが中断に応じなかったため、Codex全体を止めました。続けて話しかけると再開できます。' : `Codexが止まりました（終了コード ${code}）。${tail.trim()}`)))
     readline.createInterface({ input: child.stdout! }).on('line', (line) => {
       let message: Json
       try { message = JSON.parse(line) } catch { return }
@@ -126,6 +126,27 @@ export class CodexAdapter implements Adapter {
   }
 
   async run(run: Run): Promise<{ plan: string | null }> {
+    // まず穏やかに中断を頼み、応じなければ止める。Codexは1つを使い回しているので、動いている他の会話も止まる
+    let timer: NodeJS.Timeout | undefined
+    const stop = () => {
+      const child = this.#child
+      timer = setTimeout(() => { if (child && this.#child === child) this.#kill(child) }, this.patience)
+    }
+    run.signal.addEventListener('abort', stop)
+    try { return await this.#turn(run) } finally {
+      clearTimeout(timer)
+      run.signal.removeEventListener('abort', stop)
+    }
+  }
+
+  #kill(child: ChildProcess) {
+    this.#forced.add(child)
+    // Codexが動かしているコマンドも一緒に止める。終わると exit の知らせで、待っている会話がすべて終わる
+    if (process.platform === 'win32') execFile('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, timeout: 10_000 }, (error) => { if (error) child.kill() })
+    else child.kill('SIGKILL')
+  }
+
+  async #turn(run: Run): Promise<{ plan: string | null }> {
     await this.#start()
     const settings = {
       cwd: run.folder,

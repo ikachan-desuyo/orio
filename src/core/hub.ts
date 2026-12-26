@@ -6,8 +6,7 @@ import {
   type Question, type QuestionItem, type ServiceId, type Session, type SessionMeta, type Settings, type ToolItem,
 } from '../shared.ts'
 import type { Adapter, Sink, Stage } from './adapter.ts'
-import { changes, diff, readFile } from './files.ts'
-import { isInside } from './risk.ts'
+import { changes, diff, locate, readFile } from './files.ts'
 import { Store } from './store.ts'
 import { findTool } from './tools.ts'
 
@@ -27,7 +26,9 @@ export class Hub implements HubApi {
     // 前回の終了で途切れた作業を、動いているように見せない
     for (const meta of this.#store.sessions.values()) {
       if (meta.status === 'idle') continue
-      const items = this.#store.items(meta.id)
+      let items: Item[]
+      // 1つの履歴が開けなくても、アプリは起動できるようにする
+      try { items = this.#store.items(meta.id) } catch { Object.assign(meta, { status: 'idle', activity: '' }); continue }
       const plan = items.findLast((x) => x.type === 'plan')
       const planWaits = plan?.type === 'plan' && plan.status === 'waiting'
       this.#closeOpenItems(meta.id, false)
@@ -83,8 +84,7 @@ export class Hub implements HubApi {
 
   async listFiles(folder: string, relative: string): Promise<FileEntry[]> {
     this.#known(folder)
-    if (!isInside(folder, relative)) throw new Error('フォルダーの外は表示できません。')
-    const entries = await fs.promises.readdir(path.join(folder, relative), { withFileTypes: true })
+    const entries = await fs.promises.readdir(await locate(folder, relative), { withFileTypes: true })
     return entries.filter((x) => !HIDDEN.has(x.name))
       .map((x) => ({ name: x.name, path: path.join(relative, x.name), dir: x.isDirectory() }))
       .sort((a, b) => Number(b.dir) - Number(a.dir) || a.name.localeCompare(b.name, 'ja', { numeric: true }))

@@ -16,7 +16,7 @@ function setup(name, claudeQuery) {
   fs.mkdirSync(folder, { recursive: true })
   const make = () => {
     const hub = new Hub(path.join(root, 'data'), {
-      codex: new CodexAdapter(() => ({ file: process.execPath, args: [path.resolve('test/fake-codex.mjs')] })),
+      codex: new CodexAdapter(() => ({ file: process.execPath, args: [path.resolve('test/fake-codex.mjs')] }), 300),
       claude: new ClaudeAdapter(async () => claudeQuery, () => 'claude.exe'),
     }, () => 'x')
     hubs.push(hub)
@@ -64,6 +64,10 @@ test('印は途中まで届いた形でも見せない', () => {
   assert.equal(stripMark('[[PL').text, '')
   assert.deepEqual(stripMark('[[PLAN]]\nあ'), { kind: 'plan', text: 'あ' })
   assert.equal(stripMark('[x] 済み').text, '[x] 済み')
+  // 答えや計画の文中で印に触れていても、最初の印で決める
+  assert.deepEqual(stripMark('[[ANSWER]]\n印は [[PLAN]] です'), { kind: 'answer', text: '印は [[PLAN]] です' })
+  assert.deepEqual(stripMark('[[PLAN]]\n[[ANSWER]] を直す'), { kind: 'plan', text: '[[ANSWER]] を直す' })
+  assert.deepEqual(stripMark('調べました。\n[[ANSWER]]\nあ'), { kind: 'answer', text: 'あ' })
 })
 
 test('Codex: 答え・計画・了承・印なし', async () => {
@@ -114,6 +118,42 @@ test('Codex: 許可の確認、停止、異常終了からの復帰', async () =
   await hub.send(id, 'もう一度')
   session = await settled(hub, id)
   assert.match(session.items.at(-1).text, /^実行しました/)
+})
+
+test('Codex: 中断に応じないときは、プロセスごと止めて次から使える', async () => {
+  const { hub, folder } = setup('codex-stubborn')
+  const { id } = hub.createSession(folder, 'codex', 'ask')
+  for (const text of ['応じない', '返事なし']) {
+    await hub.send(id, text)
+    const notice = await until(() => hub.getSession(id).items.findLast((x) => x.type === 'notice' && x.text.startsWith('pid ')))
+    const stopped = await Promise.race([hub.stop(id).then(() => true), new Promise((r) => setTimeout(r, 5000, false))])
+    assert.ok(stopped, `${text}: 止まらない`)
+    assert.equal(hub.getSession(id).items.at(-1).text, '止めました。')
+    assert.throws(() => process.kill(Number(notice.text.slice(4)), 0), text)
+    await hub.send(id, 'もう一度')
+    assert.match((await settled(hub, id)).items.at(-1).text, /^実行しました/)
+  }
+})
+
+test('壊れた履歴は、控えを残して知らせる', async () => {
+  const { hub, make, folder, root } = setup('broken')
+  const { id } = hub.createSession(folder, 'codex', 'plan')
+  await hub.send(id, '教えて')
+  await settled(hub, id)
+  hub.close()
+  const at = path.join(root, 'data', 'sessions', id)
+  fs.writeFileSync(path.join(at, 'items.json'), '[{"壊れた')
+  const next = make()
+  assert.match(next.getSession(id).items[0].text, /読み取れませんでした/)
+  const copies = fs.readdirSync(at).filter((x) => x.startsWith('items.broken-'))
+  assert.equal(copies.length, 1)
+  assert.equal(fs.readFileSync(path.join(at, copies[0]), 'utf8'), '[{"壊れた')
+  await next.send(id, '教えて')
+  assert.equal(kinds(await settled(next, id)), 'notice,user,text')
+  // 一時的に読めないだけのときは、空として扱わない
+  next.close()
+  fs.rmSync(path.join(at, 'items.json')); fs.mkdirSync(path.join(at, 'items.json'))
+  assert.throws(() => make().getSession(id), /開けません/)
 })
 
 test('画像: 保存、受け渡し、履歴と一緒に削除', async () => {
@@ -256,6 +296,7 @@ test('ファイルと差分: Gitの変更、文字コード、フォルダーの
   await assert.rejects(hub.readFile(folder, '../外.txt'), /外は/)
   fs.symlinkSync(root, path.join(folder, 'link'), 'junction')
   await assert.rejects(hub.readFile(folder, 'link/外.txt'), /外は/)
+  await assert.rejects(hub.listFiles(folder, 'link'), /外は/)
   fs.writeFileSync(path.join(folder, 'sjis.txt'), Buffer.from([0x93, 0xfa, 0x96, 0x7b]))
   assert.deepEqual(await hub.readFile(folder, 'sjis.txt'), { kind: 'text', text: '日本' })
   fs.writeFileSync(path.join(folder, 'bin'), Buffer.from([1, 0, 2]))
