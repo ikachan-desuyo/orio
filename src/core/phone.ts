@@ -16,7 +16,7 @@ const TYPES: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.j
 /** スマホから呼べるもの。ターミナル、ファイルの編集、Gitの操作、新しい場所を開くことは、PCの前だけに限る */
 const ALLOWED = new Set([
   'state', 'openFolder', 'listFiles', 'allFiles', 'search', 'readFile', 'changes', 'diff', 'history', 'commit', 'setSettings', 'createSession', 'getSession', 'setMode', 'rename', 'pin', 'renameWork', 'deleteWork',
-  'deleteSession', 'send', 'approvePlan', 'resolveApproval', 'answerQuestion', 'stop', 'image', 'models', 'limits', 'createTeam', 'setModel', 'pass', 'deliver', 'dropInbox', 'stopWork',
+  'deleteSession', 'send', 'approvePlan', 'resolveApproval', 'answerQuestion', 'stop', 'image', 'models', 'limits', 'drawState', 'draw', 'cancelDraw', 'createTeam', 'setModel', 'pass', 'deliver', 'dropInbox', 'stopWork',
 ])
 
 interface Saved extends PhoneDevice { hash: string }

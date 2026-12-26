@@ -11,7 +11,7 @@ async function useDesk(text) {
   const replies = []
   for (const [, name, input] of text.matchAll(/道具:(\w+) (\{.*?\})/g)) {
     const response = await fetch(desk.url, { method: 'POST', headers: { ...desk.http_headers, 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: JSON.parse(input) } }) })
-    const { result } = await response.json()
+    const { result } = JSON.parse(/^data: (.*)$/m.exec(await response.text())[1])
     replies.push(result.content[0].text)
   }
   say((text.includes('段階です') ? '[[ANSWER]]\n' : '') + replies.join('\n'))

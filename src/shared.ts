@@ -86,10 +86,22 @@ export interface ModelInfo { id: string; label: string; efforts: string[]; /** �
 /** used は使った割合（0〜100）、resetsAt は元に戻る時刻 */
 export interface Limit { label: string; used: number; resetsAt: number | null }
 export interface ServiceLimits { service: ServiceId; limits: Limit[]; note: string }
+/** このPCの中で画像を作るソフト */
+export type DrawEngine = 'comfy' | 'webui'
+export type DrawSize = 'portrait' | 'square' | 'landscape'
+export interface DrawSettings {
+  engine: DrawEngine; /** 空なら最初に見つかったもの */ model: string; steps: number; cfg: number
+  /** いつも付ける言葉と、いつも避ける言葉 */
+  quality: string; negative: string
+  /** 自分のワークフロー（ComfyUIの Export (API)）。空なら標準のもの */
+  workflow: string; comfyFolder: string; webuiLauncher: string
+}
+export interface DrawRequest { prompt: string; negative?: string; size: DrawSize; model?: string; seed?: number }
+export interface DrawState { engines: { id: DrawEngine; label: string; found: boolean; running: boolean; ours: boolean }[]; models: string[]; loras: string[]; /** 今していること。空なら何もしていない */ busy: string }
 export type ModelChoice = { model: string; effort: string }
 export interface Session extends SessionMeta { items: Item[] }
 
-export interface Settings { palette: Palette; service: ServiceId; mode: Mode; recent: string[]; models: Partial<Record<ServiceId, ModelChoice>> }
+export interface Settings { palette: Palette; service: ServiceId; mode: Mode; recent: string[]; models: Partial<Record<ServiceId, ModelChoice>>; draw: DrawSettings }
 export interface ServiceState { id: ServiceId; label: string; found: boolean; hint: string }
 export interface AppState { settings: Settings; services: ServiceState[]; works: Work[]; sessions: SessionMeta[] }
 export interface FileEntry { name: string; path: string; dir: boolean }
@@ -136,6 +148,8 @@ export type HubEvent =
   | { type: 'removeItem'; session: string; id: string }
   | { type: 'deleted'; session: string }
   | { type: 'settings'; settings: Settings }
+  /** 画像を作る様子が変わった。folder は、画像が増えたフォルダー */
+  | { type: 'draw'; busy: string; folder?: string }
   | { type: 'work'; work: Work }
   | { type: 'workDeleted'; work: string }
 
@@ -162,6 +176,13 @@ export interface HubApi {
   setSettings(patch: Partial<Pick<Settings, 'palette' | 'service' | 'mode' | 'models'>>): void
   /** fresh なら、控えを使わずに調べ直す */
   models(service: ServiceId, fresh?: boolean): Promise<ModelInfo[]>
+  drawState(): Promise<DrawState>
+  setDraw(patch: Partial<DrawSettings>): void
+  /** 画像を作って、フォルダーの中に保存する。返すのは保存した場所 */
+  draw(folder: string, request: DrawRequest): Promise<{ path: string; seed: number }>
+  cancelDraw(): Promise<void>
+  /** Orioが起動した画像生成ソフトを止める */
+  quitDraw(): void
   /** すべてのサービスの、利用枠の残り */
   limits(): Promise<ServiceLimits[]>
   /** work を渡さなければ、新しい作業を作ってその中に入れる */

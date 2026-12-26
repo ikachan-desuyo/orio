@@ -1,9 +1,10 @@
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
+import { DRAW_DEFAULTS } from './draw.ts'
 import type { Item, Session, SessionMeta, Settings, Work } from '../shared.ts'
 
-const DEFAULTS: Settings = { palette: 'shinryoku', service: 'claude', mode: 'plan', recent: [], models: {} }
+const DEFAULTS: Settings = { palette: 'shinryoku', service: 'claude', mode: 'plan', recent: [], models: {}, draw: DRAW_DEFAULTS }
 const EXTENSIONS: Record<string, string> = { 'image/png': '.png', 'image/jpeg': '.jpg', 'image/gif': '.gif', 'image/webp': '.webp' }
 
 function writeJson(file: string, value: unknown) {
@@ -30,6 +31,7 @@ export class Store {
   constructor(private root: string) {
     fs.mkdirSync(path.join(root, 'sessions'), { recursive: true })
     this.settings = { ...DEFAULTS, ...readJson(path.join(root, 'settings.json')) }
+    this.settings.draw = { ...DRAW_DEFAULTS, ...this.settings.draw }
     if (this.settings.models.gemini) splitLevel(this.settings.models.gemini)
     for (const id of fs.readdirSync(path.join(root, 'sessions'))) {
       const meta: SessionMeta | null = readJson(path.join(root, 'sessions', id, 'meta.json'))

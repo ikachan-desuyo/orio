@@ -112,6 +112,18 @@ export async function createFile(folder: string, relative: string, dir: boolean)
   if (!dir) await fs.writeFile(full, '', { flag: 'wx' })
 }
 
+/** 新しいファイルとして保存する。同じ名前があれば番号を付け、保存した場所を返す */
+export async function saveNew(folder: string, relative: string, data: Buffer): Promise<string> {
+  const { dir, name, ext } = path.parse(relative)
+  for (let i = 1; i < 1000; i++) {
+    const place = path.join(dir, i === 1 ? name + ext : `${name}-${i}${ext}`).replaceAll('\\', '/')
+    const full = await fresh(folder, place)
+    await fs.mkdir(path.dirname(full), { recursive: true })
+    try { await fs.writeFile(full, data, { flag: 'wx' }); return place } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error }
+  }
+  throw new Error('同じ名前のファイルが多すぎます。')
+}
+
 export async function renameFile(folder: string, from: string, to: string) {
   const source = path.resolve(folder, from)
   await locate(folder, from)

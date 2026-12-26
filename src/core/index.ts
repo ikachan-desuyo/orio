@@ -1,4 +1,5 @@
 export { Hub, HUB_METHODS } from './hub.ts'
+export { Painter, takeLoras } from './draw.ts'
 export { Desk } from './desk.ts'
 export { stripMark } from './adapter.ts'
 export { CodexAdapter, readableCommand } from './codex.ts'

@@ -3,15 +3,16 @@ import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import http from 'node:http'
 import { after, test } from 'node:test'
-import { childEnv, ClaudeAdapter, CodexAdapter, commandRisk, Desk, GeminiAdapter, groupModels, Hub, isInside, layout, PhoneServer, readableCommand, stripMark, tree } from '../dist/core.mjs'
+import { childEnv, ClaudeAdapter, CodexAdapter, commandRisk, Desk, GeminiAdapter, groupModels, Hub, isInside, layout, Painter, PhoneServer, readableCommand, stripMark, takeLoras, tree } from '../dist/core.mjs'
 
 const temp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'orio-test-')))
 const hubs = []
 after(() => { for (const hub of hubs) hub.close(); fs.rmSync(temp, { recursive: true, force: true }) })
 const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
 
-function setup(name, claudeQuery) {
+function setup(name, claudeQuery, painter) {
   const root = path.join(temp, name)
   const folder = path.join(root, 'work')
   fs.mkdirSync(folder, { recursive: true })
@@ -20,7 +21,7 @@ function setup(name, claudeQuery) {
       codex: new CodexAdapter(() => ({ file: process.execPath, args: [path.resolve('test/fake-codex.mjs')] }), 300),
       claude: new ClaudeAdapter(async () => claudeQuery, () => 'claude.exe'),
       gemini: new GeminiAdapter(() => ({ file: process.execPath, args: [path.resolve('test/fake-gemini.mjs')] }), 300),
-    }, () => 'x')
+    }, () => 'x', painter ?? new Painter(path.join(root, 'draw'), { comfy: 'http://127.0.0.1:9', webui: 'http://127.0.0.1:9' }))
     hubs.push(hub)
     return hub
   }
@@ -760,7 +761,7 @@ test('チーム、受け口の守り、前の版の記録', async () => {
   assert.equal((await call({ authorization, origin: 'http://evil.example' }, {})).status, 403)
   assert.equal((await call({ authorization }, { method: 'notifications/initialized' })).status, 202)
   assert.equal((await (await call({ authorization }, { id: 1, method: 'tools/list' })).json()).result.tools.length, 4)
-  assert.equal((await (await call({ authorization }, { id: 1, method: 'tools/call', params: { name: 'x' } })).json()).result.content[0].text, 's x')
+  assert.equal(JSON.parse(/^data: (.*)$/m.exec(await (await call({ authorization }, { id: 1, method: 'tools/call', params: { name: 'x' } })).text())[1]).result.content[0].text, 's x')
   desk.close()
 
   hub.close()
@@ -804,4 +805,73 @@ test('モデルと利用枠', async () => {
   assert.equal(asked[0].model, 'opus'); assert.equal(asked[0].effort, 'low')
   assert.equal(asked[0].mcpServers.orio.type, 'http')
   assert.match(asked[0].systemPrompt.append, /タスク「x」/)
+})
+
+test('画像: ComfyUIとSD WebUIで作って保存し、AIからは許可を得て作る', async () => {
+  assert.deepEqual(takeLoras('a, <lora:x y:0.5>, b, <lora:z>'), { text: 'a, b', loras: [{ name: 'x y', weight: 0.5 }, { name: 'z', weight: 1 }] })
+  const asked = [], stopped = []
+  let slow = false
+  const server = http.createServer(async (request, response) => {
+    let body = ''
+    for await (const x of request) body += x
+    const json = (x) => { response.setHeader('content-type', 'application/json'); response.end(JSON.stringify(x)) }
+    const where = request.url.split('?')[0]
+    if (where === '/prompt') { asked.push(JSON.parse(body).prompt); return json({ prompt_id: 'p' }) }
+    if (where === '/history/p') return json(slow ? {} : { p: { status: { completed: true }, outputs: { 9: { images: [{ filename: 'a.png', type: 'temp' }] } } } })
+    if (where === '/view') return response.end(Buffer.from(PNG, 'base64'))
+    if (where === '/interrupt') { stopped.push(JSON.parse(body)); return json({}) }
+    if (where === '/sdapi/v1/txt2img') { asked.push(JSON.parse(body)); return json({ images: [PNG] }) }
+    json({})
+  })
+  await new Promise((r) => server.listen(0, '127.0.0.1', r))
+  const url = `http://127.0.0.1:${server.address().port}`
+  const { hub, folder, root } = setup('draw', null, new Painter(path.join(temp, 'draw', 'log'), { comfy: url, webui: url }))
+  const models = path.join(root, 'comfy', 'ComfyUI', 'models')
+  for (const x of ['checkpoints/m1.safetensors', 'checkpoints/m2.safetensors', 'loras/flat.safetensors', '../main.py', '../../python_embeded/python.exe']) { fs.mkdirSync(path.dirname(path.join(models, x)), { recursive: true }); fs.writeFileSync(path.join(models, x), '') }
+  hub.openFolder(folder)
+  hub.setDraw({ comfyFolder: path.join(root, 'comfy'), quality: 'good', negative: 'bad' })
+  const state = await hub.drawState()
+  assert.deepEqual([state.models, state.loras, state.engines[0].found, state.engines[0].running, state.engines[0].ours], [['m1.safetensors', 'm2.safetensors'], ['flat'], true, true, false])
+
+  const made = await hub.draw(folder, { prompt: 'lake, <lora:flat:0.5>', size: 'landscape', seed: 7 })
+  assert.match(made.path, /^generated_images\/\d{8}-\d{6}\.png$/)
+  assert.ok(fs.existsSync(path.join(folder, made.path)))
+  const flow = asked[0]
+  assert.equal(flow[6].inputs.text, 'good, lake'); assert.equal(flow[7].inputs.text, 'bad')
+  assert.deepEqual([flow[3].inputs.seed, flow[5].inputs.width, flow[4].inputs.ckpt_name, flow[100].inputs.strength_model, flow[3].inputs.model[0]], [7, 1216, 'm1.safetensors', 0.5, '100'])
+  await assert.rejects(hub.draw(folder, { prompt: 'x', size: 'square', model: 'none' }), /ありません/)
+  await assert.rejects(hub.draw(folder, { prompt: '', size: 'square' }), /書いて/)
+  assert.throws(() => hub.draw(root, { prompt: 'x', size: 'square' }), /開いていない/)
+  assert.throws(() => hub.setDraw({ other: 1 }), /正しくありません/)
+
+  slow = true
+  const late = hub.draw(folder, { prompt: 'x', size: 'square' })
+  await until(() => asked.length === 2)
+  await new Promise((r) => setTimeout(r, 100))
+  await hub.cancelDraw()
+  await assert.rejects(late, /中止/)
+  assert.deepEqual(stopped, [{ prompt_id: 'p' }])
+  slow = false
+
+  hub.setDraw({ engine: 'webui', model: 'm2.safetensors' })
+  await hub.draw(folder, { prompt: 'x', size: 'square' })
+  assert.equal(asked.at(-1).override_settings.sd_model_checkpoint, 'm2.safetensors')
+
+  // AIから。計画の段階では作らず、すぐ始めるときは許可を求める
+  const ask = '道具:generate_image {"prompt":"tree","size":"square","path":"art/tree.png"}'
+  const { id } = hub.createSession(folder, 'codex', 'plan')
+  await hub.send(id, ask); await settled(hub, id)
+  assert.ok(!fs.existsSync(path.join(folder, 'art')))
+  hub.setMode(id, 'ask')
+  for (const [answer, file] of [['no', null], ['once', 'art/tree.png'], ['once', 'art/tree-2.png']]) {
+    await hub.send(id, ask)
+    const item = await until(() => hub.getSession(id).items.find((x) => x.type === 'approval' && x.status === 'waiting'))
+    assert.equal(item.title, '画像を作る')
+    hub.resolveApproval(id, item.id, answer)
+    const text = (await settled(hub, id)).items.at(-1).text
+    if (file) { assert.ok(text.includes(file), text); assert.ok(fs.existsSync(path.join(folder, file))) } else assert.match(text, /許可しませんでした/)
+  }
+  await hub.send(id, ask.replace('art/tree', '../out'))
+  assert.match((await settled(hub, id)).items.at(-1).text, /外には/)
+  server.close(); server.closeAllConnections()
 })

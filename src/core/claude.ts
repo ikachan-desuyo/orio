@@ -106,7 +106,7 @@ export class ClaudeAdapter implements Adapter {
     let errors = ''
     const options: Options = {
       cwd: folder, pathToClaudeCodeExecutable: executable, abortController: abort, canUseTool,
-      env: childEnv({ CLAUDE_AGENT_SDK_CLIENT_APP: 'orio/0.1.0' }),
+      env: childEnv({ CLAUDE_AGENT_SDK_CLIENT_APP: 'orio/0.1.0', MCP_TOOL_TIMEOUT: '1800000' }),
       permissionMode: run.stage === 'plan' ? 'plan' : run.stage === 'execute' ? 'acceptEdits' : 'default',
       includePartialMessages: true,
       ...(run.stage === 'plan' ? { planModeInstructions: PLAN_INSTRUCTIONS } : {}),

@@ -171,7 +171,7 @@ export class CodexAdapter implements Adapter {
     const settings = {
       cwd: run.folder,
       developerInstructions: `${INSTRUCTIONS}\n\n${run.brief}`.trim(),
-      ...(run.desk ? { config: { [`mcp_servers.${DESK}`]: { url: run.desk.url, http_headers: { Authorization: run.desk.authorization }, default_tools_approval_mode: 'approve' } } } : {}),
+      ...(run.desk ? { config: { [`mcp_servers.${DESK}`]: { url: run.desk.url, http_headers: { Authorization: run.desk.authorization }, default_tools_approval_mode: 'approve', tool_timeout_sec: 1800 } } } : {}),
       approvalPolicy: run.stage === 'plan' ? 'never' : 'on-request',
       sandbox: run.stage === 'plan' ? 'read-only' : 'workspace-write',
     }

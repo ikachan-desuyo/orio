@@ -1,8 +1,9 @@
 import { render } from 'preact'
 import type { ComponentType } from 'preact'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks'
-import { SERVICES, type AppState, type FileEntry, type Mode, type Palette, type ServiceId, type Session, type SessionMeta, type Work, type ChangedFile, type Changes } from '../shared.ts'
+import { SERVICES, type AppState, type DrawState, type FileEntry, type Mode, type Palette, type ServiceId, type Session, type SessionMeta, type Work, type ChangedFile, type Changes } from '../shared.ts'
 import { bridge, hub, phone, shell } from './api.ts'
+import { DRAW_FORM, DrawPane, type DrawForm } from './draw.tsx'
 import { hasDraft, moveDrafts } from './drafts.ts'
 import { HistoryPane } from './history.tsx'
 import { MAX_IMAGES, readImage, type Draft } from './images.ts'
@@ -130,7 +131,9 @@ function App() {
   const [app, setApp] = useState<AppState | null>(null)
   const [folder, setFolder] = useState('')
   const [current, setCurrent] = useState<Session | null>(null)
-  const [tab, setTab] = useState<'work' | 'files' | 'search' | 'changes'>('work')
+  const [tab, setTab] = useState<'work' | 'files' | 'search' | 'changes' | 'draw'>('work')
+  const [drawForm, setDrawForm] = useState<DrawForm>(DRAW_FORM)
+  const [drawing, setDrawing] = useState({ busy: '', made: 0 })
   const [drafts, setDrafts] = useState<Record<string, DraftBox>>({})
   const [dialog, setDialog] = useState<FinderKind | 'keys' | 'settings' | 'phone' | 'limits' | null>(null)
   const [menu, setMenu] = useState<MenuAt | null>(null)
@@ -272,6 +275,7 @@ function App() {
     }
     bridge.onEvent((event) => {
       if (event.type === 'settings') setApp((x) => x && { ...x, settings: event.settings })
+      if (event.type === 'draw') { setDrawing((x) => ({ busy: event.busy, made: x.made + (event.folder ? 1 : 0) })); if (event.folder) changed() }
       if (event.type === 'work') setApp((x) => x && { ...x, works: [...x.works.filter((w) => w.id !== event.work.id), event.work] })
       if (event.type === 'workDeleted') { setApp((x) => x && { ...x, works: x.works.filter((w) => w.id !== event.work) }); setTarget((x) => (x === event.work ? '' : x)) }
       if (event.type === 'session') {
@@ -463,6 +467,22 @@ function App() {
     fields: [{ id: 'service', type: 'select', label: 'まとめ役に使うAI', value: usable.some((s) => s.id === service) ? service : usable[0]?.id ?? '', options: usable.map((s) => [s.id, s.label]) }],
     go: '立てる', run: async (v) => openSession(await hub.createSession(folder, v.service, mode, x.id, true)),
   })
+  const drawSettings = (state: DrawState | null) => {
+    const x = app.settings.draw
+    setForm({
+      title: '画像の設定', fields: [
+        { id: 'engine', type: 'select', label: '使うソフト', value: x.engine, options: [['comfy', 'ComfyUI'], ['webui', 'SD WebUI']] },
+        { id: 'model', type: 'select', label: 'モデル', value: state?.models.includes(x.model) ? x.model : state?.models[0] ?? '', options: (state?.models ?? []).map((m) => [m, m.replace(/\.[^.]+$/, '')]) },
+        { id: 'steps', type: 'text', label: '描き込みの回数（1〜80。多いほど時間がかかります）', value: String(x.steps) },
+        { id: 'cfg', type: 'text', label: '指示への忠実さ（1〜20）', value: String(x.cfg) },
+        { id: 'quality', type: 'text', label: 'いつも付ける言葉', value: x.quality, optional: true },
+        { id: 'negative', type: 'text', label: 'いつも避ける言葉', value: x.negative, optional: true },
+        { id: 'workflow', type: 'text', label: '自分のワークフロー（ComfyUIの Export (API) の場所。空なら標準）', value: x.workflow, optional: true },
+        { id: 'comfyFolder', type: 'text', label: 'ComfyUIのフォルダー', value: x.comfyFolder, optional: true },
+        { id: 'webuiLauncher', type: 'text', label: 'SD WebUIの起動スクリプト（.ps1）', value: x.webuiLauncher, optional: true },
+      ], go: '保存', run: (v) => hub.setDraw({ ...v, steps: Number(v.steps), cfg: Number(v.cfg) }),
+    })
+  }
   const makeTeam = () => { hub.createTeam(folder, mode).then(openSession).catch(fail) }
   /** 今のタスクから、ほかのタスクか新しいタスクへ渡す */
   const passOn = (from: SessionMeta, text: string) => {
@@ -578,6 +598,7 @@ function App() {
     { group: '画面', keys: ['Ctrl+B'], label: '左の一覧を出す・隠す', ready: has && !narrow, terminal: true, run: () => setListOff(!listOff) },
     { group: '画面', keys: ['Ctrl+Shift+E'], label: 'ファイルの一覧', ready: has, terminal: true, run: () => showTab('files') },
     { group: '画面', keys: ['Ctrl+Shift+G'], label: '変更の一覧', ready: has, terminal: true, run: () => showTab('changes') },
+    { group: '画面', keys: [], label: '画像を作る', ready: has, run: () => showTab('draw') },
     { group: '画面', keys: [], label: 'コミットの履歴', ready: has, run: () => { setGraph(true); setShown(null) } },
     { group: '画面', keys: ['Ctrl+J', 'Ctrl+`'], label: 'ターミナルを出す・隠す', ready: has, terminal: true, run: toggleTerm },
     { group: '画面', keys: ['Ctrl+\\'], label: '会話と並べる・広く表示する', ready: has && !narrow && (graph || !!shown?.full), run: turnWide },
@@ -644,6 +665,7 @@ function App() {
             {phone && <button aria-pressed={tab === 'search'} onClick={showSearch}><Icon name="search" />検索</button>}
             <button aria-pressed={tab === 'changes'} onClick={() => showTab('changes')}><Icon name="changes" />変更{!!changes?.files.length && <span class="num" aria-label={`${changes.files.length}個`}>{changes.files.length > 99 ? '99+' : changes.files.length}</span>}</button>
             <button aria-pressed={graph} onClick={toggleGraph}><Icon name="history" />履歴</button>
+            <button aria-pressed={tab === 'draw'} onClick={() => showTab('draw')}><Icon name="image" />画像</button>
             <button class="end" title="すべてのAIの利用枠の残り" onClick={() => setDialog('limits')}><Icon name="gauge" />残量</button>
             {!phone && <><button title="Ctrl+J" aria-pressed={termOpen} onClick={toggleTerm}><Icon name="term" /><small>ターミナル</small></button>
               <button onClick={() => setDialog('phone')}><Icon name="phone" />スマホ</button></>}
@@ -661,6 +683,7 @@ function App() {
                 {!groups.length && <p class="empty">このフォルダーでの作業はまだありません。</p>}
               </div>
             </> : tab === 'files' ? <div class="scroll" onContextMenu={(e) => { if (e.target === e.currentTarget) showMenu(e, fileMenu(null)) }}><Files onMenu={(e, x) => showMenu(e, fileMenu(x))} key={folder} folder={folder} active={shown && !shown.commit ? shown.path : ''} marks={marks} version={version} onOpen={openFile} onInsert={(x) => { uncover(); insert(x); setOnList(false) }} /></div>
+              : tab === 'draw' ? <DrawPane key={folder} folder={folder} settings={app.settings.draw} form={drawForm} busy={drawing.busy} made={drawing.made} active={shown?.path ?? ''} onForm={setDrawForm} onOpen={openFile} onInsert={(x) => { uncover(); insert(x); setOnList(false) }} onSettings={drawSettings} onError={fail} />
               : tab === 'search' ? <SearchPane folder={folder} text={query} onText={setQuery} onOpen={openFile} />
               : <div class="scroll"><ChangeList data={changes} active={shown?.mode === 'diff' && !shown.commit ? shown.path : ''} onOpen={openChange} /></div>}
           </aside>
