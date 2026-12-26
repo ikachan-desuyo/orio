@@ -59,7 +59,7 @@ svg.i{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.7;stro
 .file .guide{flex:none;align-self:stretch;width:16px;border-left:1px solid var(--line);margin-left:8px;margin-right:-8px}
 .file .tw{flex:none;width:16px;height:16px;color:var(--mute)}.file .tw svg.i{display:block;width:12px;height:12px;margin:2px;stroke-width:2.4}.file [aria-expanded=true] .tw svg{transform:rotate(90deg)}
 .file .kind{margin-right:6px}.file .kind svg.i{margin-top:1px}.file .name{overflow:hidden;text-overflow:ellipsis}
-.file:is(.added,.changed,.renamed) .name,.file .letter{color:var(--state)}.file .letter{flex:none;width:14px;text-align:center;font-size:13px}
+.file:is(.added,.changed,.renamed,.conflict) .name,.file .letter{color:var(--state)}.file .letter{flex:none;width:14px;text-align:center;font-size:13px}
 .file .dot{flex:none;width:6px;height:6px;margin:0 4px;border-radius:50%;background:var(--state);opacity:.75}
 .file .put{display:none;font-size:12px;color:var(--mute);padding:0 8px;height:100%}
 .file:hover .put,.file .put:focus-visible{display:block}.file .put:hover{color:var(--ink)}
@@ -159,7 +159,7 @@ dialog.find{margin-top:7px;padding:8px;width:min(560px,calc(100vw - 40px))}
 .viewer{height:100%;display:flex;flex-direction:column}.edit,.pic{flex:1;min-height:0;overflow:auto}.pic{display:grid;place-items:center;padding:16px}.pic img{max-width:100%}
 .seg{display:flex;border:1px solid var(--line);border-radius:8px;overflow:hidden;flex:none}.seg button{padding:3px 11px;font-size:13px;color:var(--mute)}.seg button[aria-pressed=true]{background:var(--soft);color:var(--ink);font-weight:700}
 .change{--state:#e2c08d;display:flex;align-items:center;gap:7px;width:100%;min-height:28px;padding-right:8px;border-radius:5px;text-align:left;white-space:nowrap}.change:hover{background:color-mix(in srgb,var(--soft) 55%,transparent)}.change[aria-pressed=true]{background:var(--soft)}
-.change.added{--state:#8fd3a3}.change.deleted{--state:#f0a099}.change.renamed{--state:#6fb3d9}.change.deleted .name{text-decoration:line-through}
+.change.conflict,.file.conflict{--state:#ff8a80}.change.added{--state:#8fd3a3}.change.deleted{--state:#f0a099}.change.renamed{--state:#6fb3d9}.change.deleted .name{text-decoration:line-through}
 .kind{flex:none;width:20px;height:18px;font:700 12px/18px Consolas,monospace;text-align:center}.kind svg.i{width:16px;height:16px;color:var(--mark,var(--mute));vertical-align:top}.kind.dir{--mark:var(--f)}
 .change .name{flex:0 1 auto;overflow:hidden;text-overflow:ellipsis}.change .place{flex:1 1 0;overflow:hidden;text-overflow:ellipsis;color:var(--mute);font-size:12px}.change .letter{flex:none;width:14px;text-align:center;color:var(--state);font-size:13px}
 .changes{display:flex;align-items:center;justify-content:space-between;font-size:13px;padding:2px 6px 6px 8px}.num{min-width:20px;padding:0 6px;border-radius:10px;background:#2b7fa8;color:#fff;font-size:11px;line-height:20px;font-weight:700;text-align:center}
@@ -209,3 +209,20 @@ button.commit:hover,.commit[aria-expanded=true]{background:var(--soft)}
 .narrow .see-view .side{flex:1}.narrow .see-main .side{display:none}
 .narrow .head{padding-left:6px}.narrow .head span{display:none}.narrow .feed{padding:14px}.narrow .me{margin-left:8%;max-width:92%}
 .narrow .comp{padding:0 10px calc(10px + env(safe-area-inset-bottom))}
+.group{margin-bottom:6px}.grouphead{display:flex;align-items:center;border-radius:6px}.grouphead:hover{background:color-mix(in srgb,var(--soft) 55%,transparent)}
+.grouphead .title{flex:1;display:flex;align-items:center;gap:6px;min-height:32px;padding:0 6px;text-align:left}.grouphead .title svg.i{width:12px;height:12px;color:var(--mute);stroke-width:2.4}.grouphead [aria-expanded=true] svg.i{transform:rotate(90deg)}
+.grouphead b{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.grouphead small{color:var(--mute);font-size:12px;white-space:nowrap}.wait{color:var(--ac)!important}
+.grouphead .icon,.taskrow .icon{width:26px;height:26px}.grouphead .icon svg.i,.taskrow .icon svg.i{width:16px;height:16px}
+.taskrow{position:relative;margin-left:13px;padding-left:5px;border-left:1px solid var(--line)}.taskrow .task{padding-right:34px}
+.pin{position:absolute;top:6px;right:5px;opacity:0}.taskrow:hover .pin,.pin:focus-visible,.pinned .pin,.phone .pin{opacity:1}.pinned .pin{color:var(--ac)}
+.writing{margin-left:13px;padding:6px 15px;border-left:1px solid var(--line);color:var(--ac);font-size:13px}
+.head .path{flex:0 1 auto;max-width:40%;overflow:hidden;gap:2px}.head .path svg.i{width:12px;height:12px}
+.cover{position:fixed;inset:0;z-index:20}
+.menu{position:fixed;min-width:220px;max-width:min(420px,calc(100vw - 8px));max-height:calc(100vh - 8px);overflow:auto;padding:5px;background:var(--pane);border:1px solid var(--line);border-radius:9px;box-shadow:0 10px 34px #000a;font-size:13px}
+.menu button{display:block;width:100%;text-align:left;padding:5px 12px;border-radius:5px}.menu button:not(:disabled):is(:hover,:focus){background:var(--soft);outline:0}.menu hr{border:0;border-top:1px solid var(--line);margin:5px 4px}.menu .danger{color:#f0a099}
+.form label:not(.check){display:grid;gap:4px;margin-top:12px;color:var(--mute);font-size:13px}.form input[type=text]{background:var(--bg);color:var(--ink);border:1px solid var(--line);border-radius:7px;padding:8px 11px;font-size:14px}
+.form .check{display:flex;gap:9px;align-items:baseline;margin-top:10px}.form input:is([type=checkbox],[type=radio]){accent-color:var(--ac);flex:none}.form fieldset{border:0;padding:0;margin:14px 0 0}.form legend{color:var(--mute);font-size:13px}.form .lead{white-space:pre-line;overflow-wrap:anywhere}
+.unsaved{display:inline-block;flex:none;width:8px;height:8px;margin:0 5px;border-radius:50%;background:var(--ac)}
+.save{display:flex;align-items:center;gap:6px;min-height:30px;padding:0 11px;border-radius:7px;background:var(--ac);color:var(--on);font-size:13px;font-weight:700}.save svg.i{width:16px;height:16px}
+.strip{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;margin:8px;flex:none}.strip>span{flex:1 1 260px}.strip .sub{min-height:32px}.locked{padding:4px 18px;color:var(--mute);font-size:12px;border-bottom:1px solid var(--line)}
+.graph[aria-busy=true]{opacity:.6;pointer-events:none}.info p{white-space:pre-line}

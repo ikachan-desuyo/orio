@@ -1,7 +1,9 @@
 import { execFile } from 'node:child_process'
+import crypto from 'node:crypto'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import type { Changes, Commit, CommitDetail, CommitRef, FileDiff, FileView, History, SearchResult } from '../shared.ts'
+import { checkHash, doing, remotes } from './git.ts'
 import { isInside } from './risk.ts'
 import { childEnv } from './tools.ts'
 
@@ -37,8 +39,88 @@ export async function readFile(folder: string, relative: string): Promise<FileVi
   const mime = IMAGES[path.extname(file).toLowerCase()]
   if (mime && size <= MAX_IMAGE) return { kind: 'image', url: `data:${mime};base64,${(await fs.readFile(file)).toString('base64')}` }
   if (mime || size > MAX_TEXT) return { kind: 'none', note: `大きいため表示しません（${(size / 1e6).toFixed(1)}MB）。` }
-  const text = decode(await fs.readFile(file))
-  return text === null ? { kind: 'none', note: '文字のファイルではないため表示できません。' } : { kind: 'text', text }
+  const data = await fs.readFile(file)
+  const text = decode(data)
+  return text === null ? { kind: 'none', note: '文字のファイルではないため表示できません。' } : { kind: 'text', text, stamp: stampOf(data), locked: lockOf(data) }
+}
+
+const stampOf = (data: Buffer) => crypto.createHash('sha256').update(data).digest('hex')
+const BOM = Buffer.from([0xef, 0xbb, 0xbf])
+/** 触っていない所まで変わってしまうファイルは、編集させない */
+function lockOf(data: Buffer): string {
+  let text: string
+  try { text = new TextDecoder('utf-8', { fatal: true }).decode(data) } catch { return 'UTF-8ではないため、編集できません。' }
+  return /\r(?!\n)/.test(text) ? '改行が特殊な形のため、編集できません。' : ''
+}
+
+/** 改行の種類が混ざったファイルでも、変えていない行の改行は元のまま残す。変えた行は、近くの元の行に合わせる */
+function withEndings(old: string, text: string): string {
+  const before = old.split('\n').map((x) => ({ text: x.replace(/\r$/, ''), windows: x.endsWith('\r') }))
+  before.at(-1)!.windows = false
+  const after = text.split('\n')
+  const windows = before.filter((x) => x.windows).length
+  if (!windows || windows === before.length - 1) return windows ? text.replaceAll('\n', '\r\n') : text
+  let head = 0, tail = 0
+  const short = Math.min(before.length, after.length)
+  while (head < short && before[head]!.text === after[head]) head++
+  while (tail < short - head && before.at(-1 - tail)!.text === after.at(-1 - tail)) tail++
+  let next = head
+  return after.map((x, i) => {
+    if (i === after.length - 1) return x
+    if (i >= after.length - tail) next = i - after.length + before.length
+    else {
+      const end = Math.min(before.length - tail, next + 2000)
+      for (let k = next; k < end; k++) if (before[k]!.text === x) { next = k; break }
+    }
+    const from = Math.min(i < head ? i : next, before.length - 2)
+    if (i >= head && before[next]?.text === x) next++
+    return x + (before[from]!.windows ? '\r\n' : '\n')
+  }).join('')
+}
+
+/** 文字コードの印と改行の種類は、元のまま保つ */
+export async function writeFile(folder: string, relative: string, text: string, stamp: string): Promise<string> {
+  if (typeof text !== 'string' || text.length > MAX_TEXT) throw new Error('大きすぎるため保存できません。')
+  const file = await locate(folder, relative)
+  const old = await fs.readFile(file)
+  if (stampOf(old) !== stamp) throw new Error('開いたあとに、ほかで変更されています。')
+  const locked = decode(old) === null ? '文字のファイルではないため、編集できません。' : lockOf(old)
+  if (locked) throw new Error(locked)
+  const body = Buffer.from(withEndings(decode(old)!, text.replaceAll('\r\n', '\n')))
+  const data = old.subarray(0, 3).equals(BOM) ? Buffer.concat([BOM, body]) : body
+  await fs.writeFile(file, data)
+  return stampOf(data)
+}
+
+/** まだ無い名前の場所を決める。親のフォルダーは、リンクをたどった先も中にあることを確かめる */
+async function fresh(folder: string, relative: string): Promise<string> {
+  const name = path.basename(relative)
+  if (!name || /[<>:"|?*\x00-\x1f]/.test(relative) || relative.split(/[\\/]/).some((x) => x === '.git' || /[. ]$/.test(x))) throw new Error(`この名前は使えません: ${relative}`)
+  const full = path.resolve(folder, relative)
+  if (!isInside(folder, full) || full === path.resolve(folder)) throw new Error('フォルダーの外には作れません。')
+  let parent = path.dirname(full)
+  while (!(await fs.stat(parent).catch(() => null))) parent = path.dirname(parent)
+  await locate(folder, path.relative(folder, parent))
+  return full
+}
+const exists = (file: string) => fs.lstat(file).then(() => true, () => false)
+
+export async function createFile(folder: string, relative: string, dir: boolean) {
+  const full = await fresh(folder, relative)
+  if (await exists(full)) throw new Error(`同じ名前がすでにあります: ${relative}`)
+  await fs.mkdir(dir ? full : path.dirname(full), { recursive: true })
+  if (!dir) await fs.writeFile(full, '', { flag: 'wx' })
+}
+
+export async function renameFile(folder: string, from: string, to: string) {
+  const source = path.resolve(folder, from)
+  await locate(folder, from)
+  if (source === path.resolve(folder) || from.split(/[\\/]/).includes('.git')) throw new Error('この名前は変えられません。')
+  const full = await fresh(folder, to)
+  // 大文字と小文字だけの違いは、同じファイルに当たるので通す
+  if (full.toLowerCase() !== source.toLowerCase() && await exists(full)) throw new Error(`同じ名前がすでにあります: ${to}`)
+  await fs.mkdir(path.dirname(full), { recursive: true })
+  await fs.rename(source, full)
 }
 
 function git(folder: string, args: string[]): Promise<Buffer> {
@@ -112,7 +194,7 @@ export async function changes(folder: string): Promise<Changes> {
     if (!entry) continue
     const code = entry.slice(0, 2)
     const from = /[RC]/.test(code) ? local(parts[++i]!) : undefined
-    files.push({ path: local(entry.slice(3)), from, state: code === '??' || code.includes('A') ? 'added' : code.includes('D') ? 'deleted' : from ? 'renamed' : 'changed' })
+    files.push({ path: local(entry.slice(3)), from, state: /U|AA|DD/.test(code) ? 'conflict' : code === '??' || code.includes('A') ? 'added' : code.includes('D') ? 'deleted' : from ? 'renamed' : 'changed' })
   }
   return { files: files.slice(0, MAX_CHANGES), note: files.length > MAX_CHANGES ? `${files.length}個のうち、${MAX_CHANGES}個を表示しています。` : '' }
 }
@@ -132,7 +214,7 @@ function parseRefs(text: string): CommitRef[] {
 /** すべてのブランチのコミットを、新しい順に並べる */
 export async function history(folder: string, count: number): Promise<History> {
   const limit = Math.min(MAX_COMMITS, Math.max(1, Math.trunc(Number(count)) || 1))
-  try { await git(folder, ['rev-parse', '--git-dir']) } catch (error) { return { commits: [], more: false, note: gitProblem(error) } }
+  try { await git(folder, ['rev-parse', '--git-dir']) } catch (error) { return { commits: [], more: false, note: gitProblem(error), remotes: [], doing: '' } }
   // 最初のコミットの前は HEAD の指す先が無い
   const head = await git(folder, ['rev-parse', '--verify', '--quiet', 'HEAD']).then(() => ['HEAD'], () => [])
   const text = (await git(folder, ['-c', 'log.showSignature=false', 'log', '--date-order', '--decorate=full', '-z', `--max-count=${limit + 1}`,
@@ -142,10 +224,23 @@ export async function history(folder: string, count: number): Promise<History> {
     return { hash: hash.trim(), parents: parents.split(' ').filter(Boolean), author, at: Number(at) * 1000, refs: parseRefs(refs), subject: subject.join('\x1f') }
   })
   const more = commits.length > limit
-  return { commits: commits.slice(0, limit), more: more && limit < MAX_COMMITS, note: !commits.length ? 'コミットはまだありません。' : more && limit === MAX_COMMITS ? `新しい方から${MAX_COMMITS}件を表示しています。` : '' }
+  const shown = commits.slice(0, limit)
+  await addStashes(folder, shown)
+  return { remotes: await remotes(folder), doing: await doing(folder), commits: shown, more: more && limit < MAX_COMMITS, note: !commits.length ? 'コミットはまだありません。' : more && limit === MAX_COMMITS ? `新しい方から${MAX_COMMITS}件を表示しています。` : '' }
 }
 
-function checkHash(hash: string) { if (typeof hash !== 'string' || !/^([0-9a-f]{40}|[0-9a-f]{64})$/.test(hash)) throw new Error('コミットの番号が正しくありません。') }
+/** 退避した変更を、元になったコミットの上に差し込む */
+async function addStashes(folder: string, commits: Commit[]) {
+  const list = (await git(folder, ['-c', 'log.showSignature=false', 'stash', 'list', '-z', '--format=%H%x1f%P%x1f%an%x1f%ct%x1f%gs'])).toString().split('\0').filter(Boolean)
+  list.forEach((entry, n) => {
+    const [hash = '', parents = '', author = '', at = '', ...subject] = entry.split('\x1f')
+    const parent = parents.split(' ')[0]!, time = Number(at) * 1000
+    const below = commits.findIndex((x) => x.hash === parent)
+    if (below < 0) return
+    const place = commits.findIndex((x, i) => i >= below || x.at <= time)
+    commits.splice(place, 0, { hash: hash.trim(), parents: [parent], author, at: time, refs: [{ name: `stash@{${n}}`, kind: 'stash', current: false }], subject: subject.join('\x1f') })
+  })
+}
 
 /** コミットの説明と、開いているフォルダーの中で変わったファイル */
 export async function commit(folder: string, hash: string): Promise<CommitDetail> {

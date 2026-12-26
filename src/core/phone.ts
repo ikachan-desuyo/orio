@@ -13,9 +13,9 @@ const PAIR_MINUTES = 10
 const LETTERS = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'
 const TYPES: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.webmanifest': 'application/manifest+json' }
 
-/** スマホから呼べるもの。ターミナルと、新しい場所を開くことは、PCの前だけに限る */
+/** スマホから呼べるもの。ターミナル、ファイルの編集、Gitの操作、新しい場所を開くことは、PCの前だけに限る */
 const ALLOWED = new Set([
-  'state', 'openFolder', 'listFiles', 'allFiles', 'search', 'readFile', 'changes', 'diff', 'history', 'commit', 'setSettings', 'createSession', 'getSession', 'setMode', 'rename',
+  'state', 'openFolder', 'listFiles', 'allFiles', 'search', 'readFile', 'changes', 'diff', 'history', 'commit', 'setSettings', 'createSession', 'getSession', 'setMode', 'rename', 'pin', 'renameWork', 'deleteWork',
   'deleteSession', 'send', 'approvePlan', 'resolveApproval', 'answerQuestion', 'stop', 'image',
 ])
 

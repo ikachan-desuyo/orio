@@ -1,16 +1,19 @@
 import { render } from 'preact'
 import type { ComponentType } from 'preact'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks'
-import { SERVICES, type AppState, type FileEntry, type Mode, type Palette, type ServiceId, type Session, type SessionMeta, type ChangedFile, type Changes } from '../shared.ts'
+import { SERVICES, type AppState, type FileEntry, type Mode, type Palette, type ServiceId, type Session, type SessionMeta, type Work, type ChangedFile, type Changes } from '../shared.ts'
 import { bridge, hub, phone, shell } from './api.ts'
+import { hasDraft, moveDrafts } from './drafts.ts'
 import { HistoryPane } from './history.tsx'
 import { MAX_IMAGES, readImage, type Draft } from './images.ts'
 import { keyName, ShortcutList, type Shortcut } from './keys.tsx'
+import { Form, Menu, type FormSpec, type MenuAt, type MenuItem, type OpenMenu } from './menu.tsx'
 import { Dialog, Icon, ItemView, type Act } from './parts.tsx'
 import { Pairing, PhoneSettings } from './phone.tsx'
 import { SearchPane } from './search.tsx'
 import { ChangeList, Kind, onViewer, STATES, Viewer, type Shown } from './viewer.tsx'
 import { web } from './web.ts'
+import { groupWorks, Thread, WorkList } from './works.tsx'
 
 const PALETTES: Record<Palette, { label: string; colors: [string, string] }> = {
   shinryoku: { label: '深緑と鳥の子', colors: ['#17403b', '#f3d9a0'] },
@@ -22,12 +25,6 @@ const MODES: Record<Mode, { label: string; hint: string }> = {
   ask: { label: 'すぐ始める', hint: '計画なしで始め、必要なところで許可を求めます' },
 }
 const base = (path: string) => path.split(/[\\/]/).filter(Boolean).at(-1) ?? path
-const when = (time: number) => {
-  const date = new Date(time)
-  return date.toDateString() === new Date().toDateString()
-    ? date.toLocaleTimeString('ja', { hour: '2-digit', minute: '2-digit' }) : date.toLocaleDateString('ja', { month: 'numeric', day: 'numeric' })
-}
-const Thread = ({ id }: { id: ServiceId }) => <i class="th" style={{ background: SERVICES[id].color }} />
 /** ロゴマークに添える文字。iの点と下の糸で、束ねる線のモチーフにつなげる */
 const Wordmark = ({ large }: { large?: boolean }) => (
   <span class={`wordmark${large ? ' large' : ''}`} role="img" aria-label="Orio"><span aria-hidden="true">Or<span class="wi">ı</span>o</span></span>
@@ -42,7 +39,7 @@ const marksOf = (changes: Changes | null) => {
   }
   return marks
 }
-function Files({ folder, relative = '', depth = 0, active, marks, onOpen, onInsert, version }: { active: string; marks: Map<string, ChangedFile['state']>; folder: string; relative?: string; depth?: number; onOpen(path: string): void; onInsert(path: string): void; version: number }) {
+function Files({ folder, relative = '', depth = 0, active, marks, onOpen, onInsert, onMenu, version }: { onMenu(event: MouseEvent, entry: FileEntry): void; active: string; marks: Map<string, ChangedFile['state']>; folder: string; relative?: string; depth?: number; onOpen(path: string): void; onInsert(path: string): void; version: number }) {
   const [entries, setEntries] = useState<FileEntry[] | null>(null)
   const [open, setOpen] = useState<Set<string>>(new Set())
   const [error, setError] = useState('')
@@ -56,7 +53,7 @@ function Files({ folder, relative = '', depth = 0, active, marks, onOpen, onInse
   return <>{entries?.map((x) => {
     const state = marks.get(x.path)
     return <div key={x.path}>
-      <div class={`file ${state ?? ''} ${active === x.path ? 'on' : ''}`}>
+      <div class={`file ${state ?? ''} ${active === x.path ? 'on' : ''}`} onContextMenu={(e) => onMenu(e, x)}>
         <button style={{ '--depth': depth }} title={x.path} aria-current={active === x.path || undefined} aria-expanded={x.dir ? open.has(x.path) : undefined}
           onClick={() => {
             if (!x.dir) return onOpen(x.path)
@@ -65,9 +62,10 @@ function Files({ folder, relative = '', depth = 0, active, marks, onOpen, onInse
             setOpen(next)
           }}>{Array.from({ length: depth }, (_, i) => <i key={i} class="guide" />)}<span class="tw">{x.dir && <Icon name="next" />}</span>{x.dir ? <span class="kind dir"><Icon name={open.has(x.path) ? 'opened' : 'files'} /></span> : <Kind path={x.path} />}<span class="name">{x.name}</span></button>
         <button class="put" title="入力欄に名前を入れる" onClick={() => onInsert(x.path)}>入力へ</button>
+        {!x.dir && hasDraft(folder, x.path) && <i class="unsaved" title="保存していない編集があります" />}
         {state && (x.dir ? <span class="dot" title="中に変更があります" /> : <b class="letter" title={STATES[state][1]}>{STATES[state][0]}</b>)}
       </div>
-      {x.dir && open.has(x.path) && <Files {...{ folder, active, marks, onOpen, onInsert, version }} relative={x.path} depth={depth + 1} />}
+      {x.dir && open.has(x.path) && <Files {...{ folder, active, marks, onOpen, onInsert, onMenu, version }} relative={x.path} depth={depth + 1} />}
     </div>
   })}</>
 }
@@ -118,6 +116,12 @@ function Finder({ kind, items, commands, folder, onFile, onText, onClose }: { ki
   )
 }
 
+/** ファイルの表示の中で受け取るもの。一覧に載せるだけ */
+const EDIT_KEYS: [string, string][] = [
+  ['Ctrl+Z', '元に戻す'], ['Ctrl+Y', 'やり直す'], ['Alt+ArrowUp', '行を上へ動かす（下は Alt+↓）'], ['Shift+Alt+ArrowDown', '行を下に複製（上は Shift+Alt+↑）'],
+  ['Ctrl+Shift+K', '行を削除'], ['Ctrl+/', 'コメントにする・戻す'], ['Ctrl+D', '同じ言葉を続けて選ぶ'], ['Ctrl+]', '字下げを増やす（減らすは Ctrl+[）'],
+]
+
 interface DraftBox { text: string; images: Draft[] }
 const EMPTY: DraftBox = { text: '', images: [] }
 
@@ -127,7 +131,13 @@ function App() {
   const [current, setCurrent] = useState<Session | null>(null)
   const [tab, setTab] = useState<'work' | 'files' | 'search' | 'changes'>('work')
   const [drafts, setDrafts] = useState<Record<string, DraftBox>>({})
-  const [dialog, setDialog] = useState<FinderKind | 'keys' | 'settings' | 'delete' | 'phone' | null>(null)
+  const [dialog, setDialog] = useState<FinderKind | 'keys' | 'settings' | 'phone' | null>(null)
+  const [menu, setMenu] = useState<MenuAt | null>(null)
+  /** 控えの有無は画面の外に置いてあるので、変わったら描き直す */
+  const [, redraw] = useState(0)
+  const [form, setForm] = useState<FormSpec | null>(null)
+  /** 新しいタスクを足す作業。空なら、新しい作業を作る */
+  const [target, setTarget] = useState('')
   const [picture, setPicture] = useState('')
   const [toast, setToast] = useState('')
   const [dropping, setDropping] = useState(false)
@@ -214,6 +224,7 @@ function App() {
       wanted.current = ''
       setFolder(full)
       setCurrent(null)
+      setTarget('')
       setShown(null)
       setGraph(false)
       setOnList(true)
@@ -233,6 +244,7 @@ function App() {
       if (place.current.folder !== meta.folder) setShown(null)
       setFolder(meta.folder)
       setCurrent(session)
+      setTarget('')
     } catch (error) { fail(error) }
   }, [])
 
@@ -259,6 +271,8 @@ function App() {
     }
     bridge.onEvent((event) => {
       if (event.type === 'settings') setApp((x) => x && { ...x, settings: event.settings })
+      if (event.type === 'work') setApp((x) => x && { ...x, works: [...x.works.filter((w) => w.id !== event.work.id), event.work] })
+      if (event.type === 'workDeleted') { setApp((x) => x && { ...x, works: x.works.filter((w) => w.id !== event.work) }); setTarget((x) => (x === event.work ? '' : x)) }
       if (event.type === 'session') {
         setApp((x) => x && { ...x, sessions: [...x.sessions.filter((s) => s.id !== event.meta.id), event.meta] })
         setCurrent((x) => (x?.id === event.meta.id ? { ...x, ...event.meta } : x))
@@ -320,7 +334,7 @@ function App() {
 
   // ---------------------------------------------------------------- 入力欄
 
-  const key = current?.id ?? `new:${folder}`
+  const key = current?.id ?? `new:${folder}:${target}`
   const draft = drafts[key] ?? EMPTY
   const latest = useRef(key)
   latest.current = key
@@ -420,7 +434,7 @@ function App() {
     try {
       let id = current?.id
       if (!id) {
-        const meta = await hub.createSession(folder, service, mode)
+        const meta = await hub.createSession(folder, service, mode, target || undefined)
         id = meta.id
         await openSession(meta)
       }
@@ -437,8 +451,49 @@ function App() {
   if (phone && link === 'unpaired') return <div class="app phone"><Pairing onDone={() => location.reload()} /></div>
   if (!app) return phone ? <p class="empty">PCのOrioにつないでいます…</p> : null
 
-  const mine = sessions.filter((x) => x.folder === folder)
-  const editor = (file?: string) => { shell.openInEditor(folder, file).catch(fail) }
+  const groups = groupWorks(app.works.filter((x) => x.folder === folder), sessions)
+  const mine = groups.flatMap((x) => x.tasks)
+  const work = app.works.find((x) => x.id === (current?.work ?? target))
+  const showMenu: OpenMenu = (event, items) => { event.preventDefault(); if (items.length) setMenu({ x: event.clientX, y: event.clientY, items }) }
+  const workMenu = (x: Work): MenuItem[] => [
+    { label: 'タスクを足す', run: () => fresh(x.id) },
+    { label: '名前を変える…', run: () => setForm({ title: '作業の名前を変える', fields: [{ id: 'title', type: 'text', label: '名前', value: x.title }], go: '変える', run: (v) => hub.renameWork(x.id, v.title) }) },
+    null,
+    { label: '作業を消す…', danger: true, run: () => setForm({ title: `作業「${x.title}」を消しますか？`, lead: `中のタスク${groups.find((g) => g.work.id === x.id)?.tasks.length ?? 0}件の会話と、貼り付けた画像をOrioから消します。作ったファイルと、AIの側に残る記録は消えません。`, warn: '元には戻せません。', go: '消す', run: () => hub.deleteWork(x.id) }) },
+  ]
+  const removeTask = (x: SessionMeta) => setForm({ title: `タスク「${x.title}」を消しますか？`, lead: `会話と、貼り付けた画像をOrioから消します。作ったファイルと、${SERVICES[x.service].label}の側に残る記録は消えません。`, warn: '元には戻せません。', go: '消す', run: () => hub.deleteSession(x.id) })
+  const pin = (x: SessionMeta) => { hub.pin(x.id, !x.pinned).catch(fail) }
+  const taskMenu = (x: SessionMeta): MenuItem[] => [
+    { label: x.pinned ? 'ピン止めを外す' : '一番上にピン止め', run: () => pin(x) },
+    { label: '名前を変える…', run: () => setForm({ title: 'タスクの名前を変える', fields: [{ id: 'title', type: 'text', label: '名前', value: x.title }], go: '変える', run: (v) => hub.rename(x.id, v.title) }) },
+    null,
+    { label: 'タスクを消す…', danger: true, run: () => removeTask(x) },
+  ]
+  const changed = () => setVersion((x) => x + 1)
+  /** x が無ければ、開いているフォルダーそのもの */
+  const fileMenu = (x: FileEntry | null): MenuItem[] => {
+    if (phone) return []
+    const at = !x ? '' : x.dir ? `${x.path}/` : x.path.slice(0, x.path.length - x.name.length)
+    const make = (dir: boolean) => setForm({ title: dir ? '新しいフォルダー' : '新しいファイル', lead: at ? `${at} の中に作ります。` : undefined, fields: [{ id: 'name', type: 'text', label: '名前' }], go: '作る',
+      run: async (v) => { const path = at + v.name.trim().replaceAll('\\', '/'); await hub.createFile(folder, path, dir); changed(); if (!dir) openFile(path) } })
+    const inside = (path?: string) => !!path && !!x && (path === x.path || path.startsWith(`${x.path}/`))
+    return [
+      { label: '新しいファイル…', run: () => make(false) }, { label: '新しいフォルダー…', run: () => make(true) },
+      ...(x ? [null,
+        { label: '名前や場所を変える…', run: () => setForm({ title: '名前や場所を変える', fields: [{ id: 'to', type: 'text', label: 'フォルダーからの場所と名前', value: x.path }], go: '変える', run: async (v) => {
+          const to = v.to.trim().replaceAll('\\', '/')
+          await hub.renameFile(folder, x.path, to)
+          moveDrafts(folder, x.path, to)
+          if (inside(shown?.path)) setShown({ path: to + shown!.path.slice(x.path.length), mode: 'text' })
+          changed()
+        } }) },
+        { label: 'ごみ箱へ移す…', danger: true, run: () => setForm({ title: `「${x.name}」をごみ箱へ移しますか？`, lead: x.dir ? '中のファイルも一緒に移します。' : undefined, go: 'ごみ箱へ移す', run: async () => { await shell.trash(folder, x.path); moveDrafts(folder, x.path, null); if (inside(shown?.path)) setShown(null); changed() } }) },
+        null,
+        { label: '入力欄に名前を入れる', run: () => { uncover(); insert(x.path) } },
+        { label: '場所をコピー', run: () => { navigator.clipboard.writeText(`${folder}\\${x.path.replaceAll('/', '\\')}`).catch(fail) } },
+        { label: 'エクスプローラーで見る', run: () => { shell.reveal(folder, x.path).catch(fail) } }] : []),
+    ]
+  }
   const follow = (href: string) => {
     if (/^https?:/i.test(href)) { if (phone) window.open(href, '_blank', 'noopener'); else shell.openLink(href).catch(fail) }
     else if (href && !href.startsWith('#')) {
@@ -448,7 +503,7 @@ function App() {
       openFile(name.toLowerCase().startsWith(folder.toLowerCase().replaceAll('\\', '/') + '/') || name.toLowerCase().startsWith(folder.toLowerCase() + '\\') ? name.slice(folder.length + 1) : name, Number(line) || undefined)
     }
   }
-  const fresh = () => { wanted.current = ''; setCurrent(null); setOnList(false); setShown(null); uncover(); input.current?.focus() }
+  const fresh = (to = '') => { wanted.current = ''; setTarget(to); setCurrent(null); setOnList(false); setShown(null); uncover(); input.current?.focus() }
   const openFile = (path: string, line?: number) => setShown({ path, mode: 'text', line })
   const openChange = (x: ChangedFile) => setShown({ path: x.path, from: x.from, mode: 'diff', full: true })
   const leave = () => { wanted.current = ''; setCurrent(null); setFolder(''); setShown(null); setGraph(false) }
@@ -480,16 +535,19 @@ function App() {
   const has = !!folder, viewing = has && !!shown, diffing = viewing && shown.mode === 'diff'
   const open = (name: typeof dialog) => () => setDialog(name)
   shortcuts.current = [
+    // Ctrl+K で検索の窓が開いているところへ続けて Ctrl+S が来た形。保存の Ctrl+S より先に見る
+    ...(dialog === 'find' ? [{ group: '', keys: ['Ctrl+S'], label: '', anywhere: true, run: open('keys') }] : []),
     { group: '探す・開く', keys: ['Ctrl+P', 'Ctrl+E'], label: 'ファイルを名前で開く', ready: has, terminal: true, anywhere: true, run: open('open') },
     { group: '探す・開く', keys: ['Ctrl+Shift+P', 'F1'], label: '操作を検索', terminal: true, anywhere: true, run: open('commands') },
     { group: '探す・開く', keys: ['Ctrl+K'], label: '作業・ファイル・操作・文字を検索', anywhere: true, run: open('find') },
     { group: '探す・開く', keys: ['Ctrl+Shift+F'], label: 'すべてのファイルから文字を探す', ready: has, terminal: true, run: showSearch },
     { group: '探す・開く', keys: ['Ctrl+O', 'Ctrl+K Ctrl+O'], label: 'フォルダーを開く', anywhere: true, run: () => { setDialog(null); pick() } },
     { group: '探す・開く', keys: ['Ctrl+R'], label: '最近開いたフォルダー', anywhere: true, run: open('recent') },
-    { group: '作業', keys: ['Ctrl+N'], label: '新しい作業', ready: has, run: fresh },
-    { group: '作業', keys: ['Ctrl+PageDown', 'Ctrl+Tab'], label: '次の作業', ready: has, run: () => nextTask(1) },
-    { group: '作業', keys: ['Ctrl+PageUp', 'Ctrl+Shift+Tab'], label: '前の作業', ready: has, run: () => nextTask(-1) },
-    { group: '作業', keys: ['F2'], label: '作業の名前を変える', ready: !!current, run: () => { uncover(); setNaming(true) } },
+    { group: '作業', keys: ['Ctrl+N'], label: '新しい作業', ready: has, run: () => fresh() },
+    { group: '作業', keys: ['Ctrl+Shift+N'], label: '今の作業に新しいタスクを足す', ready: !!work, run: () => fresh(work!.id) },
+    { group: '作業', keys: ['Ctrl+PageDown', 'Ctrl+Tab'], label: '次のタスク', ready: has, run: () => nextTask(1) },
+    { group: '作業', keys: ['Ctrl+PageUp', 'Ctrl+Shift+Tab'], label: '前のタスク', ready: has, run: () => nextTask(-1) },
+    { group: '作業', keys: ['F2'], label: 'タスクの名前を変える', ready: !!current, run: () => { uncover(); setNaming(true) } },
     { group: '作業', keys: ['Ctrl+Alt+I'], label: '入力欄に移る', ready: has, terminal: true, run: () => { uncover(); setOnList(false); setTimeout(() => input.current?.focus(), 50) } },
     { group: '画面', keys: ['Ctrl+B'], label: '左の一覧を出す・隠す', ready: has && !narrow, terminal: true, run: () => setListOff(!listOff) },
     { group: '画面', keys: ['Ctrl+Shift+E'], label: 'ファイルの一覧', ready: has, terminal: true, run: () => showTab('files') },
@@ -502,6 +560,7 @@ function App() {
     { group: '画面', keys: ['Ctrl++'], label: '表示を大きくする', shown: true, run: () => zoom('in') },
     { group: '画面', keys: ['Ctrl+-'], label: '表示を小さくする', shown: true, run: () => zoom('out') },
     { group: '画面', keys: ['Ctrl+0'], label: '表示を元の大きさに戻す', shown: true, run: () => zoom('reset') },
+    { group: '編集', keys: ['Ctrl+S'], label: '保存', ready: viewing && !diffing && !phone, run: () => onViewer('save') },
     { group: 'ファイルの表示', keys: ['Ctrl+F'], label: 'ファイルの中を検索', ready: viewing, run: () => onViewer('find') },
     { group: 'ファイルの表示', keys: ['F3'], label: '次の検索結果', ready: viewing, run: () => onViewer('findNext') },
     { group: 'ファイルの表示', keys: ['Shift+F3'], label: '前の検索結果', ready: viewing, run: () => onViewer('findPrevious') },
@@ -514,19 +573,18 @@ function App() {
     { group: 'ファイルの表示', keys: ['Ctrl+Shift+T'], label: '閉じたファイルを開き直す', ready: has && !shown, run: () => step(-1) },
     { group: 'ファイルの表示', keys: ['Ctrl+W', 'Ctrl+F4'], label: 'ファイルや履歴を閉じる', ready: viewing || graph, run: () => { if (shown) setShown(null); else setGraph(false) } },
     { group: '探す・開く', keys: ['Ctrl+K Ctrl+S'], label: 'キー操作の一覧', shown: true, run: open('keys') },
-    // Ctrl+K で検索の窓が開いているところへ続けて Ctrl+S が来た形
-    ...(dialog === 'find' ? [{ group: '', keys: ['Ctrl+S'], label: '', anywhere: true, run: open('keys') }] : []),
+    ...EDIT_KEYS.map(([keys, label]) => ({ group: '編集', keys: [keys], label, shown: true, ready: false, run() {} })),
   ]
   const actions: Command[] = [
     ...shortcuts.current.filter((x) => x.label && x.ready !== false).map((x) => ({ label: x.label, note: x.keys[0] ?? '', run: x.run })),
-    ...(folder ? [{ label: 'VS Codeでこのフォルダーを開く', note: '', run: () => editor() }] : []),
+    ...(folder && !phone ? [{ label: '新しいファイル', note: '', run: () => { fileMenu(null)[0]?.run() } }] : []),
     { label: 'スマホ連携', note: '', run: () => setDialog('phone') },
     { label: '配色を選ぶ', note: '設定', run: () => setDialog('settings') },
   ]
   const recents: Command[] = app.settings.recent.map((x) => ({ label: base(x), note: 'フォルダー', run: () => { void openFolder(x) } }))
   const finders: Record<FinderKind, Command[]> = {
     commands: actions, open: actions, recent: recents,
-    find: [...actions, ...sessions.map((x) => ({ label: x.title, note: base(x.folder), run: () => { void openSession(x) } })), ...recents],
+    find: [...actions, ...sessions.map((x) => ({ label: x.title, note: app.works.find((w) => w.id === x.work)?.title ?? base(x.folder), run: () => { void openSession(x) } })), ...recents],
   }
   const finder = dialog === 'find' || dialog === 'commands' || dialog === 'open' || dialog === 'recent' ? dialog : null
 
@@ -540,7 +598,7 @@ function App() {
       {!folder ? (
         <div class="body start"><main class="hello"><div>
           <div class="hello-brand"><img src="logo.svg" alt="" /><Wordmark large /></div><h1>フォルダーを開いて始める</h1>
-          <p class="lead">CodexとClaude Codeが、そのフォルダーの中で作業します。</p>
+          <p class="lead">Codex、Claude Code、Geminiが、そのフォルダーの中で作業します。</p>
           {!phone && <><button class="go" onClick={pick}>フォルダーを開く</button><p class="lead">窓にフォルダーを落としても開けます。</p></>}
           {phone && !app.settings.recent.length && <p class="lead">先にPCのOrioでフォルダーを開いてください。</p>}
           {app.settings.recent.length > 0 && <h2>最近開いたフォルダー</h2>}
@@ -564,34 +622,31 @@ function App() {
           </nav>
           <aside class="list">
             <div class="where"><b title={folder}>{base(folder)}</b>
-              <button class="icon" hidden={phone} title="VS Codeで開く" aria-label="VS Codeで開く" onClick={() => editor()}><Icon name="code" /></button>
+              <button class="icon" hidden={phone || tab !== 'files'} title="新しいファイルやフォルダーを作る" aria-label="新しいファイルやフォルダーを作る" onClick={(e) => showMenu(e, fileMenu(null))}><Icon name="plus" /></button>
               <button class="icon" title="別のフォルダーに切り替える" aria-label="別のフォルダーに切り替える" onClick={leave}><Icon name="swap" /></button>
             </div>
             {tab === 'work' ? <>
-              <button class="new" onClick={fresh}><Icon name="plus" />新しい作業</button>
+              <button class="new" onClick={() => fresh()}><Icon name="plus" />新しい作業</button>
               <div class="scroll">
-                {mine.map((x) => (
-                  <button class="task" key={x.id} aria-pressed={x.id === current?.id} onClick={() => openSession(x)}><b>{x.title}</b>
-                    <small><Thread id={x.service} />{x.status === 'idle' ? `${SERVICES[x.service].label}・${when(x.updatedAt)}` : <span class={x.status === 'waiting' ? 'wait' : ''}>{x.status === 'waiting' ? '確認待ち' : x.activity}</span>}</small>
-                  </button>
-                ))}
-                {!mine.length && <p class="empty">このフォルダーでの作業はまだありません。</p>}
+                <WorkList key={folder} groups={groups} current={current?.id ?? ''} target={target} onOpen={openSession} onNew={fresh} onPin={pin} onMenu={showMenu} workMenu={workMenu} taskMenu={taskMenu} />
+                {!groups.length && <p class="empty">このフォルダーでの作業はまだありません。</p>}
               </div>
-            </> : tab === 'files' ? <div class="scroll"><Files key={folder} folder={folder} active={shown && !shown.commit ? shown.path : ''} marks={marks} version={version} onOpen={openFile} onInsert={(x) => { uncover(); insert(x); setOnList(false) }} /></div>
+            </> : tab === 'files' ? <div class="scroll" onContextMenu={(e) => { if (e.target === e.currentTarget) showMenu(e, fileMenu(null)) }}><Files onMenu={(e, x) => showMenu(e, fileMenu(x))} key={folder} folder={folder} active={shown && !shown.commit ? shown.path : ''} marks={marks} version={version} onOpen={openFile} onInsert={(x) => { uncover(); insert(x); setOnList(false) }} /></div>
               : tab === 'search' ? <SearchPane folder={folder} text={query} onText={setQuery} onOpen={openFile} />
               : <div class="scroll"><ChangeList data={changes} active={shown?.mode === 'diff' && !shown.commit ? shown.path : ''} onOpen={openChange} /></div>}
           </aside>
           <div class="work"><div class={`panes ${full ? 'full' : ''}`} ref={panes}>
           <main class="main">
-            {(current || narrow) && (
+            {(current || work || narrow) && (
               <div class="head">
                 {narrow && <button class="icon" aria-label="一覧に戻る" onClick={() => setOnList(true)}><Icon name="back" /></button>}
-                {!current ? <h1>新しい作業</h1> : <>
+                {work && work.title !== current?.title && <span class="path" title={work.title}>{work.title}<Icon name="next" /></span>}
+                {!current ? <h1>{work ? '新しいタスク' : '新しい作業'}</h1> : <>
                 {naming
-                  ? <input autofocus aria-label="作業の名前" defaultValue={current.title} onBlur={(e) => { setNaming(false); hub.rename(current.id, e.currentTarget.value).catch(fail) }} onKeyDown={(e) => { if (e.key === 'Enter' && !e.isComposing) e.currentTarget.blur() }} />
+                  ? <input autofocus aria-label="タスクの名前" defaultValue={current.title} onBlur={(e) => { setNaming(false); hub.rename(current.id, e.currentTarget.value).catch(fail) }} onKeyDown={(e) => { if (e.key === 'Enter' && !e.isComposing) e.currentTarget.blur() }} />
                   : <h1 title="ダブルクリックで名前を変える" onDblClick={() => setNaming(true)}>{current.title}</h1>}
                 <span><Thread id={current.service} />{SERVICES[current.service].label}</span>
-                <button class="icon" title="この作業を消す" aria-label="この作業を消す" onClick={() => setDialog('delete')}><Icon name="trash" /></button></>}
+                <button class="icon" title="このタスクを消す" aria-label="このタスクを消す" onClick={() => removeTask(current)}><Icon name="trash" /></button></>}
               </div>
             )}
             <div class="feed" ref={feed} onScroll={(e) => { const x = e.currentTarget; stick.current = x.scrollHeight - x.scrollTop - x.clientHeight < 60 }}>
@@ -600,7 +655,7 @@ function App() {
                   {current.items.map((x) => <ItemView key={x.id} item={x} session={current.id} busy={running} act={act} onImage={setPicture} onRevise={() => { input.current?.focus() }} onLink={follow} />)}
                   {current.status === 'running' && <p class="now" role="status"><i class="dot" />{current.activity}</p>}
                 </div>
-              ) : <div class="blank"><b>何をしますか？</b><p>{base(folder)} の中で作業します。画像は貼り付けて渡せます。</p></div>}
+              ) : <div class="blank"><b>何をしますか？</b><p>{work ? `「${work.title}」に、新しいタスクを足します。使うAIは、タスクごとに選べます。` : `${base(folder)} の中で作業します。画像は貼り付けて渡せます。`}</p></div>}
             </div>
             <div class="comp"><div class="box">
               {draft.images.length > 0 && <div class="shots">{draft.images.map((x) => (
@@ -632,8 +687,8 @@ function App() {
           {(shown || graph) && <>
             {!narrow && <div class="grip" onPointerDown={drag} />}
             <div class="side" style={narrow ? undefined : { width: `${width}%` }}>
-              {graph && <div class="under" hidden={!!shown}><HistoryPane key={folder} folder={folder} version={version} wide={narrow ? null : wide} onWide={turnWide} onOpen={(x, commit) => setShown({ path: x.path, from: x.from, mode: 'diff', commit, full: true })} onClose={() => setGraph(false)} /></div>}
-              {shown && <Viewer wide={!narrow && (graph || shown.full) ? wide : null} onWide={turnWide} folder={folder} shown={shown} version={version} onMode={(mode) => setShown({ ...shown, mode })} onClose={() => setShown(null)} onEditor={(file) => editor(file)} />}</div>
+              {graph && <div class="under" hidden={!!shown}><HistoryPane key={folder} folder={folder} version={version} wide={narrow ? null : wide} onWide={turnWide} onOpen={(x, commit) => setShown({ path: x.path, from: x.from, mode: 'diff', commit, full: true })} onClose={() => setGraph(false)} onMenu={showMenu} onForm={setForm} onNote={setToast} onDone={changed} /></div>}
+              {shown && <Viewer wide={!narrow && (graph || shown.full) ? wide : null} onWide={turnWide} folder={folder} shown={shown} version={version} onMode={(mode) => setShown({ ...shown, mode })} onClose={() => setShown(null)} onSaved={changed} onDraft={() => redraw((x) => x + 1)} />}</div>
           </>}
           </div>
           {Pane && <div class="terms" hidden={!termOpen}>{terms.map((x) => <Pane.view key={x} folder={x} palette={palette} visible={termOpen && x === folder} onError={fail} />)}</div>}
@@ -651,9 +706,8 @@ function App() {
       ))}</div>
         {!phone && <><h3>キー操作</h3><button class="sub" onClick={() => setDialog('keys')}>キー操作の一覧を見る</button></>}</Dialog>}
       {dialog === 'phone' && <Dialog label="スマホ連携" onClose={() => closed('phone')}><PhoneSettings onError={fail} /></Dialog>}
-      {dialog === 'delete' && current && <Dialog label="作業を消す" onClose={() => closed('delete')}><h2>「{current.title}」を消しますか？</h2>
-        <p class="lead">会話と、貼り付けた画像をOrioから消します。元には戻せません。作ったファイルと、{SERVICES[current.service].label}側に残る記録は消えません。</p>
-        <div class="acts"><button class="go" onClick={() => { setDialog(null); hub.deleteSession(current.id).catch(fail) }}>消す</button><button class="sub" onClick={() => setDialog(null)}>やめる</button></div></Dialog>}
+      {form && <Form key={form.title} spec={form} onClose={() => setForm((x) => (x === form ? null : x))} />}
+      {menu && <Menu at={menu} onClose={() => setMenu(null)} />}
       {picture && <Dialog kind="view" label="画像" onClose={() => setPicture('')}><img src={picture} alt="画像" onClick={() => setPicture('')} /></Dialog>}
       {dropping && <div class="drop">{folder ? '画像は入力欄へ、フォルダーは開きます' : 'フォルダーをここに落として開く'}</div>}
       {toast && <div class="toast" role="alert">{toast}</div>}

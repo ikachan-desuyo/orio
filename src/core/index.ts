@@ -1,5 +1,7 @@
 export { Hub, HUB_METHODS } from './hub.ts'
-export { CodexAdapter, readableCommand, stripMark } from './codex.ts'
+export { stripMark } from './adapter.ts'
+export { CodexAdapter, readableCommand } from './codex.ts'
+export { GeminiAdapter } from './gemini.ts'
 export { layout, tree } from './graph.ts'
 export { PhoneServer } from './phone.ts'
 export { ClaudeAdapter } from './claude.ts'

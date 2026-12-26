@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { after, test } from 'node:test'
-import { childEnv, ClaudeAdapter, CodexAdapter, commandRisk, Hub, isInside, layout, PhoneServer, readableCommand, stripMark, tree } from '../dist/core.mjs'
+import { childEnv, ClaudeAdapter, CodexAdapter, commandRisk, GeminiAdapter, Hub, isInside, layout, PhoneServer, readableCommand, stripMark, tree } from '../dist/core.mjs'
 
 const temp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'orio-test-')))
 const hubs = []
@@ -18,6 +19,7 @@ function setup(name, claudeQuery) {
     const hub = new Hub(path.join(root, 'data'), {
       codex: new CodexAdapter(() => ({ file: process.execPath, args: [path.resolve('test/fake-codex.mjs')] }), 300),
       claude: new ClaudeAdapter(async () => claudeQuery, () => 'claude.exe'),
+      gemini: new GeminiAdapter(() => ({ file: process.execPath, args: [path.resolve('test/fake-gemini.mjs')] }), 300),
     }, () => 'x')
     hubs.push(hub)
     return hub
@@ -277,7 +279,6 @@ test('Codexのコマンドは中身だけを見せ、分からない形は元の
 
 test('ファイルと差分: Gitの変更、文字コード、フォルダーの外', async () => {
   const { hub, folder, root } = setup('git')
-  const { execFileSync } = await import('node:child_process')
   const git = (...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'core.autocrlf=false', ...args], { cwd: root, stdio: 'pipe' })
   hub.openFolder(folder)
   assert.match((await hub.changes(folder)).note, /Gitで管理されていない/)
@@ -301,7 +302,7 @@ test('ファイルと差分: Gitの変更、文字コード、フォルダーの
   await assert.rejects(hub.readFile(folder, 'link/外.txt'), /外は/)
   await assert.rejects(hub.listFiles(folder, 'link'), /外は/)
   fs.writeFileSync(path.join(folder, 'sjis.txt'), Buffer.from([0x93, 0xfa, 0x96, 0x7b]))
-  assert.deepEqual(await hub.readFile(folder, 'sjis.txt'), { kind: 'text', text: '日本' })
+  assert.equal((await hub.readFile(folder, 'sjis.txt')).text, '日本')
   fs.writeFileSync(path.join(folder, 'bin'), Buffer.from([1, 0, 2]))
   assert.equal((await hub.readFile(folder, 'bin')).kind, 'none')
   fs.writeFileSync(path.join(folder, 'a.png'), Buffer.from(PNG, 'base64'))
@@ -329,7 +330,6 @@ test('履歴の線: コミット前の変更と、フォルダーごとのまと
 
 test('履歴: ブランチ、合流、改名、最初のコミット、フォルダーの外', async () => {
   const { hub, folder, root } = setup('history')
-  const { execFileSync } = await import('node:child_process')
   let clock = 1_700_000_000
   const git = (...args) => execFileSync('git', ['-c', 'user.name=作者', '-c', 'user.email=t@example.com', '-c', 'core.autocrlf=false', '-c', 'commit.gpgsign=false', ...args],
     { cwd: root, stdio: 'pipe', env: { ...process.env, GIT_AUTHOR_DATE: `${++clock} +0000`, GIT_COMMITTER_DATE: `${clock} +0000` } }).toString().trim()
@@ -373,7 +373,6 @@ test('履歴: ブランチ、合流、改名、最初のコミット、フォル
 
 test('ファイル名の一覧と、文字の検索', async () => {
   const { hub, folder, root } = setup('search')
-  const { execFileSync } = await import('node:child_process')
   await assert.rejects(hub.search(folder, 'x'), /開いていない/)
   await assert.rejects(hub.allFiles(folder), /開いていない/)
   hub.openFolder(folder)
@@ -445,4 +444,201 @@ test('スマホ: 登録、断るべき呼び出し、知らせ、登録の取り
     await reading
     assert.equal((await post('/api/call', { method: 'state', args: [] }, { Cookie })).status, 401)
   } finally { await server.stop() }
+})
+
+test('Gemini: 答え・計画・了承・許可・計画中の変更・停止', async () => {
+  const { hub, folder } = setup('gemini')
+  const { id } = hub.createSession(folder, 'gemini', 'plan')
+  await hub.send(id, '教えて')
+  let session = await settled(hub, id)
+  assert.equal(kinds(session), 'user,tool,text')
+  assert.equal(session.items[1].title, 'a.txt を読む')
+  assert.equal(session.items[2].text, '答え')
+  assert.ok(session.ref)
+  await hub.send(id, '計画して')
+  session = await settled(hub, id)
+  assert.equal(session.items.at(-1).type, 'plan')
+  assert.equal(session.items.at(-1).text, '直します')
+  assert.equal(session.status, 'waiting')
+  hub.approvePlan(id, session.items.at(-1).id)
+  // 続きから始めたときに送り直される前の会話は、二重に出さない
+  session = await settled(hub, id)
+  assert.equal(session.items.at(-1).text, '続き: 実行しました')
+  assert.ok(!session.items.some((x) => x.text === '前の会話'))
+
+  await hub.send(id, '計画中に書き込んで')
+  session = await settled(hub, id)
+  assert.equal(session.items.at(-1).level, 'error')
+  assert.match(session.items.at(-1).text, /計画の段階なのに、Geminiが x\.txt/)
+
+  hub.setMode(id, 'ask')
+  for (const [decision, status, said] of [['once', 'done', 'allow'], ['no', 'declined', 'deny']]) {
+    await hub.send(id, 'コマンド')
+    const ask = await until(() => hub.getSession(id).items.find((x) => x.type === 'approval' && x.status === 'waiting'))
+    assert.equal(ask.detail, 'rm -rf x')
+    assert.ok(ask.risk.destructive)
+    hub.resolveApproval(id, ask.id, decision)
+    session = await settled(hub, id)
+    assert.equal(session.items.at(-1).text, said)
+    assert.equal(session.items.findLast((x) => x.type === 'tool').status, status)
+  }
+  await hub.send(id, '終わらない')
+  await until(() => hub.getSession(id).activity === '考えています')
+  await hub.stop(id)
+  assert.equal(hub.getSession(id).items.at(-1).text, '止めました。')
+})
+
+test('作業とタスク: 名前、ピン止め、削除、前の形からの引っ越し', async () => {
+  const { hub, make, folder, root } = setup('works')
+  const first = hub.createSession(folder, 'codex', 'ask')
+  await hub.send(first.id, '最初の依頼')
+  await settled(hub, first.id)
+  const second = hub.createSession(folder, 'gemini', 'ask', first.work)
+  assert.equal(second.work, first.work)
+  assert.deepEqual(hub.state().works.map((x) => x.title), ['最初の依頼'])
+  hub.renameWork(first.work, '作業A')
+  hub.pin(second.id, true)
+  assert.throws(() => hub.createSession(root, 'codex', 'ask', first.work), /別のフォルダー/)
+  assert.throws(() => hub.createSession(folder, 'codex', 'ask', 'x'), /見つかりません/)
+  hub.close()
+
+  // 作業とタスクが分かれる前の記録
+  const old = path.join(root, 'data', 'sessions', first.id, 'meta.json')
+  const { work: _, pinned: __, ...meta } = JSON.parse(fs.readFileSync(old, 'utf8'))
+  fs.writeFileSync(old, JSON.stringify(meta))
+  for (let i = 0; i < 2; i++) {
+    const next = make()
+    const { works, sessions } = next.state()
+    assert.deepEqual(works.map((x) => x.title).sort(), ['作業A', '最初の依頼'].sort())
+    assert.equal(sessions.find((x) => x.id === first.id).work, first.id)
+    assert.equal(sessions.find((x) => x.id === second.id).pinned, true)
+    assert.equal(next.getSession(first.id).items[0].text, '最初の依頼')
+    next.close()
+  }
+  const last = make()
+  await last.deleteWork(first.id)
+  assert.deepEqual(last.state().sessions.map((x) => x.id), [second.id])
+  assert.equal(last.state().works.length, 1)
+})
+
+test('ファイルの編集: 改行と印を保ち、ほかの変更を上書きしない', async () => {
+  const { hub, folder } = setup('edit')
+  hub.openFolder(folder)
+  const file = (name) => path.join(folder, name)
+  fs.writeFileSync(file('w.txt'), '\ufeffa\r\nb\r\n')
+  let view = await hub.readFile(folder, 'w.txt')
+  assert.equal(view.locked, '')
+  const stamp = await hub.writeFile(folder, 'w.txt', 'a\nあ\n', view.stamp)
+  assert.equal(fs.readFileSync(file('w.txt'), 'utf8'), '\ufeffa\r\nあ\r\n')
+  assert.equal((await hub.readFile(folder, 'w.txt')).stamp, stamp)
+  await assert.rejects(hub.writeFile(folder, 'w.txt', 'x', view.stamp), /ほかで変更/)
+  fs.writeFileSync(file('mixed.txt'), 'a\r\nb\nc\r\nd\n')
+  view = await hub.readFile(folder, 'mixed.txt')
+  await hub.writeFile(folder, 'mixed.txt', 'a\nb\nnew\nc\nd\n', view.stamp)
+  assert.match(fs.readFileSync(file('mixed.txt'), 'utf8'), /^a\r\nb\nnew\r?\nc\r\nd\n$/)
+  view = await hub.readFile(folder, 'mixed.txt')
+  await hub.writeFile(folder, 'mixed.txt', 'A\nb\nnew\nc\nD', view.stamp)
+  assert.match(fs.readFileSync(file('mixed.txt'), 'utf8'), /^A\r\nb\nnew\r?\nc\r\nD$/)
+  for (const [name, data] of [['sjis.txt', Buffer.from([0x82, 0xa0])], ['mac.txt', 'a\rb']]) {
+    fs.writeFileSync(file(name), data)
+    view = await hub.readFile(folder, name)
+    assert.ok(view.locked)
+    await assert.rejects(hub.writeFile(folder, name, 'x', view.stamp), /編集できません/)
+  }
+  await hub.createFile(folder, 'd/new.txt', false)
+  await assert.rejects(hub.createFile(folder, 'd/new.txt', false), /すでに/)
+  await hub.renameFile(folder, 'd', 'e')
+  assert.ok(fs.existsSync(file('e/new.txt')))
+  await assert.rejects(hub.renameFile(folder, 'e/new.txt', 'w.txt'), /すでに/)
+  for (const bad of ['../x.txt', '.git/hooks/x', 'a:b', 'C:/x.txt']) await assert.rejects(hub.createFile(folder, bad, false), /使えません|外には/)
+  await assert.rejects(hub.writeFile(folder, '../data/settings.json', 'x', ''), /外は/)
+})
+
+test('Gitの操作: ブランチ、合流の重なり、戻す、退避、リモート', async () => {
+  const { hub, folder, root } = setup('gitact')
+  const git = (...args) => execFileSync('git', args, { cwd: folder, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
+  const write = (name, text) => fs.writeFileSync(path.join(folder, name), text)
+  const commit = (name, text, subject) => { write(name, text); git('add', '.'); git('commit', '-qm', subject); return git('rev-parse', 'HEAD') }
+  git('init', '-q', '-b', 'main')
+  git('config', 'user.name', 't'); git('config', 'user.email', 't@example.com'); git('config', 'commit.gpgsign', 'false'); git('config', 'core.autocrlf', 'false')
+  hub.openFolder(folder)
+  const act = (action) => hub.git(folder, action)
+  const one = commit('a.txt', '1\n', 'one')
+  await act({ do: 'branch', name: 'topic', hash: one, checkout: true })
+  assert.equal(git('branch', '--show-current'), 'topic')
+  const side = commit('a.txt', 'topic\n', 'side')
+  await act({ do: 'checkout', name: 'main' })
+  commit('a.txt', 'main\n', 'two')
+
+  // 重なって止まり、取りやめ、直して続ける
+  const target = { kind: 'branch', name: 'topic' }
+  assert.match((await act({ do: 'merge', target, noFf: true })).note, /止まりました/)
+  assert.equal((await hub.history(folder, 50)).doing, 'merge')
+  assert.equal((await hub.changes(folder)).files[0].state, 'conflict')
+  await act({ do: 'abort' })
+  assert.equal((await hub.history(folder, 50)).doing, '')
+  await act({ do: 'merge', target, noFf: true })
+  await assert.rejects(act({ do: 'continue' }), /重なりが残って/)
+  await assert.rejects(act({ do: 'cherryPick', hash: side }), /途中で止まって/)
+  write('a.txt', 'both\n')
+  await act({ do: 'continue' })
+  assert.match(git('log', '-1', '--format=%s'), /Merge branch 'topic'/)
+
+  const three = commit('b.txt', 'b\n', 'three')
+  commit('c.txt', 'c\n', 'four')
+  await act({ do: 'drop', hash: three })
+  assert.ok(!fs.existsSync(path.join(folder, 'b.txt')) && fs.existsSync(path.join(folder, 'c.txt')))
+  await assert.rejects(act({ do: 'drop', hash: three }), /入っていない/)
+  await act({ do: 'cherryPick', hash: three })
+  await act({ do: 'revert', hash: git('rev-parse', 'HEAD') })
+  assert.ok(!fs.existsSync(path.join(folder, 'b.txt')))
+  await act({ do: 'reset', hash: three + '', mode: 'hard' })
+  assert.equal(git('rev-parse', 'HEAD'), three)
+
+  // 退避は、元のコミットのすぐ上に出る
+  write('a.txt', 'work\n'); write('new.txt', 'n')
+  await act({ do: 'stash', message: 'メモ', untracked: true })
+  assert.ok(!fs.existsSync(path.join(folder, 'new.txt')))
+  await assert.rejects(act({ do: 'stash', message: '', untracked: true }), /退避する変更がありません/)
+  const { commits } = await hub.history(folder, 50)
+  const at = commits.findIndex((x) => x.refs[0]?.kind === 'stash')
+  assert.match(commits[at].subject, /メモ/)
+  assert.ok(at >= 0 && at < commits.findIndex((x) => x.hash === three))
+  await act({ do: 'stashPop', hash: commits[at].hash })
+  assert.equal(fs.readFileSync(path.join(folder, 'new.txt'), 'utf8'), 'n')
+  await assert.rejects(act({ do: 'stashDrop', hash: commits[at].hash }), /もうありません/)
+  await act({ do: 'reset', hash: three, mode: 'hard' })
+
+  // リモート
+  const far = path.join(root, 'far.git')
+  execFileSync('git', ['init', '-q', '--bare', far])
+  git('remote', 'add', 'origin', far)
+  await act({ do: 'push', name: 'topic', remote: 'origin', force: false })
+  await act({ do: 'tag', name: 'v1', hash: one, message: '' })
+  await act({ do: 'pushTag', name: 'v1', remote: 'origin' })
+  await assert.rejects(act({ do: 'deleteBranch', name: 'main', force: true }))
+  await act({ do: 'deleteBranch', name: 'topic', force: true })
+  await act({ do: 'checkoutRemote', name: 'origin/topic', as: 'topic2' })
+  assert.equal(git('rev-parse', 'HEAD'), side)
+  await act({ do: 'pull', name: 'origin/topic' })
+  await act({ do: 'renameBranch', name: 'topic2', to: 'topic3' })
+  await act({ do: 'fetch' })
+  assert.deepEqual((await hub.history(folder, 50)).remotes, ['origin'])
+  await act({ do: 'deleteRemoteBranch', name: 'origin/topic' })
+  await act({ do: 'rebase', target: { kind: 'branch', name: 'main' } }).then((x) => x.note && act({ do: 'abort' }))
+  await act({ do: 'detach', hash: one })
+  assert.equal(git('branch', '--show-current'), '')
+
+  // Gitの指定と取り違える名前や番号は断る
+  for (const name of ['--force', '-D', 'a b', '..', '']) await assert.rejects(act({ do: 'checkout', name }), /使えません/)
+  await assert.rejects(act({ do: 'reset', hash: '--hard', mode: 'hard' }), /番号/)
+  await assert.rejects(act({ do: 'push', name: 'main', remote: '--mirror', force: false }), /リモートが見つかりません/)
+
+  // タスクが動いている間は、ファイルが変わる操作だけを断る
+  const { id } = hub.createSession(folder, 'gemini', 'ask')
+  await hub.send(id, '終わらない')
+  await assert.rejects(act({ do: 'checkout', name: 'main' }), /作業中/)
+  await act({ do: 'tag', name: 'v2', hash: one, message: '説明' })
+  await hub.stop(id)
+  await act({ do: 'checkout', name: 'main' })
 })

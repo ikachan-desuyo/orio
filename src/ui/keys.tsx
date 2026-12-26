@@ -23,7 +23,7 @@ export function keyName(event: KeyboardEvent): string {
   return [event.ctrlKey && 'Ctrl', event.shiftKey && !(at && event.key === '`' && event.code === 'BracketLeft') && 'Shift', event.altKey && 'Alt', key].filter(Boolean).join('+')
 }
 
-const NAMES: Record<string, string> = { ArrowLeft: '←', ArrowRight: '→' }
+const NAMES: Record<string, string> = { ArrowLeft: '←', ArrowRight: '→', ArrowUp: '↑', ArrowDown: '↓' }
 const readable = (keys: string) => keys.replace(/Arrow\w+/g, (x) => NAMES[x] ?? x)
 
 export function ShortcutList({ shortcuts, onClose }: { shortcuts: Shortcut[]; onClose(): void }) {

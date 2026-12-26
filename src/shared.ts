@@ -1,6 +1,6 @@
 // 画面と中心部分の両方で使う型。スマホの画面を足すときも、ここの形をそのまま使う。
 
-export type ServiceId = 'codex' | 'claude'
+export type ServiceId = 'codex' | 'claude' | 'gemini'
 /** plan: 変更の前に計画を見せて了承を待つ / ask: すぐ始めて、必要なところで許可を求める */
 export type Mode = 'plan' | 'ask'
 export type Palette = 'shinryoku' | 'budou' | 'miru'
@@ -8,6 +8,7 @@ export type Palette = 'shinryoku' | 'budou' | 'miru'
 export const SERVICES: Record<ServiceId, { label: string; color: string }> = {
   codex: { label: 'Codex', color: '#3f8f7a' },
   claude: { label: 'Claude Code', color: '#d9774b' },
+  gemini: { label: 'Gemini', color: '#5b8def' },
 }
 
 export interface Risk {
@@ -45,7 +46,14 @@ export interface NoticeItem extends Base { type: 'notice'; text: string; level: 
 export type Item = UserItem | TextItem | ToolItem | PlanItem | ApprovalItem | QuestionItem | NoticeItem
 
 export type Status = 'idle' | 'running' | 'waiting'
+/** 作業。中に、AIとの会話であるタスクをいくつも持てる */
+export interface Work { id: string; folder: string; title: string; createdAt: number }
+/** タスク。1つのAIとの1つの会話 */
 export interface SessionMeta {
+  /** 入っている作業の番号 */
+  work: string
+  /** 作業の中で一番上に置く */
+  pinned: boolean
   id: string; folder: string; service: ServiceId; mode: Mode; title: string
   /** サービス側の会話の番号。続きから話すときに使う */
   ref: string
@@ -57,14 +65,34 @@ export interface Session extends SessionMeta { items: Item[] }
 
 export interface Settings { palette: Palette; service: ServiceId; mode: Mode; recent: string[] }
 export interface ServiceState { id: ServiceId; label: string; found: boolean; hint: string }
-export interface AppState { settings: Settings; services: ServiceState[]; sessions: SessionMeta[] }
+export interface AppState { settings: Settings; services: ServiceState[]; works: Work[]; sessions: SessionMeta[] }
 export interface FileEntry { name: string; path: string; dir: boolean }
-export type FileView = { kind: 'text'; text: string } | { kind: 'image'; url: string } | { kind: 'none'; note: string }
-export interface ChangedFile { path: string; from?: string; state: 'added' | 'changed' | 'deleted' | 'renamed' }
+export type FileView = { kind: 'text'; text: string; stamp: string; /** 編集できない理由。空なら編集できる */ locked: string } | { kind: 'image'; url: string } | { kind: 'none'; note: string }
+export interface ChangedFile { path: string; from?: string; state: 'added' | 'changed' | 'deleted' | 'renamed' | 'conflict' }
 export interface Changes { files: ChangedFile[]; note: string }
-export interface CommitRef { name: string; kind: 'branch' | 'remote' | 'tag' | 'head'; current: boolean }
+export interface CommitRef { name: string; kind: 'branch' | 'remote' | 'tag' | 'head' | 'stash'; current: boolean }
 export interface Commit { hash: string; parents: string[]; author: string; at: number; refs: CommitRef[]; subject: string }
-export interface History { commits: Commit[]; more: boolean; note: string }
+export interface History { commits: Commit[]; more: boolean; note: string; remotes: string[]; doing: GitDoing }
+/** 途中で止まっているGitの操作 */
+export type GitDoing = '' | 'merge' | 'rebase' | 'cherry-pick' | 'revert'
+export type GitTarget = { kind: 'branch' | 'remote' | 'commit'; name: string }
+export type GitAction =
+  | { do: 'fetch' | 'continue' | 'abort' }
+  | { do: 'checkout' | 'deleteRemoteBranch' | 'deleteTag' | 'pull'; name: string }
+  | { do: 'checkoutRemote'; name: string; as: string }
+  | { do: 'detach' | 'cherryPick' | 'revert' | 'drop' | 'stashApply' | 'stashPop' | 'stashDrop'; hash: string }
+  | { do: 'branch'; name: string; hash: string; checkout: boolean }
+  | { do: 'renameBranch'; name: string; to: string }
+  | { do: 'deleteBranch'; name: string; force: boolean }
+  | { do: 'merge'; target: GitTarget; noFf: boolean }
+  | { do: 'rebase'; target: GitTarget }
+  | { do: 'tag'; name: string; hash: string; message: string }
+  | { do: 'pushTag'; name: string; remote: string }
+  | { do: 'push'; name: string; remote: string; force: boolean }
+  | { do: 'reset'; hash: string; mode: 'soft' | 'mixed' | 'hard' }
+  | { do: 'stash'; message: string; untracked: boolean }
+  | { do: 'stashBranch'; hash: string; name: string }
+export interface GitResult { note: string }
 /** added と removed は行数。文字のファイルでなければ null */
 export interface CommitFile extends ChangedFile { added: number | null; removed: number | null }
 export interface CommitDetail { message: string; authorEmail: string; committer: string; committerEmail: string; files: CommitFile[]; note: string }
@@ -82,6 +110,8 @@ export type HubEvent =
   | { type: 'removeItem'; session: string; id: string }
   | { type: 'deleted'; session: string }
   | { type: 'settings'; settings: Settings }
+  | { type: 'work'; work: Work }
+  | { type: 'workDeleted'; work: string }
 
 /** 画面から中心部分を呼ぶ窓口。PCではElectronの中で、スマホではTailscale越しのHTTPで呼ぶ */
 export interface HubApi {
@@ -93,13 +123,23 @@ export interface HubApi {
   allFiles(folder: string): Promise<string[]>
   search(folder: string, text: string): Promise<SearchResult>
   readFile(folder: string, path: string): Promise<FileView>
+  /** 開いたときの stamp と今の中身が違えば、上書きせずに断る。返すのは新しい stamp */
+  writeFile(folder: string, path: string, text: string, stamp: string): Promise<string>
+  createFile(folder: string, path: string, dir: boolean): Promise<void>
+  renameFile(folder: string, from: string, to: string): Promise<void>
+  git(folder: string, action: GitAction): Promise<GitResult>
   changes(folder: string): Promise<Changes>
   /** commit を渡すと、そのコミットで変わった内容。無ければ、最後のコミットと今の内容の違い */
   diff(folder: string, path: string, from?: string, commit?: string): Promise<FileDiff>
   history(folder: string, count: number): Promise<History>
   commit(folder: string, hash: string): Promise<CommitDetail>
   setSettings(patch: Partial<Pick<Settings, 'palette' | 'service' | 'mode'>>): void
-  createSession(folder: string, service: ServiceId, mode: Mode): SessionMeta
+  /** work を渡さなければ、新しい作業を作ってその中に入れる */
+  createSession(folder: string, service: ServiceId, mode: Mode, work?: string): SessionMeta
+  pin(id: string, pinned: boolean): void
+  renameWork(id: string, title: string): void
+  /** 中のタスクもすべて消す */
+  deleteWork(id: string): Promise<void>
   getSession(id: string): Session
   setMode(id: string, mode: Mode): void
   rename(id: string, title: string): void

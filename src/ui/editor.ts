@@ -1,4 +1,5 @@
-import { HighlightStyle, LanguageDescription, syntaxHighlighting } from '@codemirror/language'
+import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands'
+import { HighlightStyle, indentUnit, LanguageDescription, syntaxHighlighting } from '@codemirror/language'
 import { languages } from '@codemirror/language-data'
 import { goToNextChunk, goToPreviousChunk, MergeView, unifiedMergeView } from '@codemirror/merge'
 import { findNext, findPrevious, gotoLine, highlightSelectionMatches, openSearchPanel, search, searchKeymap } from '@codemirror/search'
@@ -17,6 +18,7 @@ const colors = syntaxHighlighting(HighlightStyle.define([
 const look = EditorView.theme({
   '&': { height: '100%', color: 'var(--ink)', backgroundColor: 'var(--bg)', fontSize: '13px' },
   '&.cm-focused': { outline: 'none' },
+  '.cm-content': { caretColor: 'var(--ink)' },
   '.cm-scroller': { fontFamily: 'Consolas, Menlo, "Yu Gothic UI", monospace', lineHeight: '1.65' },
   '.cm-gutters': { backgroundColor: 'var(--bg)', color: 'var(--c)', border: '0' },
   '.cm-selectionBackground, &.cm-focused .cm-selectionBackground, .cm-content ::selection': { backgroundColor: 'color-mix(in srgb, var(--ac) 30%, transparent) !important' },
@@ -50,21 +52,28 @@ const whole = [
 let wrapping = false
 
 export type ViewerCommand = 'find' | 'findNext' | 'findPrevious' | 'line' | 'next' | 'previous' | 'wrap'
-export interface Shower { run(command: ViewerCommand): void; scroller: HTMLElement; destroy(): void }
+/** 編集できるようにするときに渡す */
+export interface Editing { onChange(): void }
+/** 字下げは、そのファイルの書き方に合わせる */
+function unitOf(text: string): string {
+  const found = /^(\t| {2,8})(?=\S)/m.exec(text)?.[1]
+  return found ?? '  '
+}
+export interface Shower { text(): string; run(command: ViewerCommand): void; scroller: HTMLElement; destroy(): void }
 
-/** 見るだけの表示。before があれば差分として見せ、split なら左右に並べる */
-export function show(parent: HTMLElement, name: string, text: string, before: string | null, split: boolean, line: number, scroll: number): Shower {
+/** ファイルの表示。before があれば差分として見せ、split なら左右に並べる */
+export function show(parent: HTMLElement, name: string, text: string, before: string | null, split: boolean, line: number, scroll: number, editing: Editing | null = null): Shower {
   const language = new Compartment(), wrap = new Compartment()
   const common = (label: string) => [
-    lineNumbers(), look, colors, search({ top: true }), highlightSelectionMatches(), keymap.of([...whole, ...searchKeymap]),
-    EditorState.readOnly.of(true), EditorView.contentAttributes.of({ 'aria-label': label }), language.of([]),
-    EditorState.phrases.of({ Find: '検索', next: '次', previous: '前', all: 'すべて', 'match case': '大文字小文字を区別', regexp: '正規表現', 'by word': '単語単位', close: '閉じる', 'Go to line': '移る行の番号', go: '移る', '$ unchanged lines': '変わっていない $ 行' }),
+    lineNumbers(), look, colors, search({ top: true }), highlightSelectionMatches(), keymap.of([...whole, ...searchKeymap, ...(editing ? [...historyKeymap, ...defaultKeymap, indentWithTab] : [])]),
+    ...(editing ? [history(), indentUnit.of(unitOf(text)), EditorView.updateListener.of((x) => { if (x.docChanged) editing.onChange() })] : [EditorState.readOnly.of(true)]), EditorView.contentAttributes.of({ 'aria-label': label }), language.of([]),
+    EditorState.phrases.of({ Find: '検索', next: '次', previous: '前', all: 'すべて', 'match case': '大文字小文字を区別', regexp: '正規表現', 'by word': '単語単位', close: '閉じる', Replace: '置き換え', replace: '置き換える', 'replace all': 'すべて置き換える', 'Go to line': '移る行の番号', go: '移る', '$ unchanged lines': '変わっていない $ 行' }),
     wrap.of(before !== null || wrapping ? EditorView.lineWrapping : []),
   ]
   const collapseUnchanged = { margin: 3, minSize: 6 }
   // 標準のままだと、変更の多いファイルで残り全部が1つの変更になる。細かく調べ、長くかかるときは打ち切る
   const diffConfig = { scanLimit: 5000, timeout: 500 }
-  let views: EditorView[], result: Omit<Shower, 'run'>
+  let views: EditorView[], result: Omit<Shower, 'run' | 'text'>
   if (before !== null && split) {
     const merge = new MergeView({
       parent, collapseUnchanged, diffConfig,
@@ -98,5 +107,5 @@ export function show(parent: HTMLElement, name: string, text: string, before: st
     if (command === 'next' || command === 'previous') view.focus()
     ;({ find: openSearchPanel, findNext, findPrevious, line: gotoLine, next: goToNextChunk, previous: goToPreviousChunk } as const)[command](view)
   }
-  return { ...result, run }
+  return { ...result, run, text: () => views.at(-1)!.state.doc.toString() }
 }

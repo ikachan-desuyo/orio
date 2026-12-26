@@ -26,17 +26,20 @@ const NPM_PLACES: Record<string, string[]> = {
 }
 
 /** 公式ツールの本体（exe）を探す。npmが作る .cmd は、終了や日本語の扱いが不安定なので使わない */
-export function findTool(name: 'claude' | 'codex'): string | null {
+export function findTool(name: 'claude' | 'codex' | 'gemini'): string | null {
   const roaming = process.env.APPDATA ?? path.join(os.homedir(), 'AppData', 'Roaming')
+  // Geminiは、GoogleのAntigravity CLI（agy）から使う
+  const program = name === 'gemini' ? 'agy' : name
   const folders = [
     ...(process.env.PATH ?? process.env.Path ?? '').split(path.delimiter),
     path.join(roaming, 'fnm', 'aliases', 'default'),
     path.join(roaming, 'npm'),
     path.join(os.homedir(), '.local', 'bin'),
+    path.join(process.env.LOCALAPPDATA ?? path.join(os.homedir(), 'AppData', 'Local'), 'agy', 'bin'),
   ]
   for (const folder of folders) {
     if (!folder) continue
-    const files = [path.join(folder, `${name}.exe`), ...NPM_PLACES[name]!.map((x) => path.join(folder, 'node_modules', x))]
+    const files = [path.join(folder, `${program}.exe`), ...(NPM_PLACES[name] ?? []).map((x) => path.join(folder, 'node_modules', x))]
     const found = files.find((file) => fs.existsSync(file))
     if (found) return found
   }

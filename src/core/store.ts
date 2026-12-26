@@ -1,7 +1,7 @@
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
-import type { Item, Session, SessionMeta, Settings } from '../shared.ts'
+import type { Item, Session, SessionMeta, Settings, Work } from '../shared.ts'
 
 const DEFAULTS: Settings = { palette: 'shinryoku', service: 'claude', mode: 'plan', recent: [] }
 const EXTENSIONS: Record<string, string> = { 'image/png': '.png', 'image/jpeg': '.jpg', 'image/gif': '.gif', 'image/webp': '.webp' }
@@ -16,6 +16,7 @@ const readJson = (file: string): any => { try { return JSON.parse(fs.readFileSyn
 /** 履歴の置き場。1つの会話が1つのフォルダーで、貼った画像も同じ場所に入る */
 export class Store {
   readonly sessions = new Map<string, SessionMeta>()
+  readonly works = new Map<string, Work>()
   settings: Settings
   #items = new Map<string, Item[]>()
   #timers = new Map<string, NodeJS.Timeout>()
@@ -27,11 +28,31 @@ export class Store {
       const meta: SessionMeta | null = readJson(path.join(root, 'sessions', id, 'meta.json'))
       if (meta?.id === id) this.sessions.set(id, meta)
     }
+    const works: unknown = readJson(path.join(root, 'works.json'))
+    for (const work of Array.isArray(works) ? works as Work[] : []) this.works.set(work.id, work)
+    // 作業とタスクが分かれる前の会話や、作業の記録が読めないときは、1つのタスクを持つ作業にする
+    let moved = false
+    for (const meta of this.sessions.values()) {
+      meta.pinned ??= false
+      meta.work ||= meta.id
+      if (this.works.has(meta.work)) continue
+      this.works.set(meta.work, { id: meta.work, folder: meta.folder, title: meta.title, createdAt: meta.createdAt })
+      writeJson(path.join(this.#dir(meta.id), 'meta.json'), meta)
+      moved = true
+    }
+    if (moved) this.saveWorks()
   }
 
   #dir(id: string) {
     if (!/^[0-9a-f-]{36}$/.test(id)) throw new Error('会話の番号が正しくありません。')
     return path.join(this.root, 'sessions', id)
+  }
+
+  saveWorks() { writeJson(path.join(this.root, 'works.json'), [...this.works.values()]) }
+  work(id: string): Work {
+    const work = this.works.get(id)
+    if (!work) throw new Error('この作業は見つかりません。')
+    return work
   }
 
   saveSettings() { writeJson(path.join(this.root, 'settings.json'), this.settings) }

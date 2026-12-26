@@ -2,22 +2,27 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import {
-  SERVICES, type ApprovalItem, type FileEntry, type HubApi, type HubEvent, type ImageInput, type Item, type Mode, type PlanItem,
-  type Question, type QuestionItem, type ServiceId, type Session, type SessionMeta, type Settings, type ToolItem,
+  SERVICES, type ApprovalItem, type FileEntry, type GitAction, type HubApi, type HubEvent, type ImageInput, type Item, type Mode, type PlanItem,
+  type Question, type QuestionItem, type ServiceId, type Session, type SessionMeta, type Settings, type ToolItem, type Work,
 } from '../shared.ts'
 import type { Adapter, Sink, Stage } from './adapter.ts'
-import { allFiles, changes, commit, diff, HIDDEN, history, locate, readFile, search } from './files.ts'
+import { allFiles, changes, commit, createFile, diff, HIDDEN, history, locate, readFile, renameFile, search, writeFile } from './files.ts'
+import { act, touchesFiles } from './git.ts'
+import { isInside } from './risk.ts'
 import { Store } from './store.ts'
 import { findTool } from './tools.ts'
 
 type NewItem<T> = T extends Item ? Omit<T, 'id' | 'at'> : never
 interface Running { abort: AbortController; answers: Map<string, (value: any) => void>; finished: Promise<void> }
 
+const NEW_WORK = '新しい作業'
+
 /** アプリの中心。会話の進行をまとめ、画面には出来事として知らせる。Electronには依存しない */
 export class Hub implements HubApi {
   #store: Store
   #listeners = new Set<(event: HubEvent) => void>()
   #running = new Map<string, Running>()
+  #git = new Set<string>()
 
   constructor(root: string, private adapters: Record<ServiceId, Adapter>, private find: (id: ServiceId) => string | null = findTool) {
     this.#store = new Store(root)
@@ -47,8 +52,9 @@ export class Hub implements HubApi {
       settings: this.#store.settings,
       services: (Object.keys(SERVICES) as ServiceId[]).map((id) => {
         const found = this.find(id) !== null
-        return { id, label: SERVICES[id].label, found, hint: found ? '' : `${SERVICES[id].label}の公式ツールが見つかりません。` }
+        return { id, label: SERVICES[id].label, found, hint: found ? '' : `${SERVICES[id].label}の公式ツール${id === 'gemini' ? '（Antigravity CLI、agy）' : ''}が見つかりません。` }
       }),
+      works: [...this.#store.works.values()],
       sessions: [...this.#store.sessions.values()],
     }
   }
@@ -79,6 +85,19 @@ export class Hub implements HubApi {
   async allFiles(folder: string) { this.#known(folder); return allFiles(folder) }
   async search(folder: string, text: string) { this.#known(folder); return search(folder, text) }
   async readFile(folder: string, relative: string) { this.#known(folder); return readFile(folder, relative) }
+  async writeFile(folder: string, relative: string, text: string, stamp: string) { this.#known(folder); return writeFile(folder, relative, text, stamp) }
+  async createFile(folder: string, relative: string, dir: boolean) { this.#known(folder); return createFile(folder, relative, dir) }
+  async renameFile(folder: string, from: string, to: string) { this.#known(folder); return renameFile(folder, from, to) }
+  async git(folder: string, action: GitAction) {
+    this.#known(folder)
+    if (this.#git.has(folder)) throw new Error('前のGitの操作が終わるまで待ってください。')
+    if (touchesFiles(action)) {
+      const busy = [...this.#running.keys()].map((id) => this.#store.get(id)).find((x) => isInside(folder, x.folder) || isInside(x.folder, folder))
+      if (busy) throw new Error(`タスク「${busy.title}」がこのフォルダーで作業中です。終わるのを待つか、止めてから操作してください。`)
+    }
+    this.#git.add(folder)
+    try { return await act(folder, action) } finally { this.#git.delete(folder) }
+  }
   async changes(folder: string) { this.#known(folder); return changes(folder) }
   async diff(folder: string, relative: string, from?: string, hash?: string) { this.#known(folder); return diff(folder, relative, from, hash) }
   async history(folder: string, count: number) { this.#known(folder); return history(folder, count) }
@@ -94,11 +113,20 @@ export class Hub implements HubApi {
 
   // ---------------------------------------------------------------- 会話
 
-  createSession(folder: string, service: ServiceId, mode: Mode): SessionMeta {
+  createSession(folder: string, service: ServiceId, mode: Mode, workId?: string): SessionMeta {
     if (!SERVICES[service]) throw new Error('対応していないサービスです。')
     const now = Date.now()
+    const place = this.openFolder(folder)
+    let work: Work
+    if (workId) {
+      work = this.#store.work(workId)
+      if (work.folder !== place) throw new Error('別のフォルダーの作業です。')
+    } else {
+      work = { id: crypto.randomUUID(), folder: place, title: NEW_WORK, createdAt: now }
+      this.#saveWork(work)
+    }
     const meta: SessionMeta = {
-      id: crypto.randomUUID(), folder: this.openFolder(folder), service, mode: mode === 'ask' ? 'ask' : 'plan', title: '新しい作業',
+      id: crypto.randomUUID(), work: work.id, pinned: false, folder: place, service, mode: mode === 'ask' ? 'ask' : 'plan', title: '新しいタスク',
       ref: '', createdAt: now, updatedAt: now, status: 'idle', activity: '',
     }
     this.#store.add(meta)
@@ -115,6 +143,21 @@ export class Hub implements HubApi {
     this.#store.save(id)
     this.#emit({ type: 'session', meta: { ...meta } })
   }
+
+  #saveWork(work: Work) {
+    this.#store.works.set(work.id, work)
+    this.#store.saveWorks()
+    this.#emit({ type: 'work', work: { ...work } })
+  }
+  renameWork(id: string, title: string) { if (title.trim()) this.#saveWork({ ...this.#store.work(id), title: title.trim().slice(0, 80) }) }
+  async deleteWork(id: string) {
+    this.#store.work(id)
+    for (const meta of [...this.#store.sessions.values()]) if (meta.work === id) await this.deleteSession(meta.id)
+    this.#store.works.delete(id)
+    this.#store.saveWorks()
+    this.#emit({ type: 'workDeleted', work: id })
+  }
+  pin(id: string, pinned: boolean) { this.#patch(id, { pinned: !!pinned }) }
 
   setMode(id: string, mode: Mode) { this.#patch(id, { mode: mode === 'ask' ? 'ask' : 'plan' }) }
   rename(id: string, title: string) { if (title.trim()) this.#patch(id, { title: title.trim().slice(0, 80) }) }
@@ -154,7 +197,13 @@ export class Hub implements HubApi {
     if (!text.trim() && !images.length) return
     const names = images.map((x) => this.#store.addImage(id, x.mime, x.data))
     this.#closeOpenItems(id, true)
-    if (!this.#store.items(id).some((x) => x.type === 'user')) this.#patch(id, { title: text.trim().split('\n')[0]!.slice(0, 60) || '画像について' })
+    if (!this.#store.items(id).some((x) => x.type === 'user')) {
+      const title = text.trim().split('\n')[0]!.slice(0, 60) || '画像について'
+      this.#patch(id, { title })
+      // 作業の名前は、最初のタスクの依頼から付ける
+      const work = this.#store.work(meta.work)
+      if (work.title === NEW_WORK) this.#saveWork({ ...work, title })
+    }
     this.#put(id, { type: 'user', text, images: names })
     this.#start(id, meta.mode === 'plan' ? 'plan' : 'ask', text, names)
   }
@@ -281,6 +330,7 @@ export class Hub implements HubApi {
 
 /** 画面から呼んでよいものの一覧。ここに無い名前は受け付けない */
 export const HUB_METHODS = [
-  'state', 'openFolder', 'forgetFolder', 'listFiles', 'allFiles', 'search', 'readFile', 'changes', 'diff', 'history', 'commit', 'setSettings', 'createSession', 'getSession', 'setMode', 'rename',
+  'state', 'openFolder', 'forgetFolder', 'listFiles', 'allFiles', 'search', 'readFile', 'writeFile', 'createFile', 'renameFile', 'git', 'changes', 'diff', 'history', 'commit', 'setSettings', 'createSession', 'getSession', 'setMode', 'rename',
+  'pin', 'renameWork', 'deleteWork',
   'deleteSession', 'send', 'approvePlan', 'resolveApproval', 'answerQuestion', 'stop', 'image',
 ] as const satisfies readonly (keyof HubApi)[]

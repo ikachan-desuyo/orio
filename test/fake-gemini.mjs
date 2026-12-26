@@ -1,0 +1,40 @@
+// Geminiの公式ツール（agy acp）のにせもの。実際のやり取りを短くしたもの
+import path from 'node:path'
+import readline from 'node:readline'
+
+const write = (message) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n')
+const answers = new Map()
+let prompt = 0, step = 0, session = 's1', next = 0
+const tell = (update) => write({ method: 'session/update', params: { sessionId: session, update } })
+const say = (text) => { const messageId = `step-${++step}`; for (const x of text.match(/[^]{1,3}/g)) tell({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: x }, messageId }) }
+const end = (stopReason = 'end_turn') => write({ id: prompt, result: { stopReason } })
+const file = (name) => ({ rawInput: { Path: path.resolve(name) }, locations: [{ path: `/${path.resolve(name)}` }] })
+
+async function answer(text) {
+  if (text.includes('了承しました')) say('続き: 実行しました')
+  else if (text.includes('教えて')) {
+    tell({ sessionUpdate: 'tool_call', toolCallId: 'r', name: 'read_file', kind: 'read', status: 'in_progress', title: 'File a.txt', ...file('a.txt') })
+    tell({ sessionUpdate: 'tool_call_update', toolCallId: 'r', kind: 'read', status: 'completed', rawOutput: 'hello' })
+    say('[[ANSWER]]\n答え')
+  } else if (text.includes('計画中に書き込んで')) return tell({ sessionUpdate: 'tool_call', toolCallId: 'w', name: 'write_file', kind: 'edit', status: 'in_progress', title: 'File x.txt', ...file('x.txt') })
+  else if (text.includes('計画して')) say('[[PLAN]]\n直します')
+  else if (text.includes('コマンド')) {
+    const call = { toolCallId: `c${++step}`, name: 'run_command', kind: 'execute', title: 'rm -rf x', rawInput: { CommandLine: 'rm -rf x' } }
+    tell({ sessionUpdate: 'tool_call', status: 'pending', ...call })
+    const id = String(++next)
+    const { outcome } = await new Promise((resolve) => { answers.set(id, resolve); write({ id, method: 'session/request_permission', params: { sessionId: session, toolCall: call, options: [{ optionId: 'allow', kind: 'allow_once' }, { optionId: 'deny', kind: 'reject_once' }] } }) })
+    tell({ sessionUpdate: 'tool_call_update', ...call, ...(outcome.optionId === 'allow' ? { status: 'completed', rawOutput: 'ok' } : { status: 'failed', rawOutput: 'user denied permission to run command' }) })
+    say(outcome.optionId)
+  } else if (text.includes('終わらない')) return tell({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: '…' } })
+  else say('はい')
+  end()
+}
+
+readline.createInterface({ input: process.stdin }).on('line', (line) => {
+  const { id, method, params, result } = JSON.parse(line)
+  if (!method) return answers.get(id)?.(result)
+  if (method === 'session/cancel') return end('cancelled')
+  if (method === 'session/prompt') { prompt = id; return void answer(params.prompt.at(-1).text) }
+  if (method === 'session/resume') { session = params.sessionId; say('前の会話') }
+  write({ id, result: method === 'session/new' ? { sessionId: session } : {} })
+}).on('close', () => process.exit())

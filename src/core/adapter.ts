@@ -39,3 +39,24 @@ export const GO_AHEAD = `ユーザーが計画を了承しました。直前の�
 
 export const MAX_OUTPUT = 20_000
 export const clip = (text: string) => (text.length > MAX_OUTPUT ? `…（前を省略）\n${text.slice(-MAX_OUTPUT)}` : text)
+
+const PLAN_MARK = '[[PLAN]]'
+const ANSWER_MARK = '[[ANSWER]]'
+export const PLAN_PROMPT = `次の依頼に対応してください。
+
+今は調査だけの段階です。ファイルの作成・変更・削除、設定変更、インストール、送信など、状態を変える操作は一切しないでください。
+- 調べる・読む・説明するだけで答えられる依頼なら、調べて答えてください。最後の返答の1行目には ${ANSWER_MARK} とだけ書き、2行目から答えを書いてください。
+- 状態を変える操作が必要な依頼なら、実行せずに計画を立ててください。最後の返答の1行目には ${PLAN_MARK} とだけ書き、2行目から、何をどう変えるか、影響範囲、元に戻せない操作の有無を簡潔に書いてください。
+- 情報が足りず計画を立てられない場合は、${ANSWER_MARK} として質問を書いてください。
+
+依頼:
+`
+
+/** 途中まで届いた印も画面に出さないように取り除く */
+export function stripMark(text: string): { kind: 'plan' | 'answer' | null; text: string } {
+  // 本文が印の文字に触れていることもあるので、行の頭にある最初の印を優先する
+  const found = /^[ \t]*\[\[(PLAN|ANSWER)\]\]/m.exec(text) ?? /\[\[(PLAN|ANSWER)\]\]/.exec(text)
+  if (found) return { kind: found[1] === 'PLAN' ? 'plan' : 'answer', text: text.slice(found.index + found[0].length).trim() }
+  const head = text.trimStart()
+  return { kind: null, text: head && [PLAN_MARK, ANSWER_MARK].some((mark) => mark.startsWith(head)) ? '' : text }
+}

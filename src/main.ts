@@ -1,4 +1,3 @@
-import { spawn } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import { app, BrowserWindow, dialog, ipcMain, Menu, powerSaveBlocker, shell, Tray } from 'electron'
@@ -6,10 +5,11 @@ import QRCode from 'qrcode'
 import type { Reply, ShellApi } from './bridge.ts'
 import { ClaudeAdapter } from './core/claude.ts'
 import { CodexAdapter } from './core/codex.ts'
+import { locate } from './core/files.ts'
+import { GeminiAdapter } from './core/gemini.ts'
 import { Hub, HUB_METHODS } from './core/hub.ts'
 import { PhoneServer } from './core/phone.ts'
 import { isInside } from './core/risk.ts'
-import { childEnv } from './core/tools.ts'
 import { publicOrigin, share, unshare } from './tailscale.ts'
 import { Terminals } from './terminal.ts'
 
@@ -21,15 +21,6 @@ function folderFrom(argv: string[], cwd: string): string | null {
   if (!value) return null
   const full = path.resolve(cwd, value)
   try { return fs.statSync(full).isDirectory() ? full : null } catch { return null }
-}
-
-function findEditor(): string | null {
-  const places = [
-    path.join(process.env.LOCALAPPDATA ?? '', 'Programs', 'Microsoft VS Code'),
-    path.join(process.env.ProgramFiles ?? '', 'Microsoft VS Code'),
-    ...(process.env.PATH ?? '').split(path.delimiter).filter((x) => /VS Code[\\/]bin[\\/]?$/i.test(x)).map((x) => path.dirname(x)),
-  ]
-  return places.map((x) => path.join(x, 'Code.exe')).find((x) => fs.existsSync(x)) ?? null
 }
 
 /** 選べる表示の大きさ */
@@ -57,14 +48,17 @@ const shellApi: ShellApi = {
   pickFolder() {
     return dialog.showOpenDialogSync(window!, { title: '開くフォルダーを選ぶ', properties: ['openDirectory'] })?.[0] ?? null
   },
-  openInEditor(folder, file) {
-    const editor = findEditor()
-    if (!editor) throw new Error('VS Codeが見つかりません。')
-    const name = file?.replace(/:\d+(:\d+)?$/, '')
-    if (name && !isInside(folder, name)) throw new Error('フォルダーの外のファイルは開けません。')
-    const target = path.resolve(folder)
-    if (!fs.existsSync(target)) throw new Error(`フォルダーが見つかりません: ${folder}`)
-    spawn(editor, file ? [target, '--goto', path.resolve(target, file)] : [target], { env: childEnv(), detached: true, stdio: 'ignore' }).unref()
+  async trash(folder, file) {
+    if (!hub.state().settings.recent.includes(folder)) throw new Error('開いていないフォルダーです。')
+    if (!file || file.split(/[\\/]/).includes('.git')) throw new Error('これは削除できません。')
+    await locate(folder, path.dirname(file))
+    const full = path.resolve(folder, file)
+    if (!isInside(folder, full) || full === path.resolve(folder)) throw new Error('フォルダーの外のファイルは削除できません。')
+    await shell.trashItem(full)
+  },
+  async reveal(folder, file) {
+    if (!hub.state().settings.recent.includes(folder)) throw new Error('開いていないフォルダーです。')
+    shell.showItemInFolder(await locate(folder, file))
   },
   openLink(url) {
     if (/^https?:\/\//i.test(url)) void shell.openExternal(url)
@@ -198,7 +192,7 @@ if (!app.requestSingleInstanceLock({ folder: startFolder })) {
   void app.whenReady().then(() => {
     app.setAppUserModelId('orio')
     if (!process.argv.includes('--dev')) Menu.setApplicationMenu(null)
-    hub = new Hub(app.getPath('userData'), { codex: new CodexAdapter(), claude: new ClaudeAdapter() })
+    hub = new Hub(app.getPath('userData'), { codex: new CodexAdapter(), claude: new ClaudeAdapter(), gemini: new GeminiAdapter() })
     phone = new PhoneServer(app.getPath('userData'), hub, path.join(__dirname, 'ui'), Number(process.env.ORIO_PORT) || undefined)
     if (phone.enabled) {
       showTray()

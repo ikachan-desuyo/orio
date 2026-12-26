@@ -3,7 +3,10 @@ import type { HubApi, HubEvent, PhoneState } from './shared.ts'
 /** パソコンの画面だけが使う機能。スマホには出さない */
 export interface ShellApi {
   pickFolder(): string | null
-  openInEditor(folder: string, file?: string): void
+  /** ごみ箱へ移す */
+  trash(folder: string, file: string): Promise<void>
+  /** エクスプローラーで見せる */
+  reveal(folder: string, file: string): Promise<void>
   openLink(url: string): void
   titleBar(color: string, symbol: string): void
   /** 画面全体の大きさを変え、変えたあとの倍率を返す。now は変えずに今の倍率だけを返す */
