@@ -2,7 +2,7 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import {
-  DRAW_NUMBERS, drawNumberError, type DrawNumber, type DrawRequest, type DrawSettings, SERVICES, VIEWS, type ShowRequest, type ApprovalItem, type FileEntry, type GitAction, type HubApi, type HubEvent, type ImageInput, type Item, type Message, type Mode, type ModelInfo, type PlanItem,
+  DRAW_NUMBERS, drawNumberError, type DrawNumber, type DrawRequest, type DrawSettings, SERVICES, VIEWS, type ShowRequest, type ApprovalItem, type AttentionKind,type FileEntry, type GitAction, type HubApi, type HubEvent, type ImageInput, type Item, type Message, type Mode, type ModelInfo, type PlanItem,
   type Links, type ModelChoice, pickService, type Question, type QuestionItem, type Sender, type ServiceId, type ServiceLimits, type Session, type SessionMeta, type Settings, type ToolItem, type TrustSettings, type Work,
 } from '../shared.ts'
 import type { Adapter, Sink, Stage } from './adapter.ts'
@@ -179,12 +179,13 @@ export class Hub implements HubApi {
     this.#emit({ type: 'settings', settings: this.#store.settings })
   }
 
-  setSettings(patch: Partial<Pick<Settings, 'palette' | 'service' | 'mode' | 'models' | 'autoService' | 'autoModel'>>) {
-    const { palette, service, mode, autoService, autoModel } = patch
+  setSettings(patch: Partial<Pick<Settings, 'palette' | 'service' | 'mode' | 'models' | 'autoService' | 'autoModel' | 'notifyPc'>>) {
+    const { palette, service, mode, autoService, autoModel, notifyPc } = patch
     const models = { ...this.#store.settings.models }
     for (const id of Object.keys(SERVICES) as ServiceId[]) { const x = patch.models?.[id]; if (x) models[id] = choice(x.model, x.effort) }
     if ((autoService !== undefined && typeof autoService !== 'boolean') || (autoModel !== undefined && typeof autoModel !== 'boolean')) throw new Error('自動選択の設定が正しくありません。')
-    this.#updateSettings({ ...(palette && { palette }), ...(service && { service }), ...(mode && { mode }), ...(patch.models && { models }), ...(autoService !== undefined && { autoService }), ...(autoModel !== undefined && { autoModel }) })
+    if (notifyPc !== undefined && typeof notifyPc !== 'boolean') throw new Error('通知の設定が正しくありません。')
+    this.#updateSettings({ ...(palette && { palette }), ...(service && { service }), ...(mode && { mode }), ...(patch.models && { models }), ...(autoService !== undefined && { autoService }), ...(autoModel !== undefined && { autoModel }), ...(notifyPc !== undefined && { notifyPc }) })
   }
 
   /** 任せる範囲。AIの道具からは呼べない。スマホからは解除だけができる */
@@ -944,13 +945,33 @@ export class Hub implements HubApi {
     if (running.abort.signal.aborted) this.#put(id, { type: 'notice', level: 'info', text: '止めました。' })
     else if (error) this.#put(id, { type: 'notice', level: 'error', text: error })
     else if (plan !== null) this.#put(id, { type: 'plan', text: plan || '（計画の本文を受け取れませんでした。もう一度頼んでください）', status: 'waiting' })
-    const waits = plan !== null && !error && !running.abort.signal.aborted
+    const aborted = running.abort.signal.aborted
+    const waits = plan !== null && !error && !aborted
     this.#patch(id, { status: waits ? 'waiting' : 'idle', activity: waits ? '計画の確認待ち' : '', updatedAt: Date.now() })
     this.#store.saveNow(id)
     // 再起動を頼んだタスクをユーザーが止めたら、再起動もやめる
-    if (running.abort.signal.aborted && this.#restart?.by === id) this.#dropRestart('再起動の予約も取り消しました。')
-    if (!waits) this.#settle(id, running.abort.signal.aborted ? '（ユーザーがこのタスクを止めたため、返事はありません）' : error ? `（問題が起きて終わりました: ${error}）` : '')
+    if (aborted && this.#restart?.by === id) this.#dropRestart('再起動の予約も取り消しました。')
+    // 依頼元のタスクに返事をするだけの区切りは、ユーザーには知らせない（依頼元が続きを進める）
+    const answering = !waits && this.#store.get(id).askers.length > 0
+    if (!waits) this.#settle(id, aborted ? '（ユーザーがこのタスクを止めたため、返事はありません）' : error ? `（問題が起きて終わりました: ${error}）` : '')
+    // 手で止めたものは、知らせない
+    if (!aborted) this.#announce(id, waits ? 'plan' : error ? 'failed' : 'done', answering)
     this.#restartSoon()
+  }
+
+  /**
+   * ユーザーが本当に気づきたい区切りだけを知らせる。終わっても、次のことが自動で続くものは知らせない。
+   * - 依頼元に返事をした（answering）か、まだ返事を返していない依頼がある
+   * - ほかのタスクに頼んだ返事を待っている
+   * - 届いていた伝言で、すぐにまた動き出した
+   */
+  #announce(id: string, kind: AttentionKind, answering = false) {
+    const meta = this.#store.sessions.get(id)
+    if (!meta || this.#running.has(id)) return
+    if (kind === 'done' || kind === 'failed') {
+      if (answering || meta.status !== 'idle' || meta.askers.length || this.#waitsFor(id).length) return
+    }
+    this.#emit({ type: 'attention', session: id, kind })
   }
 
   #sink(id: string, running: Running): Sink {
@@ -959,7 +980,10 @@ export class Hub implements HubApi {
     const find = (key: string) => this.#store.items(id).findLast((x) => x.id === `${turn}:${key}`)
     const alive = () => this.#running.get(id) === running && !running.abort.signal.aborted
     const wait = async (item: ApprovalItem | QuestionItem, activity: string) => {
+      const before = this.#store.get(id).status
       this.#patch(id, { status: 'waiting', activity })
+      // 同時にいくつも確認が出ても、待ちに変わったときに1度だけ知らせる
+      if (before === 'running') this.#emit({ type: 'attention', session: id, kind: item.type })
       const answer = await new Promise<any>((resolve) => running.answers.set(item.id, resolve))
       running.answers.delete(item.id)
       if (alive() && !running.answers.size) this.#patch(id, { status: 'running', activity: '続けています' })

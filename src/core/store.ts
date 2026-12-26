@@ -5,7 +5,7 @@ import { DRAW_DEFAULTS } from './draw.ts'
 import { loadTrust, TRUST_DEFAULTS } from './trust.ts'
 import { DRAW_NUMBERS, drawNumberError, type DrawNumber, type DrawSettings, type Item, type Session, type SessionMeta, type Settings, type Work } from '../shared.ts'
 
-const DEFAULTS: Settings = { palette: 'shinryoku', service: 'claude', mode: 'plan', recent: [], models: {}, draw: DRAW_DEFAULTS, trust: TRUST_DEFAULTS, autoService: false, autoModel: false }
+const DEFAULTS: Settings = { palette: 'shinryoku', service: 'claude', mode: 'plan', recent: [], models: {}, draw: DRAW_DEFAULTS, trust: TRUST_DEFAULTS, autoService: false, autoModel: false, notifyPc: true }
 const EXTENSIONS: Record<string, string> = { 'image/png': '.png', 'image/jpeg': '.jpg', 'image/gif': '.gif', 'image/webp': '.webp' }
 
 function writeJson(file: string, value: unknown) {
@@ -50,6 +50,8 @@ export class Store {
     }
     // 前の版の設定には無いので、任せない形で始める
     this.settings.trust = loadTrust(this.settings.trust)
+    // 前の版の設定には無い。窓を見ていないときだけ出るので、知らせる形で始める
+    this.settings.notifyPc = this.settings.notifyPc !== false
     if (this.settings.models.gemini) splitLevel(this.settings.models.gemini)
     for (const id of fs.readdirSync(path.join(root, 'sessions'))) {
       const meta: SessionMeta | null = readJson(path.join(root, 'sessions', id, 'meta.json'))

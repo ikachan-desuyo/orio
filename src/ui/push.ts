@@ -51,6 +51,9 @@ export async function enablePush(): Promise<PushState> {
   return web.push({ subscribe: subscription.toJSON() })
 }
 
+/** 何を知らせるかを、この端末について変える。届け先はそのまま */
+export const choosePush = (choice: { approval?: boolean; done?: boolean }) => web.push({ choose: choice })
+
 export async function disablePush(): Promise<PushState> {
   const state = await web.push('unsubscribe')
   const registration = await register()

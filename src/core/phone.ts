@@ -26,9 +26,12 @@ const ALLOWED = new Set([
 export interface PushTarget { endpoint: string; keys: { p256dh: string; auth: string } }
 export interface Vapid { subject: string; publicKey: string; privateKey: string }
 /** 通知を1件送る。届け先が無くなっていれば、statusCode が 404 か 410 の失敗を投げる */
-export type PushSend = (target: PushTarget, payload: string, vapid: Vapid) => Promise<unknown>
+export type PushSend = (target: PushTarget, payload: string, vapid: Vapid, topic?: string) => Promise<unknown>
 
-interface Saved extends PhoneDevice { hash: string; push?: PushTarget }
+/** notifyApproval: 許可待ちを知らせる（無ければ知らせる）/ notifyDone: 完了と確認待ちを知らせる（無ければ知らせない）。前の版で登録した端末は、どちらも無い */
+interface Saved extends PhoneDevice { hash: string; push?: PushTarget; notifyApproval?: boolean; notifyDone?: boolean }
+const wantsApproval = (x: Saved) => x.notifyApproval !== false
+const wantsDone = (x: Saved) => x.notifyDone === true
 interface Config { enabled: boolean; devices: Saved[]; vapid?: { publicKey: string; privateKey: string } }
 interface Client { response: http.ServerResponse; device: string; pending: Map<string, HubEvent> }
 const digest = (text: string) => crypto.createHash('sha256').update(text).digest('hex')
@@ -37,6 +40,9 @@ const digest = (text: string) => crypto.createHash('sha256').update(text).digest
 const PUSH_HOSTS = [/(^|\.)push\.apple\.com$/, /^fcm\.googleapis\.com$/, /(^|\.)push\.services\.mozilla\.com$/, /(^|\.)notify\.windows\.com$/]
 /** 通知に出す言葉。タスク名や操作の内容は、画面を開いて認証を通ってから見せる */
 export const PUSH_TEXT = 'Orioで許可待ちがあります'
+/** 作業の完了と、計画・質問の確認待ちに出す言葉。こちらも、タスク名や返答の中身は送らない */
+export const DONE_TEXT = 'Orioで作業が終わりました'
+export const CHECK_TEXT = 'Orioで確認待ちがあります'
 // 配信先に渡る名乗り。このPCの名前を外に出さないよう、決まったものにする
 const SUBJECT = 'mailto:orio@example.com'
 const KEY = /^[A-Za-z0-9_-]{16,200}=*$/
@@ -50,7 +56,8 @@ export function pushTarget(value: unknown): PushTarget {
   return { endpoint: url.href, keys: { p256dh: x!.keys.p256dh, auth: x!.keys.auth } }
 }
 
-const sendWebPush: PushSend = (target, payload, vapid) => webpush.sendNotification(target, payload, { vapidDetails: vapid, TTL: 3600, urgency: 'high', topic: 'orio-approval', timeout: 15_000 })
+// 同じ topic の届いていない通知は、配信サービスの側で新しいもの1つにまとまる
+const sendWebPush: PushSend = (target, payload, vapid, topic = 'orio-approval') => webpush.sendNotification(target, payload, { vapidDetails: vapid, TTL: 3600, urgency: 'high', topic, timeout: 15_000 })
 
 /** スマホの画面を配り、呼び出しを受ける。このPCの中だけで待ち受け、外とはTailscaleが中継する */
 export class PhoneServer {
@@ -75,7 +82,7 @@ export class PhoneServer {
   get enabled() { return this.#config.enabled }
   set enabled(value: boolean) { this.#config.enabled = value; this.#save() }
   get running() { return this.#server !== null }
-  get devices(): PhoneDevice[] { return this.#config.devices.map(({ hash: _, push: __, ...device }) => device) }
+  get devices(): PhoneDevice[] { return this.#config.devices.map(({ hash: _, push: __, notifyApproval: ___, notifyDone: ____, ...device }) => device) }
   #save() {
     fs.writeFileSync(`${this.#file}.tmp`, JSON.stringify(this.#config))
     fs.renameSync(`${this.#file}.tmp`, this.#file)
@@ -223,7 +230,7 @@ export class PhoneServer {
   }
 
   /** 通知を受け取るかどうかを、端末ごとに切り替える */
-  #pushCall(device: Saved, data: { do?: unknown; subscription?: unknown }): PushState {
+  #pushCall(device: Saved, data: { do?: unknown; subscription?: unknown; approval?: unknown; done?: unknown }): PushState {
     if (data.do === 'subscribe') {
       const target = pushTarget(data.subscription)
       // 同じスマホを登録し直したときに、2つ届かないようにする
@@ -232,22 +239,28 @@ export class PhoneServer {
       this.#save()
     } else if (data.do === 'unsubscribe') {
       if (device.push) { delete device.push; this.#save() }
+    } else if (data.do === 'choose') {
+      // 何を知らせるか。届け先とは別に、端末ごとに残す
+      if ((data.approval !== undefined && typeof data.approval !== 'boolean') || (data.done !== undefined && typeof data.done !== 'boolean')) throw new Error('通知の設定が正しくありません。')
+      if (data.approval !== undefined) device.notifyApproval = data.approval
+      if (data.done !== undefined) device.notifyDone = data.done
+      this.#save()
     } else if (data.do !== 'status') throw new Error('対応していない呼び出しです。')
-    return { on: !!device.push, key: this.#vapid().publicKey }
+    return { on: !!device.push, key: this.#vapid().publicKey, approval: wantsApproval(device), done: wantsDone(device) }
   }
 
-  #notify(session: string, item: string) {
+  /** 通知を送る。中身は決まった言葉と、開く先の番号だけにする */
+  #notify(wants: (device: Saved) => boolean, payload: string, topic: string) {
     // スマホ連携を止めている間は送らない
     if (!this.#server) return
-    const targets = this.#config.devices.filter((x) => x.push)
+    const targets = this.#config.devices.filter((x) => x.push && wants(x))
     if (!targets.length) return
     const vapid = this.#vapid()
-    const payload = JSON.stringify({ body: PUSH_TEXT, open: `${session}/${item}` })
     for (const device of targets) {
       const target = device.push!
       // 保存したあとに書き換えられていても、正規の配信先以外には送らない
       try { pushTarget(target) } catch { delete device.push; this.#save(); continue }
-      this.sendPush(target, payload, vapid).catch((error: { statusCode?: number }) => {
+      this.sendPush(target, payload, vapid, topic).catch((error: { statusCode?: number }) => {
         // 届け先が無くなった（スマホ側で通知をやめた、アプリを消した）
         if ((error?.statusCode === 404 || error?.statusCode === 410) && device.push === target) { delete device.push; this.#save() }
       })
@@ -271,8 +284,18 @@ export class PhoneServer {
       const key = `${event.session}/${event.item.id}`
       if (event.item.status !== 'waiting') this.#notified.delete(key)
       // 画面がつながっていても、スマホが裏にいれば見えないので、いつも送る
-      else if (!this.#notified.has(key)) { this.#notified.add(key); this.#notify(event.session, event.item.id) }
+      else if (!this.#notified.has(key)) { this.#notified.add(key); this.#notify(wantsApproval, JSON.stringify({ body: PUSH_TEXT, open: `${event.session}/${event.item.id}` }), 'orio-approval') }
     }
+    if (event.type === 'attention') {
+      // 許可待ちは上で知らせている。完了と確認待ちは、選んだ端末にだけ送る
+      if (event.kind !== 'approval') {
+        const done = event.kind === 'done' || event.kind === 'failed'
+        this.#notify(wantsDone, JSON.stringify({ kind: done ? 'done' : 'check', body: done ? DONE_TEXT : CHECK_TEXT, open: event.session }), 'orio-done')
+      }
+      // 画面には要らない知らせなので、送らない
+      return
+    }
+    if (event.type === 'openTask') return
     if (event.type === 'deleted') for (const key of this.#notified) if (key.startsWith(`${event.session}/`)) this.#notified.delete(key)
     for (const client of this.#clients) {
       if (event.type === 'item') {

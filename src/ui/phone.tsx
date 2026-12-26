@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'preact/hooks'
 import type { PhoneState, PushState } from '../shared.ts'
 import { shell } from './api.ts'
 import { Icon } from './parts.tsx'
-import { disablePush, enablePush, pushProblem, pushState } from './push.ts'
+import { choosePush, disablePush, enablePush, pushProblem, pushState } from './push.ts'
 import { web } from './web.ts'
 
 const HASH = /^#pair=([A-Za-z0-9]+)$/
@@ -47,14 +47,19 @@ export function PushSettings({ onError }: { onError(error: unknown): void }) {
   const run = async (work: () => Promise<PushState>) => { setBusy(true); try { setState(await work()) } catch (error) { onError(error) } setBusy(false) }
   return (
     <>
-      <h3>許可待ちの通知</h3>
-      <p class="lead">AIが操作の許可を待っているとき、このスマホに「Orioで許可待ちがあります」とだけ通知します。タスク名や操作の内容は、通知を押してOrioを開いてから確かめます。PCが起きていて、Orioが動いている間だけ届きます。</p>
+      <h3>スマホへの通知</h3>
+      <p class="lead">通知は外部の配信サービス（Apple、Google、Mozilla、Microsoft）を通るため、「Orioで許可待ちがあります」「Orioで作業が終わりました」「Orioで確認待ちがあります」の決まった言葉だけを送ります。タスク名や内容は、通知を押してOrioを開いてから確かめます。PCが起きていて、Orioが動いている間だけ届きます。</p>
       {problem && <div class="warn">{problem}</div>}
       {state && !problem && <div class="size">
         {state.on
           ? <><span>このスマホに通知します</span><button class="sub" disabled={busy} onClick={() => run(disablePush)}>通知をやめる</button></>
           : <button class="go" disabled={busy} onClick={() => run(enablePush)}>このスマホに通知する</button>}
       </div>}
+      {state && !problem && <>
+        <label class="check"><input type="checkbox" disabled={busy} checked={state.approval} onChange={(e) => run(() => choosePush({ approval: e.currentTarget.checked }))} />許可待ち<small>AIが操作の許可を待っているとき。押すと、許可待ちの一覧が開きます。</small></label>
+        <label class="check"><input type="checkbox" disabled={busy} checked={state.done} onChange={(e) => run(() => choosePush({ done: e.currentTarget.checked }))} />作業の完了と確認待ち<small>タスクの作業が終わったときと、計画や質問の確認を待ち始めたとき。押すと、そのタスクが開きます。手で止めたときや、ほかのタスクに頼まれた返事を返しただけのときは知らせません。</small></label>
+        {!state.on && <p class="lead">選んだものは、「このスマホに通知する」を押すと届きます。</p>}
+      </>}
     </>
   )
 }
@@ -88,7 +93,7 @@ export function PhoneSettings({ onError }: { onError(error: unknown): void }) {
         {pair ? (
           <div class="qr"><img src={pair.qr} alt="登録用のQRコード" /><div><p>スマホのカメラで読み取ってください。</p><p class="lead">読み取れないときは、スマホで {state.url} を開いて、この番号を入れます。</p><strong>{pair.code}</strong><p class="lead">10分間、1台だけ使えます。</p></div></div>
         ) : <p class="lead">スマホで開く場所: {state.url || '確認しています'}</p>}
-        <p class="lead">スマホのOrioの「設定」で通知を有効にすると、許可待ちがあるときに通知が届きます。iPhoneでは、Safariで「ホーム画面に追加」したOrioから開いて有効にしてください（iOS 16.4以降）。</p>
+        <p class="lead">スマホのOrioの「設定」で通知を有効にすると、許可待ちがあるときに通知が届きます。作業の完了と確認待ちの通知も、同じところで選べます。iPhoneでは、Safariで「ホーム画面に追加」したOrioから開いて有効にしてください（iOS 16.4以降）。</p>
         {state.devices.map((x) => (
           <div class="recent" key={x.id}><div>{x.name}<small>最後に使った日時 {new Date(x.lastSeen).toLocaleString('ja', { dateStyle: 'short', timeStyle: 'short' })}</small></div><button class="icon" title="登録を消す" aria-label={`${x.name}の登録を消す`} onClick={() => run(() => shell.phoneForget(x.id))}><Icon name="trash" /></button></div>
         ))}

@@ -192,6 +192,8 @@ export interface Settings {
   autoService: boolean
   /** 新しいタスクのモデルを、そのサービスの標準にする。タスクごとに手で変えられる */
   autoModel: boolean
+  /** Orioの窓を見ていないときに、作業の完了や確認待ちをPCの通知で知らせる */
+  notifyPc: boolean
 }
 
 /** 自動で選ぶとき、これ以下の残り（%）のサービスは避ける */
@@ -286,7 +288,13 @@ export interface FileDiff { before: string; after: string; note: string }
 export interface PhoneDevice { id: string; name: string; createdAt: number; lastSeen: number }
 export interface PendingApproval { session: SessionMeta; item: ApprovalItem }
 /** スマホの通知の様子。key はブラウザーに渡す公開鍵 */
-export interface PushState { on: boolean; key: string }
+export interface PushState {
+  on: boolean; key: string
+  /** 許可待ちを知らせる（前の版で登録した端末も、知らせる） */
+  approval: boolean
+  /** 作業の完了と、計画・質問の確認待ちを知らせる（前の版で登録した端末は、知らせない） */
+  done: boolean
+}
 export interface PhoneState { enabled: boolean; url: string; problem: string; devices: PhoneDevice[] }
 export interface ImageInput { mime: string; data: string }
 
@@ -310,6 +318,15 @@ export type HubEvent =
   | { type: 'workDeleted'; work: string }
   /** 再起動の予約が変わった。problem は、始められずに取りやめた理由 */
   | { type: 'restart'; waiting: boolean; problem?: string }
+  /**
+   * ユーザーに知らせたい区切り。done: 終わった / failed: 問題が起きて終わった / plan: 計画の確認待ち / question: 質問の答え待ち / approval: 許可待ち。
+   * 手で止めたもの、再起動での復元、依頼元に返事をしただけのもの、ほかのタスクの返事を待つものでは出ない
+   */
+  | { type: 'attention'; session: string; kind: AttentionKind }
+  /** PCの通知を押したときに、そのタスクを開く。PCの窓にだけ送る */
+  | { type: 'openTask'; session: string }
+
+export type AttentionKind = 'done' | 'failed' | 'plan' | 'question' | 'approval'
 
 /** 画面から中心部分を呼ぶ窓口。PCではElectronの中で、スマホではTailscale越しのHTTPで呼ぶ */
 export interface HubApi {
@@ -338,7 +355,7 @@ export interface HubApi {
   diff(folder: string, path: string, from?: string, commit?: string): Promise<FileDiff>
   history(folder: string, count: number): Promise<History>
   commit(folder: string, hash: string): Promise<CommitDetail>
-  setSettings(patch: Partial<Pick<Settings, 'palette' | 'service' | 'mode' | 'models' | 'autoService' | 'autoModel'>>): void
+  setSettings(patch: Partial<Pick<Settings, 'palette' | 'service' | 'mode' | 'models' | 'autoService' | 'autoModel' | 'notifyPc'>>): void
   /** 任せる範囲を変える。PCの画面からだけ呼べる */
   setTrust(patch: Partial<TrustSettings>): void
   /** 任せる範囲をすべて解除する。スマホからも呼べる */

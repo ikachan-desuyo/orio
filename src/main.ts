@@ -3,9 +3,10 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { Script } from 'node:vm'
-import { app, BrowserWindow, dialog, ipcMain, Menu, powerSaveBlocker, safeStorage, shell, Tray } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, Menu, Notification, powerSaveBlocker, safeStorage, shell, Tray } from 'electron'
 import QRCode from 'qrcode'
 import type { Reply, ShellApi } from './bridge.ts'
+import type { AttentionKind, HubEvent } from './shared.ts'
 import { ClaudeAdapter } from './core/claude.ts'
 import { CodexAdapter } from './core/codex.ts'
 import { locate } from './core/files.ts'
@@ -13,6 +14,7 @@ import { CopilotAdapter } from './core/copilot.ts'
 import { GeminiAdapter } from './core/gemini.ts'
 import { linkCommand } from './core/links.ts'
 import { MuseAdapter } from './core/muse.ts'
+import { pcNotice, shouldNotifyPc } from './core/notify.ts'
 import { childEnv, findTool } from './core/tools.ts'
 import { Hub, HUB_METHODS } from './core/hub.ts'
 import { PhoneServer } from './core/phone.ts'
@@ -178,6 +180,28 @@ function showWindow() {
   window.show()
   window.focus()
 }
+/** 出している通知。手放すと、押されても気づけなくなるので持っておく。タスクごとに新しいもの1つにする */
+const notices = new Map<string, Notification>()
+function notifyPc(session: string, kind: AttentionKind) {
+  const view = window && { visible: window.isVisible(), focused: window.isFocused(), minimized: window.isMinimized() }
+  const state = hub.state()
+  if (!shouldNotifyPc(state.settings.notifyPc, view) || !Notification.isSupported()) return
+  const meta = state.sessions.find((x) => x.id === session)
+  if (!meta) return
+  const work = state.works.find((x) => x.id === meta.work)
+  const notice = new Notification({ ...pcNotice(kind, meta.title, work?.title), icon: path.join(__dirname, 'icon.png') })
+  notices.get(session)?.close()
+  notices.set(session, notice)
+  const forget = () => { if (notices.get(session) === notice) notices.delete(session) }
+  notice.on('click', () => {
+    forget()
+    showWindow()
+    window?.webContents.send('event', { type: 'openTask', session } satisfies HubEvent)
+  })
+  notice.on('close', forget)
+  notice.show()
+}
+
 function quit() {
   if (hub.busy) {
     const answer = dialog.showMessageBoxSync({
@@ -286,6 +310,8 @@ if (!app.requestSingleInstanceLock({ folder: startFolder })) {
       last.set(event.meta.id, event.meta.status)
       if (changed && event.meta.status !== 'running' && window && !window.isFocused()) window.flashFrame(true)
     })
+    // 作業が終わったり、確認を待ち始めたりしたら、窓を見ていないときにPCの通知で知らせる
+    hub.listen((event) => { if (event.type === 'attention' && !quitting) notifyPc(event.session, event.kind) })
     ipcMain.handle('orio', async (event, target: unknown, method: string, args: unknown[]): Promise<Reply> => {
       try {
         if (event.senderFrame !== window?.webContents.mainFrame) throw new Error('この画面からは呼べません。')

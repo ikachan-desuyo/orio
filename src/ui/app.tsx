@@ -134,6 +134,9 @@ const EMPTY: DraftBox = { text: '', images: [] }
 
 /** 再起動のあとに戻す場所と、書きかけの依頼。貼った画像は大きいので残さない */
 const BACK = 'restart-back'
+/** スマホの完了の通知から開くタスク */
+const TASK_ID = /^[A-Za-z0-9-]{1,80}$/
+const TASK_HASH = /^#task=([A-Za-z0-9-]{1,80})$/
 
 function App() {
   const [app, setApp] = useState<AppState | null>(null)
@@ -279,6 +282,11 @@ function App() {
     reloadPending()?.then((list) => setWaitList((x) => (x && x.focus === focus && focus ? { ...x, missed: !list.some((p) => p.item.id === focus) } : x)), fail)
   }, [])
 
+  /** 通知から、そのタスクを開く */
+  const openTask = useCallback((id: string) => {
+    hub.getSession(id).then((x) => openSession(x), () => setToast('このタスクは、もうありません。'))
+  }, [])
+
   useEffect(() => {
     // 作業の途中でも、ファイルが変わったら一覧と表示を新しくする
     let timer: ReturnType<typeof setTimeout> | undefined
@@ -292,8 +300,14 @@ function App() {
       // 通知から開いたとき
       const found = /^#approval=([A-Za-z0-9/:_-]*)$/.exec(location.hash)?.[1]
       if (found !== undefined) { history.replaceState(null, '', location.pathname); openApproval(found) }
+      // 完了の通知から開いたとき
+      const task = TASK_HASH.exec(location.hash)?.[1]
+      if (task) { history.replaceState(null, '', location.pathname); openTask(task) }
       // 通知を押したとき、もう開いていた画面に届く
-      navigator.serviceWorker?.addEventListener('message', (event) => { if (event.data?.type === 'orio-approval') openApproval(String(event.data.open ?? '')) })
+      navigator.serviceWorker?.addEventListener('message', (event) => {
+        if (event.data?.type === 'orio-approval') openApproval(String(event.data.open ?? ''))
+        if (event.data?.type === 'orio-task' && TASK_ID.test(String(event.data.open ?? ''))) openTask(event.data.open)
+      })
       register()?.catch(() => {})
       document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') pendingChanged() })
       let lost = false
@@ -313,6 +327,8 @@ function App() {
     }
     bridge.onEvent((event) => {
       if (event.type === 'settings') setApp((x) => x && { ...x, settings: event.settings })
+      // PCの通知が押された
+      if (event.type === 'openTask') openTask(event.session)
       if (event.type === 'show' && event.session === place.current.session) respond.current(event.show)
       // Orioの外でファイルが変わったり、コミットされたりしたとき
       if (event.type === 'files' && event.folder === place.current.folder) setVersion((x) => x + 1)
@@ -942,6 +958,8 @@ function App() {
         <label class="check"><input type="checkbox" checked={app.settings.autoService} onChange={(e) => hub.setSettings({ autoService: e.currentTarget.checked }).catch(fail)} />サービスを自動選択<small>利用枠の短期・週間の残りを確かめられたAIから、残りの多いものを選びます。残り{LOW_LEFT}%以下のものと、確かめられないもの、従量課金のものは選びません。比べられないときは、手で選びます。</small></label>
         <label class="check"><input type="checkbox" checked={app.settings.autoModel} onChange={(e) => hub.setSettings({ autoModel: e.currentTarget.checked }).catch(fail)} />モデルを自動選択<small>選んだAIの標準のモデルを使います。</small></label>
         <p class="lead">オンでも、新しいタスクの画面でタスクごとに手で選び直せます。今あるタスクは切り替えません。</p>
+        {!phone && <><h3>PCへの通知</h3>
+          <label class="check"><input type="checkbox" checked={app.settings.notifyPc} onChange={(e) => hub.setSettings({ notifyPc: e.currentTarget.checked }).catch(fail)} />作業が終わったらPCに通知する<small>タスクの作業が終わったときや、計画・質問・許可の確認を待ち始めたときに、Windowsの通知で知らせます。通知を押すと、そのタスクを開きます。Orioの窓を前に出して見ている間は出しません。手で止めたときや、ほかのタスクに頼まれた返事を返しただけのときも出しません。</small></label></>}
         <h3>サービス連携</h3><p class="lead">各AI、Venice、Git・GitHubの、インストールとログインの様子、最初の手順、アカウントの切り替え。</p>
         <button class="sub" onClick={() => setDialog('links')}>サービス連携を開く</button>
         <TrustPanel trust={app.settings.trust} onError={fail} />

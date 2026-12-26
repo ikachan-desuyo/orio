@@ -6,7 +6,8 @@ export const web: Bridge & {
   state(listener: (state: 'ok' | 'lost' | 'unpaired') => void): void
   pair(code: string): Promise<void>
   /** このスマホへの通知を調べる・切り替える */
-  push(action: 'status' | 'unsubscribe' | { subscribe: PushSubscriptionJSON }): Promise<PushState>
+  /** choose は、何を知らせるか（許可待ち、作業の完了と確認待ち）を、この端末について変える */
+  push(action: 'status' | 'unsubscribe' | { subscribe: PushSubscriptionJSON } | { choose: { approval?: boolean; done?: boolean } }): Promise<PushState>
 } = (() => {
   const events = new Set<(event: HubEvent) => void>()
   const states = new Set<(state: 'ok' | 'lost' | 'unpaired') => void>()
@@ -56,7 +57,7 @@ export const web: Bridge & {
       if (!reply.ok) throw new Error(reply.error)
     },
     async push(action) {
-      const body = typeof action === 'string' ? { do: action } : { do: 'subscribe', subscription: action.subscribe }
+      const body = typeof action === 'string' ? { do: action } : 'choose' in action ? { do: 'choose', ...action.choose } : { do: 'subscribe', subscription: action.subscribe }
       let reply: Reply
       try {
         const response = await post('/api/push', body)
