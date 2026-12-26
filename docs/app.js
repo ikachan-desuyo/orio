@@ -842,4 +842,133 @@
   selectMobileTask('lead', false);
   setMobileBaseView('chat');
   syncMobileRailHighlight();
+
+  // 8. PC画面見本（#preview）：スマホ・狭幅での「全体表示（自動縮小）」／「拡大して操作（等倍横スクロール）」切替
+  const WIN_BASE_WIDTH = 1040;
+  const winStage = document.getElementById('win-stage');
+  const winViewport = document.getElementById('win-viewport');
+  const pcWindow = document.getElementById('pc-app-window');
+  const winFitOverlay = document.getElementById('win-fit-overlay');
+  const winModeHintText = document.getElementById('win-mode-hint-text');
+  const winModeButtons = document.querySelectorAll('[data-win-mode-btn]');
+  const compactMediaQuery = window.matchMedia ? window.matchMedia('(max-width: 900px)') : null;
+
+  if (winStage && winViewport && pcWindow) {
+    let winMode = 'fit';
+    let layoutRafId = 0;
+
+    function isCompactViewport() {
+      return compactMediaQuery ? compactMediaQuery.matches : window.innerWidth <= 900;
+    }
+
+    function syncWinModeControls() {
+      winStage.dataset.winMode = winMode;
+      winModeButtons.forEach((btn) => {
+        const key = btn.dataset.winModeBtn;
+        const active = key === winMode;
+        btn.setAttribute('aria-pressed', String(active));
+        if (key === 'fit') {
+          btn.textContent = winMode === 'scroll' ? '全体表示に戻す' : '全体表示';
+        }
+      });
+      if (winModeHintText) {
+        winModeHintText.textContent =
+          winMode === 'scroll' ? '横にスワイプして操作できます' : '縮小して全体を表示中';
+      }
+    }
+
+    function updatePcWindowLayout() {
+      layoutRafId = 0;
+      const compact = isCompactViewport();
+
+      if (!compact) {
+        winStage.classList.remove('is-ready');
+        if (pcWindow.style.transform) pcWindow.style.transform = '';
+        pcWindow.style.removeProperty('--win-scale');
+        if (winViewport.style.height) winViewport.style.height = '';
+        if (winViewport.scrollLeft !== 0) winViewport.scrollLeft = 0;
+        if (winFitOverlay) winFitOverlay.hidden = true;
+        return;
+      }
+
+      winStage.classList.add('is-ready');
+      syncWinModeControls();
+
+      if (winMode === 'fit') {
+        if (winViewport.scrollLeft !== 0) winViewport.scrollLeft = 0;
+        const containerWidth = winViewport.clientWidth;
+        if (containerWidth <= 0) return;
+
+        const baseWidth = pcWindow.offsetWidth || WIN_BASE_WIDTH;
+        const scale = Math.min(1, containerWidth / baseWidth);
+        const nextTransform = `scale(${scale})`;
+        const nextScaleVar = String(scale);
+        if (pcWindow.style.transform !== nextTransform) {
+          pcWindow.style.transform = nextTransform;
+        }
+        if (pcWindow.style.getPropertyValue('--win-scale') !== nextScaleVar) {
+          pcWindow.style.setProperty('--win-scale', nextScaleVar);
+        }
+
+        const nextHeight = `${Math.ceil(pcWindow.offsetHeight * scale)}px`;
+        if (winViewport.style.height !== nextHeight) {
+          winViewport.style.height = nextHeight;
+        }
+        if (winFitOverlay) winFitOverlay.hidden = false;
+      } else {
+        if (pcWindow.style.transform) pcWindow.style.transform = '';
+        pcWindow.style.removeProperty('--win-scale');
+        if (winViewport.style.height) winViewport.style.height = '';
+        if (winFitOverlay) winFitOverlay.hidden = true;
+      }
+    }
+
+    function schedulePcWindowLayout() {
+      if (layoutRafId) return;
+      layoutRafId = window.requestAnimationFrame(updatePcWindowLayout);
+    }
+
+    function setWinMode(nextMode) {
+      const normalized = nextMode === 'scroll' ? 'scroll' : 'fit';
+      if (winMode === normalized && winStage.classList.contains('is-ready')) {
+        updatePcWindowLayout();
+        return;
+      }
+      winMode = normalized;
+      updatePcWindowLayout();
+    }
+
+    winModeButtons.forEach((btn) => {
+      btn.addEventListener('click', () => setWinMode(btn.dataset.winModeBtn));
+    });
+
+    if (winFitOverlay) {
+      winFitOverlay.addEventListener('click', () => setWinMode('scroll'));
+    }
+
+    if (typeof ResizeObserver === 'function') {
+      const observer = new ResizeObserver(schedulePcWindowLayout);
+      observer.observe(winViewport);
+      observer.observe(pcWindow);
+    }
+
+    if (compactMediaQuery) {
+      if (typeof compactMediaQuery.addEventListener === 'function') {
+        compactMediaQuery.addEventListener('change', updatePcWindowLayout);
+      } else if (typeof compactMediaQuery.addListener === 'function') {
+        compactMediaQuery.addListener(updatePcWindowLayout);
+      }
+    }
+
+    window.addEventListener('resize', schedulePcWindowLayout);
+    window.addEventListener('load', schedulePcWindowLayout);
+    pcWindow.addEventListener('toggle', schedulePcWindowLayout, true);
+    pcWindow.addEventListener('click', schedulePcWindowLayout);
+
+    if (document.fonts && document.fonts.ready) {
+      document.fonts.ready.then(schedulePcWindowLayout);
+    }
+
+    updatePcWindowLayout();
+  }
 })();

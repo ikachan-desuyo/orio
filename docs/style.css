@@ -98,6 +98,7 @@ html {
 body {
   margin: 0;
   min-height: 100vh;
+  overflow-x: clip;
   background:
     radial-gradient(1100px 540px at 50% -120px, color-mix(in oklab, var(--deep) 78%, transparent), transparent 72%),
     var(--bg);
@@ -503,6 +504,84 @@ svg.i {
 .swatch i {
   flex: 1;
   display: block;
+}
+
+/* PC画面見本ラッパー（スマホ幅のみ全体縮小／等倍横スクロールを切替） */
+.win-stage {
+  --win-base-width: 1040px;
+  width: 100%;
+  max-width: 100%;
+}
+
+.win-mode-bar {
+  display: none;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  margin-bottom: 10px;
+  padding: 7px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--pane);
+}
+
+.win-mode-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--mute);
+  line-height: 1.4;
+}
+
+.win-mode-hint svg.i {
+  width: 14px;
+  height: 14px;
+  color: var(--ac);
+}
+
+.win-mode-seg {
+  display: inline-flex;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--bg);
+  flex: none;
+}
+
+.win-mode-btn {
+  min-height: 30px;
+  padding: 0 11px;
+  font-size: 12px;
+  color: var(--mute);
+  white-space: nowrap;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.win-mode-btn + .win-mode-btn {
+  border-left: 1px solid var(--line);
+}
+
+.win-mode-btn:hover {
+  color: var(--ink);
+  background: color-mix(in srgb, var(--soft) 45%, transparent);
+}
+
+.win-mode-btn[aria-pressed="true"] {
+  background: var(--soft);
+  color: var(--ink);
+  font-weight: 700;
+}
+
+.win-viewport {
+  position: relative;
+  width: 100%;
+  max-width: 100%;
+}
+
+.win-fit-overlay {
+  display: none;
 }
 
 /* 実物そっくりの Orio アプリウィンドウ見本 */
@@ -3503,9 +3582,6 @@ svg.i {
 
 /* レスポンシブ */
 @media (max-width: 960px) {
-  .win-body {
-    grid-template-columns: 58px 220px minmax(0, 1fr);
-  }
   .section-head {
     grid-template-columns: minmax(0, 1fr);
     gap: 10px;
@@ -3522,6 +3598,95 @@ svg.i {
   }
   .service-desc {
     grid-column: 1 / -1;
+  }
+}
+
+/* PC画面見本：狭い画面では縦積みせず、実物どおりの横長3カラムを全体縮小／等倍横スクロールで切替 */
+@media (max-width: 900px) {
+  .win-mode-bar {
+    display: flex;
+  }
+
+  .win-viewport {
+    overflow-x: auto;
+    overflow-y: hidden;
+    -webkit-overflow-scrolling: touch;
+    border-radius: 14px;
+    scrollbar-color: var(--line) transparent;
+    scrollbar-width: thin;
+  }
+
+  .win-stage .app-window {
+    width: var(--win-base-width);
+    max-width: none;
+    flex: none;
+    box-shadow: 0 14px 36px rgba(0, 0, 0, 0.42);
+  }
+
+  .win-stage.is-ready[data-win-mode="fit"] .win-viewport {
+    overflow: hidden;
+    border-radius: 10px;
+    box-shadow:
+      0 14px 36px rgba(0, 0, 0, 0.42),
+      0 0 0 1px var(--line);
+  }
+
+  .win-stage.is-ready[data-win-mode="fit"] .app-window {
+    position: absolute;
+    top: 0;
+    left: 0;
+    transform-origin: top left;
+    border: 0;
+    border-radius: calc(10px / var(--win-scale, 1));
+    box-shadow: none;
+    pointer-events: none;
+  }
+
+  .win-stage.is-ready[data-win-mode="fit"] .win-fit-overlay {
+    position: absolute;
+    inset: 0;
+    z-index: 5;
+    display: flex;
+    align-items: flex-end;
+    justify-content: flex-end;
+    padding: 10px;
+    border-radius: inherit;
+    background: linear-gradient(to top, rgba(0, 0, 0, 0.24), transparent 36%);
+    cursor: pointer;
+  }
+
+  .win-fit-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 5px 11px;
+    border-radius: 999px;
+    border: 1px solid color-mix(in oklab, var(--ac) 58%, var(--line));
+    background: color-mix(in oklab, var(--pane) 92%, transparent);
+    color: var(--ink);
+    font-size: 11.5px;
+    font-weight: 600;
+    line-height: 1.3;
+    backdrop-filter: blur(6px);
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.36);
+  }
+
+  .win-fit-badge svg.i {
+    width: 13px;
+    height: 13px;
+    color: var(--ac);
+  }
+
+  .win-stage[data-win-mode="scroll"] .win-viewport {
+    overflow-x: auto;
+    overflow-y: hidden;
+    -webkit-overflow-scrolling: touch;
+    padding-bottom: 6px;
+  }
+
+  .win-stage[data-win-mode="scroll"] .app-window {
+    position: static;
+    transform: none;
   }
 }
 
@@ -3563,74 +3728,6 @@ svg.i {
   .hero-meta-note {
     margin-left: 0;
     width: 100%;
-  }
-
-  /* ウィンドウ見本をモバイル向けに縦レイアウト化 */
-  .win-bar {
-    grid-template-columns: auto minmax(0, 1fr);
-  }
-  .win-controls {
-    display: none;
-  }
-  .win-body {
-    grid-template-columns: minmax(0, 1fr);
-    min-height: 0;
-  }
-  .win-rail {
-    flex-direction: row;
-    border-right: 0;
-    border-bottom: 1px solid var(--line);
-    padding: 0;
-  }
-  .rail-btn {
-    flex: 1;
-    min-height: 48px;
-    font-size: 11px;
-  }
-  .rail-btn[aria-selected="true"]::before {
-    left: 12px;
-    right: 12px;
-    top: auto;
-    bottom: 0;
-    width: auto;
-    height: 3px;
-    border-radius: 3px 3px 0 0;
-  }
-  .rail-spacer,
-  .rail-static {
-    display: none;
-  }
-  .win-side {
-    border-right: 0;
-    border-bottom: 1px solid var(--line);
-    max-height: 380px;
-  }
-  .diff-cols {
-    display: none;
-  }
-  .diff-line {
-    grid-template-columns: 34px 18px minmax(0, 1fr);
-    font-size: 11.5px;
-  }
-  .term-body {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .term-list {
-    border-left: 0;
-    border-top: 1px solid var(--line);
-    flex-direction: row;
-    overflow-x: auto;
-  }
-  .term-item {
-    width: auto;
-    flex: none;
-  }
-  .pc-phone-qr-wrap {
-    flex-direction: column;
-    align-items: flex-start;
-  }
-  .main-path {
-    display: none;
   }
   .service-row {
     grid-template-columns: minmax(0, 1fr);

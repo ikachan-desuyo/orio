@@ -116,7 +116,20 @@
           </div>
         </div>
 
-        <div class="app-window" aria-label="Orio 画面見本">
+        <div class="win-stage" id="win-stage" data-win-mode="fit">
+          <div class="win-mode-bar" aria-label="PC画面見本の表示モード切替">
+            <div class="win-mode-hint">
+              <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg>
+              <span id="win-mode-hint-text">縮小して全体を表示中</span>
+            </div>
+            <div class="win-mode-seg" role="group" aria-label="表示モード">
+              <button type="button" class="win-mode-btn" data-win-mode-btn="fit" aria-pressed="true">全体表示</button>
+              <button type="button" class="win-mode-btn" data-win-mode-btn="scroll" aria-pressed="false">拡大して操作</button>
+            </div>
+          </div>
+
+          <div class="win-viewport" id="win-viewport">
+            <div class="app-window" id="pc-app-window" aria-label="Orio 画面見本">
           <!-- タイトルバー -->
           <div class="win-bar">
             <div class="win-brand">
@@ -695,6 +708,14 @@
                 </div>
               </div>
             </section>
+          </div>
+            </div>
+            <button type="button" class="win-fit-overlay" id="win-fit-overlay" aria-label="PC画面見本を拡大して操作モードに切り替える">
+              <span class="win-fit-badge">
+                <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg>
+                <span>タップで拡大して操作</span>
+              </span>
+            </button>
           </div>
         </div>
 
