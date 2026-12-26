@@ -106,10 +106,20 @@ export class Store {
       // 一時的に読めないだけかもしれないので、空の履歴で上書きしない
       throw new Error(`会話の履歴を開けませんでした。${(error as Error).message}`)
     }
-    try {
-      const items: unknown = JSON.parse(text)
-      if (Array.isArray(items)) return items
-    } catch { /* 下で控えを残す */ }
+    let saved: unknown
+    try { saved = JSON.parse(text) } catch { /* 下で控えを残す */ }
+    if (Array.isArray(saved)) {
+      let interrupted = false
+      for (const item of saved as Item[]) {
+        // 保存された実行中の道具は前回のもので、いつ途切れたかは分からない
+        if (item?.type === 'tool' && item.status === 'running') {
+          item.status = 'failed'
+          interrupted = true
+        }
+      }
+      if (interrupted) this.save(id)
+      return saved
+    }
     const copy = `items.broken-${Date.now()}.json`
     fs.copyFileSync(file, path.join(this.#dir(id), copy))
     const items: Item[] = [{ id: crypto.randomUUID(), at: Date.now(), type: 'notice', level: 'error', text: `会話の履歴が壊れていて読み取れませんでした。元のファイルは ${path.join(this.#dir(id), copy)} に残してあります。` }]

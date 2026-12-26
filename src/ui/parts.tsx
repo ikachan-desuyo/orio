@@ -1,10 +1,11 @@
 import DOMPurify from 'dompurify'
 import { marked } from 'marked'
-import type { ComponentChildren } from 'preact'
-import { useEffect, useMemo, useRef, useState } from 'preact/hooks'
+import { createContext, type ComponentChildren } from 'preact'
+import { useContext, useEffect, useMemo, useRef, useState } from 'preact/hooks'
 import { SERVICES, type SessionMeta, type UserItem } from '../shared.ts'
 import type { ApprovalItem, Item, PlanItem, QuestionItem, ToolItem } from '../shared.ts'
 import { hub, phone } from './api.ts'
+import { finishedToolTime, formatElapsed, toolStart } from './tool-time.mts'
 
 const ICONS = {
   work: 'M4 5h16v11H9l-5 4z', files: 'M3 6h6l2 2h10v11H3z', plus: 'M12 5v14M5 12h14', x: 'M6 6l12 12M18 6L6 18', up: 'M12 19V5M6 11l6-6 6 6',
@@ -38,15 +39,36 @@ const Code = ({ text }: { text: string }) => (
   <pre class="code">{text.split('\n').map((line, i) => <span key={i} class={/^\+(?!\+\+)/.test(line) ? 'add' : /^-(?!--)/.test(line) ? 'del' : ''}>{line}{'\n'}</span>)}</pre>
 )
 
+const ToolNow = createContext(0)
+
+function ToolClock({ active, children }: { active: boolean; children: ComponentChildren }) {
+  const [now, setNow] = useState(Date.now)
+  useEffect(() => {
+    if (!active) return
+    setNow(Date.now())
+    const timer = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(timer)
+  }, [active])
+  return <ToolNow.Provider value={now}>{children}</ToolNow.Provider>
+}
+
+function RunningToolTime({ start, count = 1 }: { start: number | null; count?: number }) {
+  const now = useContext(ToolNow)
+  return <span class="tool-time running" lang="en">Running{start !== null && ` ${formatElapsed(Math.max(0, now - start))}`}{count > 1 && ` (${count})`}</span>
+}
+
 function Tool({ item, grouped = false }: { item: ToolItem; grouped?: boolean }) {
-  const mark = { running: '…', done: '', failed: '失敗', declined: '不許可' }[item.status]
+  const mark = { running: '', done: '', failed: '失敗', declined: '不許可' }[item.status]
+  const elapsed = finishedToolTime(item)
   return (
     <details class="tool">
       <summary>
         {grouped && <Icon name="next" />}
         {(!grouped || !item.detail) && <b>{item.title}</b>}
         <code>{item.detail.split('\n')[0]}</code>
-        {mark && <span class={item.status === 'running' ? '' : 'bad'}>{mark}</span>}
+        {mark && <span class="bad">{mark}</span>}
+        {item.status === 'running' && <RunningToolTime start={toolStart(item)} />}
+        {elapsed !== null && <span class="tool-time" lang="en">{formatElapsed(elapsed)}</span>}
       </summary>
       {item.detail && <Code text={item.detail} />}
       {item.output && <Code text={item.output} />}
@@ -56,15 +78,27 @@ function Tool({ item, grouped = false }: { item: ToolItem; grouped?: boolean }) 
 }
 
 function CommandGroup({ items }: { items: ToolItem[] }) {
-  const running = items.filter((item) => item.status === 'running').length
-  const failed = items.filter((item) => item.status === 'failed').length
-  const declined = items.filter((item) => item.status === 'declined').length
+  let running = 0, failed = 0, declined = 0
+  let firstStart: number | null = null, longest: number | null = null
+  for (const item of items) {
+    if (item.status === 'running') {
+      running++
+      const start = toolStart(item)
+      if (start !== null) firstStart = Math.min(firstStart ?? start, start)
+      continue
+    }
+    if (item.status === 'failed') failed++
+    if (item.status === 'declined') declined++
+    const elapsed = finishedToolTime(item)
+    if (elapsed !== null) longest = Math.max(longest ?? elapsed, elapsed)
+  }
   return (
     <details class="tool command-group">
       <summary>
         <Icon name="next" />
         <b>コマンド実行 {items.length}件</b>
-        {running > 0 && <span>実行中 {running}件</span>}
+        {running > 0 && <RunningToolTime start={firstStart} count={running} />}
+        {running === 0 && longest !== null && <span class="tool-time" lang="en">{items.length > 1 && 'Longest '}{formatElapsed(longest)}</span>}
         {failed > 0 && <span class="bad">失敗 {failed}件</span>}
         {declined > 0 && <span class="bad">不許可 {declined}件</span>}
       </summary>
@@ -183,9 +217,9 @@ export function ConversationItems({ items, ...props }: Omit<ItemViewProps, 'item
       rows.push(item)
     }
   }
-  return <>{rows.map((row) => Array.isArray(row)
+  return <ToolClock active={items.some((item) => item.type === 'tool' && item.status === 'running')}>{rows.map((row) => Array.isArray(row)
     ? <CommandGroup key={row[0].id} items={row} />
-    : <ItemView key={row.id} item={row} {...props} />)}</>
+    : <ItemView key={row.id} item={row} {...props} />)}</ToolClock>
 }
 
 function ItemView({ item, session, busy, act, onImage, onRevise, onLink, onPass, onOpen }: ItemViewProps) {

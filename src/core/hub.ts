@@ -463,6 +463,10 @@ export class Hub implements HubApi {
 
   #put<T extends Item>(id: string, item: NewItem<T>, key: string = crypto.randomUUID()): T {
     const full = { ...item, id: key, at: Date.now() } as unknown as T
+    if (full.type === 'tool') {
+      if (full.status === 'running') full.startedAt = full.at
+      else full.endedAt = full.at
+    }
     this.#store.items(id).push(full)
     this.#changed(id, full)
     return full
@@ -476,7 +480,10 @@ export class Hub implements HubApi {
   #closeOpenItems(id: string, plans: boolean) {
     for (const item of this.#store.items(id)) {
       if ((item.type === 'approval' || item.type === 'question' || (plans && item.type === 'plan')) && item.status === 'waiting') item.status = 'closed'
-      else if (item.type === 'tool' && item.status === 'running') item.status = 'failed'
+      else if (item.type === 'tool' && item.status === 'running') {
+        item.status = 'failed'
+        item.endedAt = Date.now()
+      }
       else continue
       this.#changed(id, item)
     }
@@ -975,9 +982,17 @@ export class Hub implements HubApi {
         this.#emit({ type: 'removeItem', session: id, id: item.id })
       },
       tool: (key, patch) => {
-        const item = find(key) as ToolItem | undefined
-        if (item) { Object.assign(item, patch); this.#changed(id, item) }
-        else if (patch.title && alive()) this.#put(id, { type: 'tool', title: '', detail: '', output: '', status: 'running', ...patch }, `${turn}:${key}`)
+        const item = find(key)
+        if (item?.type === 'tool') {
+          const { status, ...fields } = patch
+          Object.assign(item, fields)
+          // 終了の通知が重なったり遅れて実行中の通知が来ても、最初に終わった時刻を保つ
+          if (status && status !== 'running') {
+            item.status = status
+            item.endedAt ??= Date.now()
+          }
+          this.#changed(id, item)
+        } else if (patch.title && alive()) this.#put<ToolItem>(id, { type: 'tool', title: '', detail: '', output: '', status: 'running', ...patch }, `${turn}:${key}`)
       },
       activity: (activity) => { if (alive() && this.#store.get(id).status === 'running') this.#patch(id, { activity: activity.slice(0, 80) }) },
       notice: (text) => { if (text && alive()) this.#put(id, { type: 'notice', level: 'info', text }) },
@@ -1002,6 +1017,7 @@ export class Hub implements HubApi {
     this.#desk.close()
     this.painter.close()
     for (const adapter of Object.values(this.adapters)) adapter?.close()
+    for (const id of this.#running.keys()) this.#closeOpenItems(id, false)
     this.#store.flush()
   }
 }

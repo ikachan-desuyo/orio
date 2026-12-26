@@ -91,6 +91,8 @@ svg.i{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.7;stro
 .tool summary:hover{color:var(--ink)}
 .tool summary code{font:12px Consolas,"Yu Gothic UI",monospace;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1}
 .tool summary b{font-weight:500;color:var(--ink);white-space:nowrap}
+.tool-time{flex:none;white-space:nowrap;font-size:12px;font-variant-numeric:tabular-nums}
+.tool-time.running{color:var(--ac);font-weight:600}
 .tool .code{margin-top:6px;color:var(--ink)}
 .command-group > summary{align-items:center;flex-wrap:wrap;min-height:28px}
 .command-group summary::-webkit-details-marker{display:none}

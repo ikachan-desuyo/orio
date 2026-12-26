@@ -48,6 +48,10 @@ export interface TextItem extends Base { type: 'text'; text: string }
 export interface ToolItem extends Base {
   type: 'tool'; title: string; detail: string; output: string
   status: 'running' | 'done' | 'failed' | 'declined'
+  /** 実行中の通知を受けた時刻。終了の通知だけ届いた場合や古い履歴には無い */
+  startedAt?: number
+  /** 実行が終わった時刻。終了を確認できないまま途切れた場合は無い */
+  endedAt?: number
 }
 export interface PlanItem extends Base { type: 'plan'; text: string; status: 'waiting' | 'approved' | 'closed' }
 export interface ApprovalItem extends Base {
