@@ -223,6 +223,8 @@ button.commit:hover,.commit[aria-expanded=true]{background:var(--soft)}
 .grouphead .icon,.taskrow .icon{width:26px;height:26px}.grouphead .icon svg.i,.taskrow .icon svg.i{width:16px;height:16px}
 .taskrow{position:relative;margin-left:13px;padding-left:5px;border-left:1px solid var(--line)}.taskrow .task{padding-right:34px}
 .pin{position:absolute;top:6px;right:5px;opacity:0}.taskrow:hover .pin,.pin:focus-visible,.pinned .pin,.phone .pin{opacity:1}.pinned .pin{color:var(--ac)}
+.donehead{display:flex;align-items:center;gap:6px;margin-left:13px;padding:5px 15px;border-left:1px solid var(--line);color:var(--mute);font-size:12px;text-align:left}.donehead svg.i{width:13px;height:13px}.donehead:hover{color:inherit}
+.taskrow.closed .task{opacity:.75}
 .writing{margin-left:13px;padding:6px 15px;border-left:1px solid var(--line);color:var(--ac);font-size:13px}
 .head .path{flex:0 1 auto;max-width:40%;overflow:hidden;gap:2px}.head .path svg.i{width:12px;height:12px}
 .cover{position:fixed;inset:0;z-index:20}

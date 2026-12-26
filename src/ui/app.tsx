@@ -556,11 +556,20 @@ function App() {
     { label: '動いているタスクをすべて止める', off: !groups.find((g) => g.work.id === x.id)?.tasks.some((t) => t.status !== 'idle' || t.inbox.length), run: () => { hub.stopWork(x.id).catch(fail) } },
     { label: '名前を変える…', run: () => setForm({ title: '作業の名前を変える', fields: [{ id: 'title', type: 'text', label: '名前', value: x.title }], go: '変える', run: (v) => hub.renameWork(x.id, v.title) }) },
     null,
-    { label: '作業を消す…', danger: true, run: () => setForm({ title: `作業「${x.title}」を消しますか？`, lead: `中のタスク${groups.find((g) => g.work.id === x.id)?.tasks.length ?? 0}件の会話と、貼り付けた画像をOrioから消します。作ったファイルと、AIの側に残る記録は消えません。`, warn: '元には戻せません。', go: '消す', run: () => hub.deleteWork(x.id) }) },
+    { label: '作業を消す…', danger: true, run: () => setForm({ title: `作業「${x.title}」を消しますか？`, lead: `中のタスク${app.sessions.filter((s) => s.work === x.id).length}件（完了済みを含む）の会話と、貼り付けた画像をOrioから消します。作ったファイルと、AIの側に残る記録は消えません。`, warn: '元には戻せません。', go: '消す', run: () => hub.deleteWork(x.id) }) },
   ]
   const removeTask = (x: SessionMeta) => setForm({ title: `タスク「${x.title}」を消しますか？`, lead: `会話と、貼り付けた画像をOrioから消します。作ったファイルと、${SERVICES[x.service].label}の側に残る記録は消えません。`, warn: '元には戻せません。', go: '消す', run: () => hub.deleteSession(x.id) })
   const pin = (x: SessionMeta) => { hub.pin(x.id, !x.pinned).catch(fail) }
-  const taskMenu = (x: SessionMeta): MenuItem[] => [
+  /** 閉じられるか。中心部分でも確かめる */
+  const closable = (x: SessionMeta) => !x.pinned && x.status === 'idle' && !x.inbox.length && !x.askers.length
+  const closeTask = (x: SessionMeta) => { hub.closeTask(x.id).then(() => setToast(`「${x.title}」を完了済みに移しました。会話はそこから読めます。`)).catch(fail) }
+  const reopenTask = (x: SessionMeta) => { hub.reopenTask(x.id).catch(fail) }
+  const taskMenu = (x: SessionMeta): MenuItem[] => x.closed ? [
+    { label: '作業の一覧に戻す', run: () => reopenTask(x) },
+    null,
+    { label: 'タスクを消す…', danger: true, run: () => removeTask(x) },
+  ] : [
+    { label: x.pinned ? '完了して閉じる（ピン止め中はできません）' : '完了して閉じる', off: !closable(x), run: () => closeTask(x) },
     { label: x.pinned ? 'ピン止めを外す' : '一番上にピン止め', run: () => pin(x) },
     { label: 'ここからほかのタスクに頼む…', off: !usable.length, run: () => passOn(x, '') },
     { label: '名前を変える…', run: () => setForm({ title: 'タスクの名前を変える', fields: [{ id: 'title', type: 'text', label: '名前', value: x.title }], go: '変える', run: (v) => hub.rename(x.id, v.title) }) },
@@ -765,7 +774,10 @@ function App() {
                 {naming
                   ? <input autofocus aria-label="タスクの名前" defaultValue={current.title} onBlur={(e) => { setNaming(false); hub.rename(current.id, e.currentTarget.value).catch(fail) }} onKeyDown={(e) => { if (e.key === 'Enter' && !e.isComposing) e.currentTarget.blur() }} />
                   : <h1 title="ダブルクリックで名前を変える" onDblClick={() => setNaming(true)}>{current.title}</h1>}
-                <span><Thread id={current.service} />{SERVICES[current.service].label}</span>
+                <span><Thread id={current.service} />{SERVICES[current.service].label}{current.closed ? '・完了済み' : ''}</span>
+                {current.closed
+                  ? <button class="sub" title="作業の一覧に戻す" onClick={() => reopenTask(current)}>一覧に戻す</button>
+                  : <button class="icon" title={closable(current) ? '完了して閉じる（会話は「完了済み」に残ります）' : current.pinned ? 'ピン止めしているタスクは閉じられません。先にピン止めを外してください' : '動いている、確認を待っている、やり取りが残っているタスクは閉じられません'} aria-label="完了して閉じる" disabled={!closable(current)} onClick={() => closeTask(current)}><Icon name="check" /></button>}
                 <button class="icon" title="このタスクを消す" aria-label="このタスクを消す" onClick={() => removeTask(current)}><Icon name="trash" /></button></>}
               </div>
             )}

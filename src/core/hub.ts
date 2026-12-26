@@ -308,7 +308,11 @@ export class Hub implements HubApi {
     this.#store.saveWorks()
     this.#emit({ type: 'workDeleted', work: id })
   }
-  pin(id: string, pinned: boolean) { this.#patch(id, { pinned: !!pinned }) }
+  pin(id: string, pinned: boolean) {
+    // ピン止めしたものは完了済みに置かないので、閉じたタスクなら一覧に戻す
+    if (pinned) this.reopenTask(id)
+    this.#patch(id, { pinned: !!pinned })
+  }
 
   setMode(id: string, mode: Mode) { this.#patch(id, { mode: mode === 'ask' ? 'ask' : 'plan' }) }
   setModel(id: string, model: string, effort: string) { this.#patch(id, choice(model, effort)) }
@@ -321,6 +325,31 @@ export class Hub implements HubApi {
     this.#store.delete(id)
     this.#emit({ type: 'deleted', session: id })
     for (const x of waiting) this.#post(x.id, { from: this.#sender(meta), text: '（このタスクは消されたため、返事はありません）', reply: true, ask: false, careful: x.careful })
+  }
+
+  /** 閉じられない理由。空なら閉じられる。返答を終えただけのタスクを、勝手に完了とは見なさない */
+  #unclosable(meta: SessionMeta): string {
+    if (this.#running.has(meta.id) || meta.status === 'running') return '作業中の'
+    if (meta.status === 'waiting') return 'ユーザーの確認を待っている'
+    if (meta.inbox.length) return '届いた伝言が残っている'
+    if (meta.askers.length) return 'ほかのタスクが返事を待っている'
+    if (this.#waitsFor(meta.id).length) return 'ほかのタスクの返事を待っている'
+    if (meta.pinned) return 'ピン止めしている'
+    return ''
+  }
+  closeTask(id: string) {
+    const meta = this.#store.get(id)
+    if (meta.closed) return
+    const why = this.#unclosable(meta)
+    if (why) throw new Error(`「${meta.title}」は${why}ため、まだ閉じられません。`)
+    this.#patch(id, { closed: Date.now() })
+    this.#store.saveNow(id)
+  }
+  reopenTask(id: string) {
+    if (!this.#store.get(id).closed) return
+    // 消さずに 0 にする。スマホへはJSONで送るので、無い項目では画面の古い値が残る
+    this.#patch(id, { closed: 0 })
+    this.#store.saveNow(id)
   }
 
   image(id: string, name: string) { return this.#store.image(id, name) }
@@ -350,6 +379,8 @@ export class Hub implements HubApi {
     const meta = this.#store.get(id)
     if (this.#running.has(id)) throw new Error('まだ作業中です。終わるのを待つか、止めてから送ってください。')
     if (!text.trim() && !images.length) return
+    // 閉じたタスクに話しかけたら、作業の一覧に戻す
+    if (meta.closed) this.reopenTask(id)
     const names = images.map((x) => this.#store.addImage(id, x.mime, x.data))
     this.#closeOpenItems(id, true)
     if (!this.#store.items(id).some((x) => x.type === 'user')) {
@@ -443,6 +474,8 @@ export class Hub implements HubApi {
     const meta = this.#store.sessions.get(to)
     if (!meta) return
     const text = message.text.length > MAX_MESSAGE ? `${message.text.slice(0, MAX_MESSAGE)}\n…（後ろを省略）` : message.text
+    // 閉じたタスクに届いたやり取りを見落とさないよう、一覧に戻す
+    if (meta.closed) this.reopenTask(to)
     this.#patch(to, { inbox: [...meta.inbox, { ...message, text, id: crypto.randomUUID(), at: Date.now() }] })
     this.#drain(to)
   }
@@ -562,8 +595,14 @@ export class Hub implements HubApi {
     const later = '返事は、終わったあとで自動で届きます。待たずに、今の返答を終えてください。'
     switch (name) {
       case 'list_tasks': {
-        if (input.all) return [...this.#store.works.values()].map((w) => [`作業 ${w.id.slice(0, 8)}「${w.title}」${w.id === me.work ? '（今の作業）' : ''} ${w.folder}`, ...this.#mates(w.id).map(line)].join('\n')).join('\n\n').slice(0, MAX_MESSAGE)
-        return `${line(me)}\n${mates.map(line).join('\n') || 'ほかのタスクはまだありません。create_task で立てられます。'}`
+        // 完了して閉じたものは、closed を付けたときだけ出す。会話は read_task で読める
+        const done = (x: SessionMeta) => !!x.closed === !!input.closed
+        const shut = (x: SessionMeta) => `${line(x)}、完了済み（${new Date(x.closed!).toLocaleString('ja')} に閉じた）`
+        const rows = (list: SessionMeta[]) => list.filter((x) => x.id === id || done(x)).map((x) => (x.closed ? shut(x) : line(x)))
+        const hidden = (list: SessionMeta[]) => { const n = list.filter((x) => x.closed).length; return !input.closed && n ? [`（完了して閉じたタスク${n}件は省きました。closed を true にすると見られます）`] : [] }
+        if (input.all) return [...this.#store.works.values()].map((w) => [`作業 ${w.id.slice(0, 8)}「${w.title}」${w.id === me.work ? '（今の作業）' : ''} ${w.folder}`, ...rows(this.#mates(w.id)), ...hidden(this.#mates(w.id))].join('\n')).join('\n\n').slice(0, MAX_MESSAGE)
+        if (input.closed) return rows(mates).join('\n') || 'この作業に、完了して閉じたタスクはありません。'
+        return [`${line(me)}${me.closed ? '、完了済み' : ''}`, ...(rows(mates).length ? rows(mates) : ['ほかのタスクはまだありません。create_task で立てられます。']), ...hidden(mates)].join('\n')
       }
       case 'read_task': {
         const from = find()
@@ -587,7 +626,7 @@ export class Hub implements HubApi {
         const fresh = input.work === 'new', work = fresh ? null : findWork()
         const folder = work?.folder ?? (String(input.folder ?? '').trim() || me.folder)
         this.#known(folder)
-        if (work && this.#mates(work.id).length >= MAX_TASKS) throw new Error('この作業のタスクが多すぎます。今あるタスクに send_to_task で頼んでください。')
+        if (work && this.#mates(work.id).filter((x) => !x.closed).length >= MAX_TASKS) throw new Error('この作業のタスクが多すぎます。今あるタスクに send_to_task で頼んでください。')
         // 作業を増やし続けると、やり取りの回数の歯止めが効かなくなるので、新しい作業も確かめる
         const why = [SERVICES[service].metered && '使った分だけ料金がかかります', fresh && '新しい作業を作ります', folder !== me.folder && 'ほかのフォルダーで動きます'].filter(Boolean)
         if (why.length) await confirm(`${SERVICES[service].label}のタスクを立てる`, `「${title}」${text && `\n${text}`}\n\n${why.join('。')}。`, false, folder)
@@ -625,6 +664,20 @@ export class Hub implements HubApi {
           await this.deleteSession(to.id)
           return `「${to.title}」を消しました。`
         }
+        if (input.action === 'close' || input.action === 'reopen') {
+          // 会話を残したまま一覧から外すだけで、戻せるので確認は出さない
+          if (own) throw new Error('自分自身は閉じたり戻したりできません。')
+          await away(to, input.action === 'close' ? 'ほかのフォルダーのタスクを閉じる' : 'ほかのフォルダーのタスクを戻す')
+          if (input.action === 'reopen') {
+            if (!to.closed) return `「${to.title}」は閉じられていません。`
+            this.reopenTask(to.id)
+            return `「${to.title}」を作業の一覧に戻しました。`
+          }
+          if (to.closed) return `「${to.title}」は、もう閉じてあります。`
+          if (to.lead) throw new Error(`「${to.title}」はまとめ役なので、道具からは閉じません。ユーザーが画面から閉じられます。`)
+          this.closeTask(to.id)
+          return `「${to.title}」を完了として閉じました。会話は残っていて、read_task で読め、reopen で戻せます。`
+        }
         if (own) throw new Error('自分自身は、止めたり再開したりできません。')
         if (input.action === 'stop') {
           if (!this.#running.has(to.id)) return `「${to.title}」は動いていません。`
@@ -632,7 +685,7 @@ export class Hub implements HubApi {
           await this.stop(to.id)
           return `「${to.title}」を止めました。`
         }
-        if (input.action !== 'resume') throw new Error('action は stop、resume、delete のどれかにしてください。')
+        if (input.action !== 'resume') throw new Error('action は stop、resume、close、reopen、delete のどれかにしてください。')
         if (!to.held) return `「${to.title}」は止められていません。`
         await confirm(`タスク「${to.title}」を再開する`, `止めている間に届いた伝言${to.inbox.length}件を渡します。`, false, to.folder)
         this.deliver(to.id)
@@ -821,7 +874,7 @@ export class Hub implements HubApi {
 export const HUB_METHODS = [
   'state', 'openFolder', 'browse', 'makeFolder', 'forgetFolder', 'listFiles', 'allFiles', 'search', 'readFile', 'writeFile', 'createFile', 'renameFile', 'git', 'changes', 'diff', 'history', 'commit', 'setSettings', 'setTrust', 'clearTrust', 'createSession', 'getSession', 'setMode', 'rename',
   'pin', 'renameWork', 'deleteWork',
-  'deleteSession', 'send', 'approvePlan', 'resolveApproval', 'answerQuestion', 'stop', 'image', 'pendingApprovals',
+  'deleteSession', 'closeTask', 'reopenTask', 'send', 'approvePlan', 'resolveApproval', 'answerQuestion', 'stop', 'image', 'pendingApprovals',
   'models', 'limits', 'createTeam', 'setVeniceKey', 'setModel', 'pass', 'deliver', 'dropInbox', 'stopWork',
   'drawState', 'setDraw', 'draw', 'cancelDraw', 'quitDraw',
 ] as const satisfies readonly (keyof HubApi)[]

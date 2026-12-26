@@ -1015,6 +1015,48 @@ test('AIからOrioを操作する。戻せるものはすぐ行い、重いも�
   await until(() => !meta(a.id))
 })
 
+test('完了したタスクを、会話を残したまま閉じて戻す', async () => {
+  const { hub, make, folder } = setup('close')
+  const a = hub.createSession(folder, 'codex', 'ask'), b = hub.createSession(folder, 'codex', 'plan', a.work)
+  hub.rename(b.id, '相手')
+  const meta = (h, id) => h.state().sessions.find((x) => x.id === id)
+  // 計画の確認を待っているタスクや、返答を終えただけのタスクを、勝手に閉じない
+  await hub.send(b.id, 'あとで:x'); await settled(hub, b.id)
+  assert.equal(meta(hub, b.id).status, 'waiting')
+  assert.throws(() => hub.closeTask(b.id), /確認を待っている/)
+  assert.ok(!meta(hub, a.id).closed && !meta(hub, b.id).closed)
+  hub.setMode(b.id, 'ask')
+  await hub.send(b.id, 'こんにちは'); await settled(hub, b.id)
+  // ピン止めしているものは閉じない。閉じたものをピン止めすると、一覧に戻る
+  hub.pin(b.id, true)
+  assert.throws(() => hub.closeTask(b.id), /ピン止めしている/)
+  assert.ok(!meta(hub, b.id).closed)
+  hub.pin(b.id, false)
+  hub.closeTask(b.id)
+  hub.pin(b.id, true)
+  assert.deepEqual([meta(hub, b.id).closed, meta(hub, b.id).pinned], [0, true])
+  hub.pin(b.id, false)
+  hub.closeTask(b.id)
+  // 再起動のあとも閉じたままで、会話は読める
+  const next = make()
+  assert.ok(meta(next, b.id).closed > 0)
+  assert.ok(next.getSession(b.id).items.some((x) => x.type === 'user'))
+  // 道具から: 一覧から外れ、closed で見え、戻せる
+  await next.send(a.id, '道具:list_tasks {}'); await settled(next, a.id)
+  assert.match(next.getSession(a.id).items.at(-1).text, /閉じたタスク1件は省きました/)
+  await next.send(a.id, '道具:list_tasks {"closed":true}'); await settled(next, a.id)
+  assert.match(next.getSession(a.id).items.at(-1).text, /相手」.*完了済み/)
+  await next.send(a.id, '道具:control_task {"task":"相手","action":"reopen"}'); await settled(next, a.id)
+  assert.ok(!meta(next, b.id).closed)
+  await next.send(a.id, '道具:control_task {"task":"相手","action":"close"}'); await settled(next, a.id)
+  assert.ok(meta(next, b.id).closed > 0)
+  await next.send(a.id, '道具:control_task {"task":"self","action":"close"}'); await settled(next, a.id)
+  assert.ok(!meta(next, a.id).closed)
+  // 閉じたタスクに話しかけると、一覧に戻る
+  await next.send(b.id, 'もう一度'); await settled(next, b.id)
+  assert.equal(meta(next, b.id).closed, 0)
+})
+
 test('Venice: キーを確かめて登録し、使用料を出し、AIが立てるときは確かめる', async () => {
   const spec = (more) => ({ name: 'V', availableContextTokens: 1000, privacy: 'private', pricing: { input: { usd: 2 }, output: { usd: 4 } }, traits: [], capabilities: { supportsFunctionCalling: true, supportsResponseSchema: true }, ...more })
   const list = [{ id: 'big', model_spec: spec({ pricing: { input: { usd: 9 }, output: { usd: 9 } } }) }, { id: 'code', model_spec: spec({ traits: ['default_code'], capabilities: { supportsFunctionCalling: true, supportsResponseSchema: true, reasoningEffortOptions: ['low', 'high'], defaultReasoningEffort: 'low' } }) },

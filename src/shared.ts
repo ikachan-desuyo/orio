@@ -86,6 +86,8 @@ export interface SessionMeta {
   held: boolean
   /** 返事を待っているタスク */
   askers: { id: string; careful: boolean }[]
+  /** 完了して閉じた時刻。0 か無ければ閉じていない。閉じたタスクは通常の一覧から外し、「完了済み」に置く。会話は残す */
+  closed?: number
 }
 export interface ModelInfo { id: string; label: string; efforts: string[]; /** 深さを選ばないときのもの。分からなければ空 */ effort: string; /** 選ばないときに使われるもの */ standard: boolean; /** 料金など */ note?: string; detail?: string }
 /** used は使った割合（0〜100）、resetsAt は元に戻る時刻 */
@@ -266,6 +268,10 @@ export interface HubApi {
   setMode(id: string, mode: Mode): void
   rename(id: string, title: string): void
   deleteSession(id: string): Promise<void>
+  /** 完了して閉じる。動いている、確認を待っている、やり取りが残っている、ピン止めしているタスクは断る */
+  closeTask(id: string): void
+  /** 閉じたタスクを、作業の一覧に戻す */
+  reopenTask(id: string): void
   send(id: string, text: string, images: ImageInput[]): Promise<void>
   approvePlan(id: string, item: string): void
   resolveApproval(id: string, item: string, decision: 'once' | 'session' | 'no'): void
