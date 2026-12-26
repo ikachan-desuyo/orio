@@ -62,6 +62,10 @@ export interface FileEntry { name: string; path: string; dir: boolean }
 export type FileView = { kind: 'text'; text: string } | { kind: 'image'; url: string } | { kind: 'none'; note: string }
 export interface ChangedFile { path: string; from?: string; state: 'added' | 'changed' | 'deleted' | 'renamed' }
 export interface Changes { files: ChangedFile[]; note: string }
+export interface CommitRef { name: string; kind: 'branch' | 'remote' | 'tag' | 'head'; current: boolean }
+export interface Commit { hash: string; parents: string[]; author: string; at: number; refs: CommitRef[]; subject: string }
+export interface History { commits: Commit[]; more: boolean; note: string }
+export interface CommitDetail { message: string; files: ChangedFile[]; note: string }
 export interface FileDiff { before: string; after: string; note: string }
 export interface PhoneDevice { id: string; name: string; createdAt: number; lastSeen: number }
 export interface PhoneState { enabled: boolean; url: string; problem: string; devices: PhoneDevice[] }
@@ -82,7 +86,10 @@ export interface HubApi {
   listFiles(folder: string, relative: string): Promise<FileEntry[]>
   readFile(folder: string, path: string): Promise<FileView>
   changes(folder: string): Promise<Changes>
-  diff(folder: string, path: string, from?: string): Promise<FileDiff>
+  /** commit を渡すと、そのコミットで変わった内容。無ければ、最後のコミットと今の内容の違い */
+  diff(folder: string, path: string, from?: string, commit?: string): Promise<FileDiff>
+  history(folder: string, count: number): Promise<History>
+  commit(folder: string, hash: string): Promise<CommitDetail>
   setSettings(patch: Partial<Pick<Settings, 'palette' | 'service' | 'mode'>>): void
   createSession(folder: string, service: ServiceId, mode: Mode): SessionMeta
   getSession(id: string): Session

@@ -4,19 +4,19 @@ import type { ChangedFile, FileDiff, FileView } from '../shared.ts'
 import { hub, phone } from './api.ts'
 import { Icon } from './parts.tsx'
 
-export interface Shown { path: string; from?: string; mode: 'text' | 'diff'; line?: number }
+export interface Shown { path: string; from?: string; mode: 'text' | 'diff'; line?: number; commit?: string }
 type Loaded = { key: string; view?: FileView; diff?: FileDiff; error?: string }
 
 export function Viewer({ folder, shown, version, onMode, onClose, onEditor }: { folder: string; shown: Shown; version: number; onMode(mode: Shown['mode']): void; onClose(): void; onEditor(file: string): void }) {
   const [data, setData] = useState<Loaded | null>(null)
   const place = useRef<HTMLDivElement>(null)
   const scroll = useRef({ key: '', top: 0 })
-  const key = `${folder}|${shown.path}|${shown.mode}|${shown.line ?? 0}`
+  const key = `${folder}|${shown.path}|${shown.mode}|${shown.line ?? 0}|${shown.commit ?? ''}`
 
   useEffect(() => {
     let current = true
     const load = shown.mode === 'diff'
-      ? hub.diff(folder, shown.path, shown.from).then((diff) => ({ key, diff })) : hub.readFile(folder, shown.path).then((view) => ({ key, view }))
+      ? hub.diff(folder, shown.path, shown.from, shown.commit).then((diff) => ({ key, diff })) : hub.readFile(folder, shown.path).then((view) => ({ key, view }))
     load.catch((error: Error): Loaded => ({ key, error: error.message })).then((next) => {
       // 中身が同じなら作り直さず、選択や位置を保つ
       if (current) setData((x) => (JSON.stringify(x) === JSON.stringify(next) ? x : next))
@@ -47,8 +47,8 @@ export function Viewer({ folder, shown, version, onMode, onClose, onEditor }: { 
       <div class="head">
         {phone && <button class="icon" aria-label="戻る" onClick={onClose}><Icon name="back" /></button>}
         <h1 title={shown.path}>{shown.path.split(/[\\/]/).at(-1)}</h1>
-        <div class="seg"><button aria-pressed={shown.mode === 'text'} onClick={() => onMode('text')}>内容</button><button aria-pressed={shown.mode === 'diff'} onClick={() => onMode('diff')}>差分</button></div>
-        {!phone && <><button class="icon" title="VS Codeで開く" aria-label="VS Codeで開く" onClick={() => onEditor(shown.path)}><Icon name="code" /></button>
+        {shown.commit ? <span>{shown.commit.slice(0, 7)} での変更</span> : <div class="seg"><button aria-pressed={shown.mode === 'text'} onClick={() => onMode('text')}>内容</button><button aria-pressed={shown.mode === 'diff'} onClick={() => onMode('diff')}>差分</button></div>}
+        {!phone && <><button class="icon" hidden={!!shown.commit} title="VS Codeで開く" aria-label="VS Codeで開く" onClick={() => onEditor(shown.path)}><Icon name="code" /></button>
           <button class="icon" title="閉じる" aria-label="閉じる" onClick={onClose}><Icon name="x" /></button></>}
       </div>
       {note ? <p class="empty">{note}</p> : view?.kind === 'image' ? <div class="pic"><img src={view.url} alt={shown.path} /></div> : <div class="edit" ref={place} />}
@@ -56,7 +56,7 @@ export function Viewer({ folder, shown, version, onMode, onClose, onEditor }: { 
   )
 }
 
-const STATES: Record<ChangedFile['state'], string> = { added: '追加', changed: '変更', deleted: '削除', renamed: '改名' }
+export const STATES: Record<ChangedFile['state'], string> = { added: '追加', changed: '変更', deleted: '削除', renamed: '改名' }
 export function ChangeList({ folder, version, active, onOpen }: { folder: string; version: number; active: string; onOpen(file: ChangedFile): void }) {
   const [data, setData] = useState<{ files: ChangedFile[]; note: string } | null>(null)
   useEffect(() => {

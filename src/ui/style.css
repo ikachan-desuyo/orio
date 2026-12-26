@@ -144,6 +144,13 @@ dialog.find{margin-top:7px;padding:8px;width:min(560px,calc(100vw - 40px))}
 .viewer{height:100%;display:flex;flex-direction:column}.edit,.pic{flex:1;min-height:0;overflow:auto}.pic{display:grid;place-items:center;padding:16px}.pic img{max-width:100%}
 .seg{display:flex;border:1px solid var(--line);border-radius:8px;overflow:hidden;flex:none}.seg button{padding:3px 11px;font-size:13px;color:var(--mute)}.seg button[aria-pressed=true]{background:var(--soft);color:var(--ink);font-weight:700}
 .st{flex:none}.st.added{color:#8fd3a3}.st.deleted{color:#f0a099}.st.changed,.st.renamed{color:var(--ac)}
+.under{height:100%}.graph{flex:1;overflow:auto;padding:6px 0;container-type:inline-size}.graph>.sub{display:block;margin:10px auto}
+.lines{flex:none;fill:none;stroke-width:2;overflow:hidden;display:block}
+.commit{display:flex;align-items:center;gap:10px;width:100%;height:34px;padding:0 14px 0 6px;text-align:left;white-space:nowrap;font-size:13px}.commit:hover,.commit[aria-expanded=true]{background:var(--soft)}
+.commit .subject{flex:1;overflow:hidden;text-overflow:ellipsis}.commit .who,.commit .date,.commit code{color:var(--mute);font-size:12px;flex:none}.commit .who{max-width:110px;overflow:hidden;text-overflow:ellipsis}
+.ref{display:inline-block;font-style:normal;font-size:12px;line-height:18px;padding:0 7px;margin-right:6px;border:1px solid var(--mute);border-radius:5px;max-width:180px;overflow:hidden;text-overflow:ellipsis;vertical-align:middle}.ref.remote{border-style:dashed;color:var(--mute)}.ref.tag{border-radius:9px}.ref.current{background:var(--ac);border-color:var(--ac);color:var(--on);font-weight:700}
+.more{display:flex;gap:10px;padding-left:6px;background:var(--pane)}.more .lines{height:auto;align-self:stretch}.detail{flex:1;padding:10px 14px 12px 0}.detail .msg{white-space:pre-wrap;overflow-wrap:anywhere}.detail .by{color:var(--mute);font-size:12px;margin:6px 0;overflow-wrap:anywhere}.detail .task{padding:4px 8px}.detail .name{overflow:hidden;text-overflow:ellipsis;color:var(--ink)}
+@container(max-width:620px){.commit .who,.commit code{display:none}}@container(max-width:430px){.commit .date{display:none}}
 .terms{height:34%;min-height:120px;border-top:1px solid var(--line);background:var(--pane)}.term{height:100%;padding:8px 4px 4px 12px}
 .qr{display:flex;gap:16px;align-items:center}.qr img{width:200px;border-radius:8px;flex:none}.qr strong{font:700 24px Consolas,monospace;letter-spacing:2px}.qr .lead{font-size:13px;overflow-wrap:anywhere}
 .recent>div{flex:1;padding:8px 10px}dialog .lead+.lead{margin-top:8px}dialog .acts+.lead{margin-top:14px;font-size:13px}

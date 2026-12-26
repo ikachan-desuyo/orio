@@ -6,7 +6,7 @@ import {
   type Question, type QuestionItem, type ServiceId, type Session, type SessionMeta, type Settings, type ToolItem,
 } from '../shared.ts'
 import type { Adapter, Sink, Stage } from './adapter.ts'
-import { changes, diff, locate, readFile } from './files.ts'
+import { changes, commit, diff, history, locate, readFile } from './files.ts'
 import { Store } from './store.ts'
 import { findTool } from './tools.ts'
 
@@ -80,7 +80,9 @@ export class Hub implements HubApi {
   #known(folder: string) { if (!this.#store.settings.recent.includes(folder)) throw new Error('開いていないフォルダーです。') }
   async readFile(folder: string, relative: string) { this.#known(folder); return readFile(folder, relative) }
   async changes(folder: string) { this.#known(folder); return changes(folder) }
-  async diff(folder: string, relative: string, from?: string) { this.#known(folder); return diff(folder, relative, from) }
+  async diff(folder: string, relative: string, from?: string, hash?: string) { this.#known(folder); return diff(folder, relative, from, hash) }
+  async history(folder: string, count: number) { this.#known(folder); return history(folder, count) }
+  async commit(folder: string, hash: string) { this.#known(folder); return commit(folder, hash) }
 
   async listFiles(folder: string, relative: string): Promise<FileEntry[]> {
     this.#known(folder)
@@ -279,6 +281,6 @@ export class Hub implements HubApi {
 
 /** 画面から呼んでよいものの一覧。ここに無い名前は受け付けない */
 export const HUB_METHODS = [
-  'state', 'openFolder', 'forgetFolder', 'listFiles', 'readFile', 'changes', 'diff', 'setSettings', 'createSession', 'getSession', 'setMode', 'rename',
+  'state', 'openFolder', 'forgetFolder', 'listFiles', 'readFile', 'changes', 'diff', 'history', 'commit', 'setSettings', 'createSession', 'getSession', 'setMode', 'rename',
   'deleteSession', 'send', 'approvePlan', 'resolveApproval', 'answerQuestion', 'stop', 'image',
 ] as const satisfies readonly (keyof HubApi)[]

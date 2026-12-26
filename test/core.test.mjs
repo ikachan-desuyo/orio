@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { after, test } from 'node:test'
-import { childEnv, ClaudeAdapter, CodexAdapter, commandRisk, Hub, isInside, PhoneServer, readableCommand, stripMark } from '../dist/core.mjs'
+import { childEnv, ClaudeAdapter, CodexAdapter, commandRisk, Hub, isInside, layout, PhoneServer, readableCommand, stripMark } from '../dist/core.mjs'
 
 const temp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'orio-test-')))
 const hubs = []
@@ -303,6 +303,59 @@ test('ファイルと差分: Gitの変更、文字コード、フォルダーの
   assert.equal((await hub.readFile(folder, 'bin')).kind, 'none')
   fs.writeFileSync(path.join(folder, 'a.png'), Buffer.from(PNG, 'base64'))
   assert.equal((await hub.readFile(folder, 'a.png')).url, `data:image/png;base64,${PNG}`)
+})
+
+test('履歴の線: 枝分かれと合流', () => {
+  const rows = layout([['m', 'b', 'f'], ['f', 'a'], ['b', 'a'], ['a']].map(([hash, ...parents]) => ({ hash, parents })))
+  assert.deepEqual(rows.map((x) => x.at), [0, 1, 0, 0])
+  assert.deepEqual(rows[0].edges.map((x) => [x.part, x.from, x.to]), [['bottom', 0, 0], ['bottom', 0, 1]])
+  assert.deepEqual(rows[1].edges.map((x) => [x.part, x.from, x.to]), [['full', 0, 0], ['top', 1, 1], ['bottom', 1, 1]])
+  assert.deepEqual(rows[3].edges.map((x) => [x.part, x.from, x.to]), [['top', 0, 0], ['top', 1, 0]])
+  assert.deepEqual(rows[3].after, [])
+  // つながりの無い枝は、空いた列を使い直す
+  assert.deepEqual(layout([{ hash: 'x', parents: [] }, { hash: 'y', parents: [] }]).map((x) => x.at), [0, 0])
+})
+
+test('履歴: ブランチ、合流、改名、最初のコミット、フォルダーの外', async () => {
+  const { hub, folder, root } = setup('history')
+  const { execFileSync } = await import('node:child_process')
+  let clock = 1_700_000_000
+  const git = (...args) => execFileSync('git', ['-c', 'user.name=作者', '-c', 'user.email=t@example.com', '-c', 'core.autocrlf=false', '-c', 'commit.gpgsign=false', ...args],
+    { cwd: root, stdio: 'pipe', env: { ...process.env, GIT_AUTHOR_DATE: `${++clock} +0000`, GIT_COMMITTER_DATE: `${clock} +0000` } }).toString().trim()
+  const write = (name, text) => fs.writeFileSync(path.join(root, name), text)
+  await assert.rejects(hub.history(folder, 10), /開いていない/)
+  hub.openFolder(folder)
+  assert.match((await hub.history(folder, 10)).note, /Gitで管理されていない/)
+  git('init', '-q', '-b', 'main')
+  assert.match((await hub.history(folder, 10)).note, /まだありません/)
+  write('work/旧.txt', '同じ中身の長い文章です\n'.repeat(5)); write('外.txt', 'x')
+  git('add', 'work', '外.txt'); git('commit', '-qm', '最初\n\n詳しい説明')
+  git('tag', 'v1'); git('checkout', '-qb', 'feature/a')
+  git('mv', 'work/旧.txt', 'work/新.txt'); git('commit', '-qm', '改名')
+  git('checkout', '-q', 'main'); write('work/b.txt', 'b\n'); write('外.txt', 'y'); git('add', 'work/b.txt', '外.txt'); git('commit', '-qm', '追加')
+  git('merge', '-q', '--no-ff', '-m', '合流', 'feature/a')
+  git('update-ref', 'refs/remotes/origin/main', 'HEAD~1')
+  const { commits, more } = await hub.history(folder, 10)
+  assert.equal(more, false)
+  assert.deepEqual(commits.map((x) => x.subject), ['合流', '追加', '改名', '最初'])
+  assert.deepEqual(commits.map((x) => x.parents.length), [2, 1, 1, 0])
+  assert.equal(commits[0].author, '作者')
+  assert.deepEqual(commits.map((x) => x.refs), [[{ name: 'main', kind: 'branch', current: true }], [{ name: 'origin/main', kind: 'remote', current: false }], [{ name: 'feature/a', kind: 'branch', current: false }], [{ name: 'v1', kind: 'tag', current: false }]])
+  const part = await hub.history(folder, 2)
+  assert.deepEqual([part.commits.length, part.more], [2, true])
+  const [merge, add, rename, first] = await Promise.all(commits.map((x) => hub.commit(folder, x.hash)))
+  assert.equal(first.message, '最初\n\n詳しい説明')
+  assert.deepEqual(first.files.map((x) => [x.path, x.state]), [['旧.txt', 'added']])
+  assert.deepEqual(add.files.map((x) => [x.path, x.state]), [['b.txt', 'added']])
+  for (const x of [merge, rename]) assert.deepEqual(x.files.map((f) => [f.path, f.from, f.state]), [['新.txt', '旧.txt', 'renamed']])
+  // 今の内容ではなく、そのコミットの内容を比べる
+  write('work/b.txt', '今')
+  assert.deepEqual(await hub.diff(folder, 'b.txt', undefined, commits[1].hash), { before: '', after: 'b\n', note: '' })
+  assert.match((await hub.diff(folder, '新.txt', '旧.txt', commits[2].hash)).note, /変わっていません/)
+  await assert.rejects(hub.diff(folder, '../外.txt', undefined, commits[1].hash), /外は/)
+  for (const bad of ['--output=x', 'HEAD', '']) await assert.rejects(hub.commit(folder, bad), /正しくありません/)
+  git('checkout', '-qf', '--detach', 'v1')
+  assert.deepEqual((await hub.history(folder, 10)).commits.at(-1).refs.map((x) => x.name), ['HEAD', 'v1'])
 })
 
 test('スマホ: 登録、断るべき呼び出し、知らせ、登録の取り消し', async () => {

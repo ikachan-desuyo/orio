@@ -1,5 +1,6 @@
 export { Hub, HUB_METHODS } from './hub.ts'
 export { CodexAdapter, readableCommand, stripMark } from './codex.ts'
+export { layout } from './graph.ts'
 export { PhoneServer } from './phone.ts'
 export { ClaudeAdapter } from './claude.ts'
 export { commandRisk, fileRisk, isInside } from './risk.ts'

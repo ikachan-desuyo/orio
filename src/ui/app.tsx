@@ -3,6 +3,7 @@ import type { ComponentType } from 'preact'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks'
 import { SERVICES, type AppState, type FileEntry, type Mode, type Palette, type ServiceId, type Session, type SessionMeta, type ChangedFile } from '../shared.ts'
 import { bridge, hub, phone, shell } from './api.ts'
+import { HistoryPane } from './history.tsx'
 import { MAX_IMAGES, readImage, type Draft } from './images.ts'
 import { Dialog, Icon, ItemView, type Act } from './parts.tsx'
 import { Pairing, PhoneSettings } from './phone.tsx'
@@ -92,6 +93,8 @@ function App() {
   const [sending, setSending] = useState(false)
   const [version, setVersion] = useState(0)
   const [shown, setShown] = useState<Shown | null>(null)
+  /** コミットの履歴。ファイルを開いている間は、その下に残しておく */
+  const [graph, setGraph] = useState(false)
   const [width, setWidth] = useState(() => Number(localStorage.getItem('viewer')) || 46)
   const [terms, setTerms] = useState<string[]>([])
   const [termOpen, setTermOpen] = useState(false)
@@ -126,6 +129,7 @@ function App() {
       setFolder(full)
       setCurrent(null)
       setShown(null)
+      setGraph(false)
       setOnList(true)
     } catch (error) { fail(error) }
   }, [])
@@ -139,6 +143,7 @@ function App() {
       stick.current = true
       setNaming(false)
       setOnList(false)
+      if (matchMedia('(max-width:700px)').matches) setGraph(false)
       if (place.current.folder !== meta.folder) setShown(null)
       setFolder(meta.folder)
       setCurrent(session)
@@ -331,10 +336,11 @@ function App() {
       openFile(name.toLowerCase().startsWith(folder.toLowerCase().replaceAll('\\', '/') + '/') || name.toLowerCase().startsWith(folder.toLowerCase() + '\\') ? name.slice(folder.length + 1) : name, Number(line) || undefined)
     }
   }
-  const fresh = () => { wanted.current = ''; setCurrent(null); setOnList(false); setShown(null); input.current?.focus() }
+  const fresh = () => { wanted.current = ''; setCurrent(null); setOnList(false); setShown(null); if (narrow) setGraph(false); input.current?.focus() }
   const openFile = (path: string, line?: number) => setShown({ path, mode: 'text', line })
   const openChange = (x: ChangedFile) => setShown({ path: x.path, from: x.from, mode: 'diff' })
-  const leave = () => { wanted.current = ''; setCurrent(null); setFolder(''); setShown(null) }
+  const leave = () => { wanted.current = ''; setCurrent(null); setFolder(''); setShown(null); setGraph(false) }
+  const toggleGraph = () => { setGraph(!graph || !!shown); setShown(null) }
   const drag = (event: PointerEvent) => {
     const bar = event.currentTarget as HTMLElement
     bar.setPointerCapture(event.pointerId)
@@ -344,7 +350,7 @@ function App() {
   const commands: Command[] = [
     ...(folder ? [{ label: '新しい作業', note: 'Ctrl+N', run: fresh }, { label: 'VS Codeでこのフォルダーを開く', note: '', run: () => editor() }] : []),
     { label: 'フォルダーを開く', note: 'Ctrl+O', run: pick },
-    ...(folder ? [{ label: 'ターミナル', note: 'Ctrl+J', run: toggleTerm }] : []),
+    ...(folder ? [{ label: 'ターミナル', note: 'Ctrl+J', run: toggleTerm }, { label: 'コミットの履歴', note: '', run: () => { setGraph(true); setShown(null) } }] : []),
     { label: 'スマホ連携', note: '', run: () => setDialog('phone') },
     { label: '配色を選ぶ', note: '', run: () => setDialog('colors') },
     ...sessions.map((x) => ({ label: x.title, note: base(x.folder), run: () => { void openSession(x) } })),
@@ -371,11 +377,12 @@ function App() {
           {app.services.filter((x) => !x.found).map((x) => <div class="warn" key={x.id}>{x.hint}</div>)}
         </div></main></div>
       ) : (
-        <div class={`body ${narrow ? (shown ? 'see-view' : onList ? 'see-list' : 'see-main') : ''}`}>
+        <div class={`body ${narrow ? (shown || graph ? 'see-view' : onList ? 'see-list' : 'see-main') : ''}`}>
           <nav class="rail">
             <button aria-pressed={tab === 'work'} onClick={() => setTab('work')}><Icon name="work" />作業</button>
             <button aria-pressed={tab === 'files'} onClick={() => setTab('files')}><Icon name="files" />ファイル</button>
             <button aria-pressed={tab === 'changes'} onClick={() => setTab('changes')}><Icon name="changes" />変更</button>
+            <button aria-pressed={graph} onClick={toggleGraph}><Icon name="history" />履歴</button>
             {!phone && <><button class="end" title="Ctrl+J" aria-pressed={termOpen} onClick={toggleTerm}><Icon name="term" /><small>ターミナル</small></button>
               <button onClick={() => setDialog('phone')}><Icon name="phone" />スマホ</button></>}
             <button onClick={() => setDialog('colors')}><Icon name="palette" />配色</button>
@@ -396,7 +403,7 @@ function App() {
                 {!mine.length && <p class="empty">このフォルダーでの作業はまだありません。</p>}
               </div>
             </> : tab === 'files' ? <div class="scroll"><Files key={folder} folder={folder} version={version} onOpen={openFile} onInsert={(x) => { insert(x); setOnList(false) }} /></div>
-              : <div class="scroll"><ChangeList folder={folder} version={version} active={shown?.mode === 'diff' ? shown.path : ''} onOpen={openChange} /></div>}
+              : <div class="scroll"><ChangeList folder={folder} version={version} active={shown?.mode === 'diff' && !shown.commit ? shown.path : ''} onOpen={openChange} /></div>}
           </aside>
           <div class="work"><div class="panes" ref={panes}>
           <main class="main">
@@ -446,9 +453,11 @@ function App() {
               </div>
             </div></div>
           </main>
-          {shown && <>
+          {(shown || graph) && <>
             {!narrow && <div class="grip" onPointerDown={drag} />}
-            <div class="side" style={narrow ? undefined : { width: `${width}%` }}><Viewer folder={folder} shown={shown} version={version} onMode={(mode) => setShown({ ...shown, mode })} onClose={() => setShown(null)} onEditor={(file) => editor(file)} /></div>
+            <div class="side" style={narrow ? undefined : { width: `${width}%` }}>
+              {graph && <div class="under" hidden={!!shown}><HistoryPane key={folder} folder={folder} version={version} active={shown?.commit ? `${shown.commit}:${shown.path}` : ''} onOpen={(x, commit) => setShown({ path: x.path, from: x.from, mode: 'diff', commit })} onClose={() => setGraph(false)} /></div>}
+              {shown && <Viewer folder={folder} shown={shown} version={version} onMode={(mode) => setShown({ ...shown, mode })} onClose={() => setShown(null)} onEditor={(file) => editor(file)} />}</div>
           </>}
           </div>
           {Pane && <div class="terms" hidden={!termOpen}>{terms.map((x) => <Pane.view key={x} folder={x} palette={palette} visible={termOpen && x === folder} onError={fail} />)}</div>}

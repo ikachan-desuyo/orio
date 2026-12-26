@@ -1,13 +1,14 @@
 import { execFile } from 'node:child_process'
 import fs from 'node:fs/promises'
 import path from 'node:path'
-import type { Changes, FileDiff, FileView } from '../shared.ts'
+import type { Changes, Commit, CommitDetail, CommitRef, FileDiff, FileView, History } from '../shared.ts'
 import { isInside } from './risk.ts'
 import { childEnv } from './tools.ts'
 
 const MAX_TEXT = 2_000_000
 const MAX_IMAGE = 15_000_000
 const MAX_CHANGES = 500
+const MAX_COMMITS = 10_000
 const IMAGES: Record<string, string> = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.bmp': 'image/bmp', '.ico': 'image/x-icon' }
 
 /** 名前の見た目だけでなく、リンクをたどった先もフォルダーの中かを確かめる */
@@ -43,12 +44,14 @@ function git(folder: string, args: string[]): Promise<Buffer> {
   })
 }
 
+function gitProblem(error: unknown): string {
+  const { message } = error as Error
+  return /not a git repository/i.test(message) ? 'このフォルダーはGitで管理されていないため、表示できません。' : /ENOENT/.test(message) ? 'Gitが見つかりません。' : message
+}
+
 export async function changes(folder: string): Promise<Changes> {
   let prefix: string
-  try { prefix = (await git(folder, ['rev-parse', '--show-prefix'])).toString().trim() } catch (error) {
-    const message = (error as Error).message
-    return { files: [], note: /not a git repository/i.test(message) ? 'このフォルダーはGitで管理されていないため、変更の一覧を出せません。' : /ENOENT/.test(message) ? 'Gitが見つかりません。' : message }
-  }
+  try { prefix = (await git(folder, ['rev-parse', '--show-prefix'])).toString().trim() } catch (error) { return { files: [], note: gitProblem(error) } }
   const parts = (await git(folder, ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--', '.'])).toString().split('\0')
   const local = (name: string) => (name.startsWith(prefix) ? name.slice(prefix.length) : path.posix.relative(prefix, name))
   const files: Changes['files'] = []
@@ -62,19 +65,70 @@ export async function changes(folder: string): Promise<Changes> {
   return { files: files.slice(0, MAX_CHANGES), note: files.length > MAX_CHANGES ? `${files.length}個のうち、${MAX_CHANGES}個を表示しています。` : '' }
 }
 
-/** 最後のコミットと、今の内容を比べる */
-export async function diff(folder: string, relative: string, from?: string): Promise<FileDiff> {
+function parseRefs(text: string): CommitRef[] {
+  return text.split(', ').flatMap((entry): CommitRef[] => {
+    const current = entry.startsWith('HEAD -> ')
+    const name = entry.replace(/^(HEAD -> |tag: )/, '')
+    if (name === 'HEAD') return [{ name, kind: 'head', current: true }]
+    if (name.startsWith('refs/heads/')) return [{ name: name.slice(11), kind: 'branch', current }]
+    if (name.startsWith('refs/tags/')) return [{ name: name.slice(10), kind: 'tag', current }]
+    if (name.startsWith('refs/remotes/') && !name.endsWith('/HEAD')) return [{ name: name.slice(13), kind: 'remote', current }]
+    return []
+  })
+}
+
+/** すべてのブランチのコミットを、新しい順に並べる */
+export async function history(folder: string, count: number): Promise<History> {
+  const limit = Math.min(MAX_COMMITS, Math.max(1, Math.trunc(Number(count)) || 1))
+  try { await git(folder, ['rev-parse', '--git-dir']) } catch (error) { return { commits: [], more: false, note: gitProblem(error) } }
+  // 最初のコミットの前は HEAD の指す先が無い
+  const head = await git(folder, ['rev-parse', '--verify', '--quiet', 'HEAD']).then(() => ['HEAD'], () => [])
+  const text = (await git(folder, ['-c', 'log.showSignature=false', 'log', '--date-order', '--decorate=full', '-z', `--max-count=${limit + 1}`,
+    '--format=%H%x1f%P%x1f%an%x1f%ct%x1f%D%x1f%s', '--branches', '--remotes', '--tags', ...head, '--'])).toString()
+  const commits = text.split('\0').filter(Boolean).map((entry): Commit => {
+    const [hash = '', parents = '', author = '', at = '', refs = '', ...subject] = entry.split('\x1f')
+    return { hash: hash.trim(), parents: parents.split(' ').filter(Boolean), author, at: Number(at) * 1000, refs: parseRefs(refs), subject: subject.join('\x1f') }
+  })
+  const more = commits.length > limit
+  return { commits: commits.slice(0, limit), more: more && limit < MAX_COMMITS, note: !commits.length ? 'コミットはまだありません。' : more && limit === MAX_COMMITS ? `新しい方から${MAX_COMMITS}件を表示しています。` : '' }
+}
+
+function checkHash(hash: string) { if (typeof hash !== 'string' || !/^([0-9a-f]{40}|[0-9a-f]{64})$/.test(hash)) throw new Error('コミットの番号が正しくありません。') }
+
+/** コミットの説明と、開いているフォルダーの中で変わったファイル */
+export async function commit(folder: string, hash: string): Promise<CommitDetail> {
+  checkHash(hash)
+  const [parents = '', message = ''] = (await git(folder, ['-c', 'log.showSignature=false', 'log', '-1', '--format=%P%x00%B', hash, '--'])).toString().split('\0')
+  const parent = parents.split(' ')[0]
+  const parts = (await git(folder, ['diff-tree', '-r', '-z', '-M', '--name-status', '--no-commit-id', '--relative', ...(parent ? [parent, hash] : ['--root', hash]), '--'])).toString().split('\0')
+  const files: CommitDetail['files'] = []
+  for (let i = 0; i < parts.length - 1;) {
+    const code = parts[i++]![0]!
+    const from = code === 'R' || code === 'C' ? parts[i++]! : undefined
+    files.push({ path: parts[i++]!, from, state: code === 'A' || code === 'C' ? 'added' : code === 'D' ? 'deleted' : code === 'R' ? 'renamed' : 'changed' })
+  }
+  return {
+    message: message.trim(), files: files.slice(0, MAX_CHANGES),
+    note: files.length > MAX_CHANGES ? `${files.length}個のうち、${MAX_CHANGES}個を表示しています。` : files.length ? '' : 'このフォルダーの中で変わったファイルはありません。',
+  }
+}
+
+/** 最後のコミットと今の内容、または、あるコミットとその1つ前を比べる */
+export async function diff(folder: string, relative: string, from?: string, hash?: string): Promise<FileDiff> {
   for (const name of [relative, from ?? '']) if (!isInside(folder, name)) throw new Error('フォルダーの外は表示できません。')
-  const old = await git(folder, ['show', `HEAD:./${(from ?? relative).replaceAll('\\', '/')}`]).catch(() => Buffer.alloc(0))
+  if (hash) checkHash(hash)
+  const stored = (revision: string, name: string) => git(folder, ['show', `${revision}:./${name.replaceAll('\\', '/')}`]).catch(() => Buffer.alloc(0))
+  const old = await stored(hash ? `${hash}^1` : 'HEAD', from ?? relative)
   let now: Buffer = Buffer.alloc(0)
-  try {
+  if (hash) now = await stored(hash, relative)
+  else try {
     const file = await locate(folder, relative)
     if ((await fs.stat(file)).size > MAX_TEXT) return { before: '', after: '', note: '大きいため差分を表示しません。' }
     now = await fs.readFile(file)
   } catch (error) { if (!/見つかりません/.test((error as Error).message)) throw error }
   const before = decode(old), after = decode(now)
-  if (before === null || after === null || old.length > MAX_TEXT) return { before: '', after: '', note: '文字のファイルではないため、差分を表示できません。' }
+  if (before === null || after === null || old.length > MAX_TEXT || now.length > MAX_TEXT) return { before: '', after: '', note: before !== null && after !== null ? '大きいため差分を表示しません。' : '文字のファイルではないため、差分を表示できません。' }
   // 改行の種類だけの違いで、全部の行が変わって見えないようにする
   const lines = (text: string) => text.replaceAll('\r\n', '\n')
-  return { before: lines(before), after: lines(after), note: lines(before) === lines(after) ? '最後のコミットから、中身は変わっていません。' : '' }
+  return { before: lines(before), after: lines(after), note: lines(before) === lines(after) ? hash ? 'このコミットで、中身は変わっていません。' : '最後のコミットから、中身は変わっていません。' : '' }
 }
