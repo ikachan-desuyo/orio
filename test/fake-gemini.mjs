@@ -34,6 +34,14 @@ async function answer(text) {
     const { outcome } = await new Promise((resolve) => { answers.set(id, resolve); write({ id, method: 'session/request_permission', params: { sessionId: session, toolCall: call, options: [{ optionId: 'allow', kind: 'allow_once' }, { optionId: 'deny', kind: 'reject_once' }] } }) })
     tell({ sessionUpdate: 'tool_call_update', ...call, status: outcome.optionId === 'allow' ? 'completed' : 'failed' })
     say(outcome.optionId)
+  } else if (text.includes('検索して:')) {
+    const place = text.split('検索して: ')[1].trim()
+    const call = { toolCallId: `g${++step}`, name: 'grep_search', kind: 'search', title: 'Search', ...(place === '不明' ? { rawInput: { Query: 'x' } } : file(place)) }
+    tell({ sessionUpdate: 'tool_call', status: 'pending', ...call })
+    const id = String(++next)
+    const { outcome } = await new Promise((resolve) => { answers.set(id, resolve); write({ id, method: 'session/request_permission', params: { sessionId: session, toolCall: call, options: [{ optionId: 'allow', kind: 'allow_once' }, { optionId: 'deny', kind: 'reject_once' }] } }) })
+    tell({ sessionUpdate: 'tool_call_update', ...call, status: outcome.optionId === 'allow' ? 'completed' : 'failed' })
+    say(outcome.optionId)
   } else if (text.includes('終わらない')) return tell({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: '…' } })
   else say('はい')
   end()

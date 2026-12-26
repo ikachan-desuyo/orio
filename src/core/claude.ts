@@ -7,7 +7,7 @@ import { clip, GO_AHEAD, type Adapter, type Run } from './adapter.ts'
 import { DESK, deskCall } from './desk.ts'
 import { commandRisk, fileRisk } from './risk.ts'
 import { childEnv, findTool } from './tools.ts'
-import { trusted } from './trust.ts'
+import { searchPlaces, trusted } from './trust.ts'
 
 type Json = Record<string, any>
 type Query = typeof import('@anthropic-ai/claude-agent-sdk').query
@@ -92,9 +92,9 @@ export class ClaudeAdapter implements Adapter {
       }
       // 任せた範囲の読み書きは確かめない。場所は道具の入力の値だけで決め、安全のための確認（suppressAlwaysAllowRule）は省かない
       const kind = READS.has(name) ? 'read' : EDITS.has(name) ? 'edit' : null
-      const file = input.file_path ?? input.notebook_path ?? input.path ?? (name === 'Glob' || name === 'Grep' ? folder : undefined)
-      if (kind && run.stage !== 'plan' && !options.suppressAlwaysAllowRule && typeof file === 'string'
-        && trusted(run.trust, kind, [file, ...(options.blockedPath ? [options.blockedPath] : [])], folder)) {
+      const places = name === 'Glob' || name === 'Grep' ? searchPlaces(name, input, folder) : [input.file_path ?? input.notebook_path]
+      if (kind && run.stage !== 'plan' && !options.suppressAlwaysAllowRule && places
+        && trusted(run.trust, kind, [...places, ...(options.blockedPath ? [options.blockedPath] : [])], folder)) {
         sink.allowed({ ...shown, reason: '任せた範囲の中なので、確かめずに許可しました。' })
         return { behavior: 'allow' }
       }

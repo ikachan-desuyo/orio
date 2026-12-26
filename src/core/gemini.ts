@@ -153,10 +153,10 @@ export class GeminiAdapter implements Adapter {
       const once = choose('allow_once'), always = choose('allow_always')
       if (!once && !always) return no()
       if (isOwn(call)) return { outcome: { outcome: 'selected', optionId: (once ?? always)!.optionId } }
-      // 読む・検索する・書き換えるだけの道具で、届いた場所がすべて任せた範囲の中なら確かめない。コマンド、削除、移動、ウェブは確かめる
+      // 読む・検索する・書き換えるだけの道具で、届いた場所がすべて任せた範囲の中なら確かめない。場所が届かないもの、コマンド、削除、移動、ウェブは確かめる
       const kind = call.kind === 'read' || call.kind === 'search' ? 'read' : call.kind === 'edit' ? 'edit' : null
       const places = [...new Set([...(call.locations ?? []).map((x: Json) => plainPath(String(x?.path ?? ''))), fileOf(call)].filter(Boolean))]
-      if (kind && once && trusted(trust, kind, places.length ? places : kind === 'read' ? [folder] : [], folder)) {
+      if (kind && once && trusted(trust, kind, places, folder)) {
         sink.allowed({ ...describe(folder, call), reason: '任せた範囲の中なので、確かめずに許可しました。' })
         return { outcome: { outcome: 'selected', optionId: once.optionId } }
       }

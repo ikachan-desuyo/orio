@@ -5,7 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import http from 'node:http'
 import { after, test } from 'node:test'
-import { checkRule, childEnv, ClaudeAdapter, CodexAdapter, commandRisk, Desk, GeminiAdapter, groupModels, Hub, isInside, layout, Painter, PhoneServer, readableCommand, resolveTrust, stripMark, takeLoras, tree, trusted, VeniceAdapter } from '../dist/core.mjs'
+import { checkRule, childEnv, ClaudeAdapter, CodexAdapter, commandRisk, Desk, GeminiAdapter, groupModels, Hub, isInside, layout, Painter, PhoneServer, readableCommand, resolveTrust, searchPlaces, stripMark, takeLoras, tree, trusted, VeniceAdapter } from '../dist/core.mjs'
 
 const temp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'orio-test-')))
 const hubs = []
@@ -1129,6 +1129,30 @@ test('任せる範囲: 既定では任せず、場所・種類・守る場所・
   for (const x of ['Bash', 'Bash(*)', 'Bash(:*)', 'Bash(npm *test)', 'Bash(npm test && rm x)', 'Bash(npm test; curl x)', 'Write(*)', 'Bash(npm $(x))']) assert.ok(checkRule(x), x)
 })
 
+test('任せる範囲: 検索は、パターンに書かれた場所も見る', async () => {
+  const outside = path.join(temp, 'trust-search-out').replaceAll('\\', '/')
+  const good = [['Glob', { pattern: '**/*.{ts,tsx}' }], ['Glob', { pattern: 'src/*.ts', path: 'sub' }], ['Grep', { pattern: '\\.\\./x' }], ['Grep', { pattern: 'x', glob: '*.js' }]]
+  const bad = [
+    ...[`${outside}/*.txt`, '../*.txt', 'a/../../*', '/x/*', '~/x/*', '{a,../b}/*', '{.,x}./*', '[.][.]/*', '.{,x}./*', `{${outside},x}/*`, '.git/*', 'link/*', undefined].map((pattern) => ['Glob', { pattern }]),
+    ['Glob', { pattern: '*', path: outside }], ['Grep', { pattern: 'x', path: outside }], ['Grep', { pattern: 'x', path: '~/x' }], ['Grep', { pattern: 'x', glob: '.claude/**' }],
+  ]
+  const seen = []
+  const { query } = fakeClaude(async function* (first, options) {
+    for (const [name, input] of [...good, ...bad]) seen.push([name, input, (await options.canUseTool(name, input, signal)).behavior])
+    yield { type: 'result', is_error: false }
+  })
+  const { hub, folder } = setup('trust-search', query)
+  fs.mkdirSync(outside, { recursive: true })
+  fs.symlinkSync(path.resolve(outside), path.join(folder, 'link'), 'junction')
+  hub.setTrust({ services: ['claude'], kinds: ['read'], current: true })
+  const { id } = hub.createSession(folder, 'claude', 'ask')
+  await hub.send(id, '探して')
+  for (const _ of bad) hub.resolveApproval(id, (await until(() => hub.getSession(id).items.find((x) => x.type === 'approval' && x.status === 'waiting'))).id, 'no')
+  await settled(hub, id)
+  assert.deepEqual(seen, [...good.map((x) => [...x, 'allow']), ...bad.map((x) => [...x, 'deny'])])
+  assert.equal(searchPlaces('Glob', {}, folder), null)
+})
+
 test('任せる範囲: 設定の確かめ、保存、解除', () => {
   const { hub, make, folder, root } = setup('trust-settings')
   const extra = path.join(root, 'extra')
@@ -1246,6 +1270,15 @@ test('任せる範囲: Gemini は作業場所を足し、範囲の中の編集�
   assert.equal(await last(), `--add-dir ${extra}`)
   await hub.send(id, '編集して: a.txt')
   assert.equal(await last(), 'allow')
+  // 検索は、場所が範囲の中と分かるときだけ確かめない
+  hub.setTrust({ kinds: ['read', 'edit'] })
+  await hub.send(id, '検索して: sub')
+  assert.equal(await last(), 'allow')
+  for (const place of ['不明', path.join(root, 'out')]) {
+    await hub.send(id, `検索して: ${place}`)
+    hub.resolveApproval(id, (await until(() => hub.getSession(id).items.find((x) => x.type === 'approval' && x.status === 'waiting'))).id, 'no')
+    assert.equal(await last(), 'deny')
+  }
   // コマンドは任せても確かめる
   await hub.send(id, 'コマンド')
   hub.resolveApproval(id, (await until(() => hub.getSession(id).items.find((x) => x.type === 'approval' && x.status === 'waiting'))).id, 'no')

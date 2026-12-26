@@ -55,6 +55,20 @@ export function trusted(trust: Trust | null | undefined, kind: TrustKind, files:
   })
 }
 
+/**
+ * Claude Code の Glob と Grep が見る場所。パターンにも別のフォルダーを書けるので、合わせて返す。
+ * 場所を言い切れない書き方なら null（いつもどおり確かめる）
+ */
+export function searchPlaces(name: string, input: Record<string, unknown>, folder: string): string[] | null {
+  const base = input.path ?? folder
+  const pattern = name === 'Glob' ? input.pattern : input.glob ?? ''
+  if (typeof base !== 'string' || !base || base.startsWith('~') || typeof pattern !== 'string') return null
+  if (!pattern) return name === 'Glob' ? null : [base]
+  // 上の階層、~、[.] や {.,x} のように、展開すると別の場所になりうるもの
+  if (/\.\.|^\s*~|\[[^\]]*\.|[{,(|]\s*\.|\{[^}]*[{/\\:~]|\{\s*,|,\s*[,}]/.test(pattern)) return null
+  return [base, path.resolve(folder, base, pattern)]
+}
+
 /** 設定から、そのタスクで使う範囲を作る。任せていなければ null */
 export function resolveTrust(settings: TrustSettings, service: ServiceId, folder: string, dataRoot: string): Trust | null {
   if (!settings.services.includes(service) || !settings.kinds.length) return null
