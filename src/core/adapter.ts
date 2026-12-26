@@ -41,6 +41,11 @@ export interface Adapter {
   run(run: Run): Promise<{ plan: string | null }>
   models(): Promise<ModelInfo[]>
   limits(): Promise<Limit[]>
+  /** 使えない理由。空なら使える */
+  missing?(): string
+  /** 従量課金のサービスの、残高の説明 */
+  balance?(): Promise<string>
+  setKey?(key: string): Promise<string>
   close(): void
 }
 
@@ -61,6 +66,7 @@ export const PLAN_PROMPT = `次の依頼に対応してください。
 今は調査だけの段階です。ファイルの作成・変更・削除、設定変更、インストール、送信など、状態を変える操作は一切しないでください。
 - 調べる・読む・説明するだけで答えられる依頼なら、調べて答えてください。最後の返答の1行目には ${ANSWER_MARK} とだけ書き、2行目から答えを書いてください。
 - 状態を変える操作が必要な依頼なら、実行せずに計画を立ててください。最後の返答の1行目には ${PLAN_MARK} とだけ書き、2行目から、何をどう変えるか、影響範囲、元に戻せない操作の有無を簡潔に書いてください。
+- Orioの道具でできるアプリの中の操作（タスクのピン留め、名前の変更、表示など）は例外です。頼まれたら計画を書かずにそのまま行い、${ANSWER_MARK} として結果を書いてください。確認が必要なものは、Orioがユーザーに確かめます。
 - 情報が足りず計画を立てられない場合は、${ANSWER_MARK} として質問を書いてください。
 
 依頼:

@@ -9,7 +9,7 @@ const picks = []
 /** 「道具:名前 {引数}」と書かれていたら、Orioの受け口を本当に呼ぶ */
 async function useDesk(text) {
   const replies = []
-  for (const [, name, input] of text.matchAll(/道具:(\w+) (\{.*?\})/g)) {
+  for (const [, name, input] of text.matchAll(/道具:(\w+) (\{.*?\})(?= 道具:|$)/gm)) {
     const response = await fetch(desk.url, { method: 'POST', headers: { ...desk.http_headers, 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: JSON.parse(input) } }) })
     const { result } = JSON.parse(/^data: (.*)$/m.exec(await response.text())[1])
     replies.push(result.content[0].text)
@@ -51,7 +51,17 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
   if (id === 'a1' && result) say('判断 ' + result.decision)
 })
 function end(status = 'completed') { out({ method: 'turn/completed', params: { threadId: 't1', turn: { id: 'u1', status, items: [] } } }) }
+// Veniceにつないでいるときだけ、使った量を知らせる。先に、前の回までの合計を送る
+let used = 5000
+function spend() {
+  if (!process.env.VENICE_API_KEY) return
+  const send = (turnId, last) => out({ method: 'thread/tokenUsage/updated', params: { threadId: 't1', turnId, tokenUsage: { total: { inputTokens: used, cachedInputTokens: 0, outputTokens: 0 }, last: { inputTokens: last, cachedInputTokens: 0, outputTokens: 0 } } } })
+  send('old', 5000)
+  used += 1000
+  send('u1', 1000)
+}
 function say(text) {
+  spend()
   for (const delta of text.match(/[\s\S]{1,3}/g)) out({ method: 'item/agentMessage/delta', params: { threadId: 't1', turnId: 'u1', itemId: 'm1', delta } })
   out({ method: 'item/completed', params: { threadId: 't1', turnId: 'u1', item: { type: 'agentMessage', id: 'm1', text } } })
   end()

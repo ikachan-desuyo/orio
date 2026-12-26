@@ -2,7 +2,7 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import {
-  type DrawRequest, type DrawSettings, SERVICES, type ApprovalItem, type FileEntry, type GitAction, type HubApi, type HubEvent, type ImageInput, type Item, type Message, type Mode, type ModelInfo, type PlanItem,
+  type DrawRequest, type DrawSettings, SERVICES, VIEWS, type ShowRequest, type ApprovalItem, type FileEntry, type GitAction, type HubApi, type HubEvent, type ImageInput, type Item, type Message, type Mode, type ModelInfo, type PlanItem,
   type Question, type QuestionItem, type Sender, type ServiceId, type ServiceLimits, type Session, type SessionMeta, type Settings, type ToolItem, type Work,
 } from '../shared.ts'
 import type { Adapter, Sink, Stage } from './adapter.ts'
@@ -41,7 +41,7 @@ export class Hub implements HubApi {
   #desk = new Desk((id, tool, input) => this.#tool(id, tool, input), () => this.painter.ready(this.#store.settings.draw))
   #models = new Map<ServiceId, { at: number; list: Promise<ModelInfo[]> }>()
 
-  constructor(root: string, private adapters: Record<ServiceId, Adapter>, private find: (id: ServiceId) => string | null = findTool, private painter = new Painter(path.join(root, 'draw'))) {
+  constructor(root: string, private adapters: Record<ServiceId, Adapter>, private find: (id: Exclude<ServiceId, 'venice'>) => string | null = findTool, private painter = new Painter(path.join(root, 'draw'))) {
     this.painter.changed = (busy) => this.#emit({ type: 'draw', busy })
     this.#store = new Store(root)
     // 前回の終了で途切れた作業を、動いているように見せない
@@ -70,13 +70,26 @@ export class Hub implements HubApi {
   state() {
     return {
       settings: this.#store.settings,
-      services: (Object.keys(SERVICES) as ServiceId[]).map((id) => {
-        const found = this.find(id) !== null
-        return { id, label: SERVICES[id].label, found, hint: found ? '' : `${SERVICES[id].label}の公式ツール${id === 'gemini' ? '（Antigravity CLI、agy）' : ''}が見つかりません。` }
-      }),
+      services: this.#services(),
       works: [...this.#store.works.values()],
       sessions: [...this.#store.sessions.values()],
     }
+  }
+
+  /** 使えない理由。空なら使える */
+  #missing(id: ServiceId): string {
+    // Veniceは、Codexの公式ツールを使ってつなぐ
+    if (this.find(id === 'venice' ? 'codex' : id) === null) return id === 'venice' ? 'Veniceを使うには、Codexの公式ツールが必要です（Codexへのログインは不要です）。' : `${SERVICES[id].label}の公式ツール${id === 'gemini' ? '（Antigravity CLI、agy）' : ''}が見つかりません。`
+    return this.adapters[id]?.missing?.() ?? ''
+  }
+  #services() { return (Object.keys(SERVICES) as ServiceId[]).map((id) => { const hint = this.#missing(id); return { id, label: SERVICES[id].label, found: !hint, hint } }) }
+
+  async setVeniceKey(key: string): Promise<string> {
+    if (typeof key !== 'string') throw new Error('キーの形が正しくありません。')
+    for (const id of this.#running.keys()) if (this.#store.get(id).service === 'venice') throw new Error('Veniceのタスクが動いています。終わってから変えてください。')
+    const note = await this.adapters.venice.setKey!(key.trim())
+    this.#emit({ type: 'services', services: this.#services() })
+    return note
   }
 
   #updateSettings(patch: Partial<Settings>) {
@@ -135,11 +148,14 @@ export class Hub implements HubApi {
 
   limits(): Promise<ServiceLimits[]> {
     return Promise.all((Object.keys(SERVICES) as ServiceId[]).map(async (service) => {
-      if (this.find(service) === null) return { service, limits: [], note: `${SERVICES[service].label}の公式ツールが見つかりません。` }
+      const missing = this.#missing(service)
+      if (missing) return { service, limits: [], note: missing }
       let timer: NodeJS.Timeout | undefined
       try {
         const late = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('返事がないため、確認をやめました。')), 30_000) })
-        const limits = await Promise.race([this.adapters[service].limits(), late])
+        const adapter = this.adapters[service]
+        if (adapter.balance) return { service, limits: [], note: await Promise.race([adapter.balance(), late]) }
+        const limits = await Promise.race([adapter.limits(), late])
         return { service, limits, note: limits.length ? '' : '利用枠の情報がありませんでした。' }
       } catch (error) { return { service, limits: [], note: (error as Error).message } } finally { clearTimeout(timer) }
     }))
@@ -195,7 +211,7 @@ export class Hub implements HubApi {
   }
 
   createTeam(folder: string, mode: Mode): SessionMeta {
-    const ready = (Object.keys(SERVICES) as ServiceId[]).filter((x) => this.find(x) !== null)
+    const ready = (Object.keys(SERVICES) as ServiceId[]).filter((x) => !SERVICES[x].metered && !this.#missing(x))
     if (!ready.length) throw new Error('使えるAIの公式ツールが見つかりません。')
     const { service } = this.#store.settings
     const lead = this.createSession(folder, ready.includes(service) ? service : ready[0]!, mode, undefined, true)
@@ -438,7 +454,9 @@ export class Hub implements HubApi {
   }
 
   #brief(meta: SessionMeta): string {
-    const lines = [`あなたは、アプリ「Orio」の作業「${this.#store.work(meta.work).title}」の中の、タスク「${meta.title}」です。同じ作業の中のほかのタスク（Codex、Claude Code、Geminiとの別々の会話）とは、道具 ${DESK} の list_tasks、read_task、send_to_task、create_task でやり取りできます。`]
+    const lines = [`あなたは、アプリ「Orio」の作業「${this.#store.work(meta.work).title}」の中の、タスク「${meta.title}」です。同じ作業の中のほかのタスク（Codex、Claude Code、Geminiとの別々の会話）とは、道具 ${DESK} の list_tasks、read_task、send_to_task、create_task でやり取りできます。`,
+      `- Orioの操作（ピン留め、名前、モデル、タスクや作業の追加・停止・削除、画面の表示、設定）は、${DESK} の道具で行います。頼まれたら、画面を操作したり設定ファイルを書き換えたりせず、道具を使ってください。計画の段階でも、計画を書かずにそのまま使えます。確認が必要なものは、Orioがユーザーに確かめます。`,
+      '- 計画の了承、許可の返事、APIキー、スマホの登録は、ユーザー本人だけができます。頼まれたら、その場所を案内してください。']
     if (meta.lead) {
       lines.push('あなたは、この作業の「まとめ役」です。',
         '- まず list_tasks で顔ぶれを見て、依頼を分け、それぞれに向いたタスクに send_to_task で頼みます。合うタスクが無ければ create_task で立てます。',
@@ -461,38 +479,170 @@ export class Hub implements HubApi {
     if (!running || running.abort.signal.aborted) throw new Error('このタスクは、今は動いていません。')
     const mates = this.#mates(me.work).filter((x) => x.id !== id)
     const careful = running.stage === 'plan'
-    const find = () => {
-      const key = String(input.task ?? '').trim()
-      const found = mates.filter((x) => key.length >= 6 && x.id.startsWith(key))
-      const named = found.length ? found : mates.filter((x) => x.title === key)
-      if (named.length !== 1) throw new Error('そのタスクは見つかりません。list_tasks で番号を確かめてください。')
-      return named[0]!
+    const pick = <T extends { id: string; title: string }>(key: string, near: T[], all: T[]): T | undefined => {
+      const found = all.filter((x) => key.length >= 6 && x.id.startsWith(key))
+      return [found, near.filter((x) => x.title === key), all.filter((x) => x.title === key)].find((x) => x.length === 1)?.[0]
     }
+    const find = (self = false): SessionMeta => {
+      const key = String(input.task ?? '').trim()
+      if (self && (key === 'self' || key === id || (key.length >= 6 && id.startsWith(key)))) return me
+      const found = pick(key, mates, [...this.#store.sessions.values()].filter((x) => x.id !== id))
+      if (!found) throw new Error('そのタスクは見つかりません。list_tasks で番号を確かめてください。')
+      return found
+    }
+    const findWork = (): Work => {
+      const key = String(input.work ?? '').trim(), works = [...this.#store.works.values()]
+      const found = key ? pick(key, works.filter((x) => x.folder === me.folder), works) : this.#store.work(me.work)
+      if (!found) throw new Error('その作業は見つかりません。list_tasks に all を付けて、番号を確かめてください。')
+      return found
+    }
+    /** 元に戻しにくいこと、料金がかかること、ほかのフォルダーに関わることは、どの段階でもユーザーに確かめる */
+    const confirm = async (title: string, detail: string, destructive = false, folder = me.folder) => {
+      const answer = await running.sink!.approve({ title, detail, reason: '', risk: { outside: folder === me.folder ? [] : [folder], destructive }, canRemember: false })
+      if (answer === 'no') throw new Error('ユーザーが許可しませんでした。')
+    }
+    const away = async (x: { folder: string; title: string }, what: string) => { if (x.folder !== me.folder) await confirm(what, `「${x.title}」\n${x.folder}`, false, x.folder) }
+    const show = (request: ShowRequest) => this.#emit({ type: 'show', session: id, show: request })
+    const line = (x: SessionMeta) => `- 番号 ${x.id.slice(0, 8)}「${x.title}」${x.id === id ? '（あなた自身）' : ''} ${SERVICES[x.service].label}${x.model ? `（${x.model}）` : ''}${x.lead ? '、まとめ役' : ''}${x.pinned ? '、ピン留め' : ''}、${STATUS[x.status]}${x.held ? '（止められている）' : ''}`
     const message = () => { const text = String(input.message ?? '').trim(); if (!text) throw new Error('message が空です。'); return text }
     const post = (to: string) => this.#post(to, { from: this.#sender(me), text: message(), reply: false, ask: true, careful })
     const later = '返事は、終わったあとで自動で届きます。待たずに、今の返答を終えてください。'
     switch (name) {
-      case 'list_tasks': return mates.length
-        ? mates.map((x) => `- 番号 ${x.id.slice(0, 8)}「${x.title}」 ${SERVICES[x.service].label}${x.lead ? '、まとめ役' : ''}、${STATUS[x.status]}${x.held ? '（止められている）' : ''}`).join('\n')
-        : 'ほかのタスクはまだありません。create_task で立てられます。'
+      case 'list_tasks': {
+        if (input.all) return [...this.#store.works.values()].map((w) => [`作業 ${w.id.slice(0, 8)}「${w.title}」${w.id === me.work ? '（今の作業）' : ''} ${w.folder}`, ...this.#mates(w.id).map(line)].join('\n')).join('\n\n').slice(0, MAX_MESSAGE)
+        return `${line(me)}\n${mates.map(line).join('\n') || 'ほかのタスクはまだありません。create_task で立てられます。'}`
+      }
       case 'read_task': {
-        const lines = this.#store.items(find().id).flatMap((x) => (x.type === 'user' ? [`【${x.from ? `「${x.from.title}」から` : 'ユーザー'}】\n${x.text}`] : x.type === 'text' ? [`【返答】\n${x.text}`] : x.type === 'plan' ? [`【計画】\n${x.text}`] : []))
+        const from = find()
+        await away(from, 'ほかのフォルダーの会話を読む')
+        const lines = this.#store.items(from.id).flatMap((x) => (x.type === 'user' ? [`【${x.from ? `「${x.from.title}」から` : 'ユーザー'}】\n${x.text}`] : x.type === 'text' ? [`【返答】\n${x.text}`] : x.type === 'plan' ? [`【計画】\n${x.text}`] : []))
         return lines.length ? lines.slice(-12).join('\n\n').slice(-MAX_MESSAGE) : 'まだやり取りはありません。'
       }
       case 'send_to_task': {
         const to = find()
+        message()
+        await away(to, 'ほかのフォルダーのタスクに頼む')
         post(to.id)
         return to.held ? 'ユーザーが止めているタスクなので、伝言を置いておきました。ユーザーが再開すると届きます。' : `「${to.title}」に送りました。${later}`
       }
       case 'create_task': {
-        const service = input.service as ServiceId, text = message()
-        if (!SERVICES[service]) throw new Error('service は codex、claude、gemini のどれかにしてください。')
-        if (this.find(service) === null) throw new Error(`${SERVICES[service].label}の公式ツールが入っていないため、使えません。`)
-        if (mates.length + 1 >= MAX_TASKS) throw new Error('この作業のタスクが多すぎます。今あるタスクに send_to_task で頼んでください。')
-        const made = this.#create(me.folder, service, me.mode, me.work, { title: String(input.title ?? '').trim().slice(0, 80) || text.split('\n')[0]!.slice(0, 60) })
-        post(made.id)
-        return `タスク「${made.title}」（番号 ${made.id.slice(0, 8)}）を立てて、頼みました。${later}`
+        const service = input.service as ServiceId, text = String(input.message ?? '').trim()
+        if (!SERVICES[service]) throw new Error(`service は ${Object.keys(SERVICES).join('、')} のどれかにしてください。`)
+        const missing = this.#missing(service)
+        if (missing) throw new Error(missing)
+        const title = String(input.title ?? '').trim().slice(0, 80) || text.split('\n')[0]!.slice(0, 60) || NEW_TASK
+        const fresh = input.work === 'new', work = fresh ? null : findWork()
+        const folder = work?.folder ?? (String(input.folder ?? '').trim() || me.folder)
+        this.#known(folder)
+        if (work && this.#mates(work.id).length >= MAX_TASKS) throw new Error('この作業のタスクが多すぎます。今あるタスクに send_to_task で頼んでください。')
+        // 作業を増やし続けると、やり取りの回数の歯止めが効かなくなるので、新しい作業も確かめる
+        const why = [SERVICES[service].metered && '使った分だけ料金がかかります', fresh && '新しい作業を作ります', folder !== me.folder && 'ほかのフォルダーで動きます'].filter(Boolean)
+        if (why.length) await confirm(`${SERVICES[service].label}のタスクを立てる`, `「${title}」${text && `\n${text}`}\n\n${why.join('。')}。`, false, folder)
+        const made = this.#create(folder, service, me.mode, work?.id, { title })
+        if (fresh) this.renameWork(made.work, String(input.work_title ?? '').trim() || title)
+        if (text) post(made.id)
+        return `タスク「${made.title}」（番号 ${made.id.slice(0, 8)}）を立て${text ? `て、頼みました。${later}` : 'ました。'}`
       }
+      case 'update_task': {
+        const to = find(true), { title, pinned, model, effort, mode } = input, done: string[] = []
+        await away(to, 'ほかのフォルダーのタスクの設定を変える')
+        if (mode !== undefined && mode !== 'plan' && mode !== 'ask') throw new Error('mode は plan か ask にしてください。')
+        let next: { model: string; effort: string } | null = null
+        if (model !== undefined || effort !== undefined) {
+          // モデルだけを変えたときは、前のモデルの深さを引き継がない
+          next = choice(model ?? to.model, effort ?? (model === undefined ? to.effort : ''))
+          const list = await this.models(to.service), found = next.model ? list.find((x) => x.id === next!.model) : list.find((x) => x.standard)
+          if (next.model && !found) throw new Error('そのモデルはありません。list_models で確かめてください。')
+          if (next.effort && found && !found.efforts.includes(next.effort)) throw new Error(`このモデルで選べる深さは ${found.efforts.join('、') || 'ありません'}。`)
+          if (SERVICES[to.service].metered) await confirm('Veniceのモデルを変える', `「${to.title}」を ${found?.label ?? '標準のモデル'} に変えます。${found?.detail ?? ''}`)
+        }
+        if (mode === 'ask' && to.mode !== 'ask') await confirm('計画の確認をやめる', `「${to.title}」を「すぐ始める」に変えます。次の依頼から、計画を見せずに始めます。`)
+        if (typeof title === 'string' && title.trim()) { this.rename(to.id, title); done.push('名前') }
+        if (typeof pinned === 'boolean') { this.pin(to.id, pinned); done.push(pinned ? 'ピン留め' : 'ピン留めの解除') }
+        if (next) { this.setModel(to.id, next.model, next.effort); done.push('モデル') }
+        if (mode) { this.setMode(to.id, mode); done.push('進め方') }
+        if (!done.length) throw new Error('変えるものを書いてください。')
+        return `「${this.#store.get(to.id).title}」を変えました（${done.join('、')}）。`
+      }
+      case 'control_task': {
+        const to = find(true), own = to.id === id
+        if (input.action === 'delete') {
+          await confirm(`タスク「${to.title}」を消す`, '会話と、貼り付けた画像をOrioから消します。元には戻せません。', true, to.folder)
+          if (own) { void running.finished.then(() => this.deleteSession(id)).catch(() => {}); return 'この返答が終わったら、このタスクを消します。' }
+          await this.deleteSession(to.id)
+          return `「${to.title}」を消しました。`
+        }
+        if (own) throw new Error('自分自身は、止めたり再開したりできません。')
+        if (input.action === 'stop') {
+          if (!this.#running.has(to.id)) return `「${to.title}」は動いていません。`
+          await confirm(`タスク「${to.title}」を止める`, '今している作業を、途中で止めます。', false, to.folder)
+          await this.stop(to.id)
+          return `「${to.title}」を止めました。`
+        }
+        if (input.action !== 'resume') throw new Error('action は stop、resume、delete のどれかにしてください。')
+        if (!to.held) return `「${to.title}」は止められていません。`
+        await confirm(`タスク「${to.title}」を再開する`, `止めている間に届いた伝言${to.inbox.length}件を渡します。`, false, to.folder)
+        this.deliver(to.id)
+        return `「${to.title}」を再開しました。`
+      }
+      case 'manage_work': {
+        const work = findWork(), own = work.id === me.work, tasks = this.#mates(work.id)
+        if (input.action === 'rename') {
+          const title = String(input.title ?? '').trim()
+          if (!title) throw new Error('title に新しい名前を書いてください。')
+          await away(work, 'ほかのフォルダーの作業の名前を変える')
+          this.renameWork(work.id, title)
+          return `作業の名前を「${title.slice(0, 80)}」に変えました。`
+        }
+        if (input.action !== 'stop' && input.action !== 'delete') throw new Error('action は rename、stop、delete のどれかにしてください。')
+        const gone = input.action === 'delete'
+        await confirm(`作業「${work.title}」${gone ? 'を消す' : 'のタスクをすべて止める'}`, `中のタスク${tasks.length}件${gone ? 'の会話と、貼り付けた画像をOrioから消します。元には戻せません。' : 'を止めます。'}${own ? '（このタスクも含みます）' : ''}`, gone, work.folder)
+        const go = () => (gone ? this.deleteWork(work.id) : this.stopWork(work.id))
+        // 自分も入っているときは、止める側が自分の終わりを待って固まらないようにする
+        if (own) { if (gone) void running.finished.then(go).catch(() => {}); else setTimeout(() => { go().catch(() => {}) }); return gone ? 'この返答が終わったら、この作業を消します。' : 'すべて止めます。' }
+        await go()
+        return `作業「${work.title}」${gone ? 'を消しました。' : 'のタスクをすべて止めました。'}`
+      }
+      case 'show': {
+        const { view, path: file, line: at, text } = input
+        if (!VIEWS.includes(view)) throw new Error(`view は ${VIEWS.join('、')} のどれかにしてください。`)
+        if (view === 'task') {
+          const to = find()
+          await away(to, 'ほかのフォルダーのタスクを開く')
+          show({ view, task: to.id })
+        } else if (view === 'file' || view === 'diff') {
+          const place = String(file ?? '').replaceAll('\\', '/').replace(/^\.\//, '')
+          if (!place) throw new Error('path を書いてください。')
+          // 消したファイルの差分も出せるように、diff では有無を問わない
+          if (view === 'file') await locate(me.folder, place)
+          else if (path.isAbsolute(place) || !isInside(me.folder, place)) throw new Error('フォルダーの外のファイルは出せません。')
+          show({ view, path: place, ...(Number.isInteger(at) && at > 0 && { line: at }) })
+        } else show({ view, ...(typeof text === 'string' && { text }) })
+        return 'ユーザーがこのタスクを見ていれば、画面に出ます。'
+      }
+      case 'change_settings': {
+        const { palette, zoom, image } = input
+        if (palette !== undefined && !['shinryoku', 'budou', 'miru'].includes(palette)) throw new Error('その配色はありません。')
+        if (zoom !== undefined && !['in', 'out', 'reset'].includes(zoom)) throw new Error('zoom は in、out、reset のどれかにしてください。')
+        if (palette === undefined && zoom === undefined && !image) throw new Error('変えるものを書いてください。')
+        if (image) {
+          const wrong = Object.keys(image).filter((x) => !['engine', 'model', 'steps', 'cfg', 'quality', 'negative'].includes(x))
+          if (wrong.length) throw new Error(`${wrong.join('、')} は、ユーザーが画像の設定から変えてください。`)
+          if (image.quality !== undefined || image.negative !== undefined) await confirm('画像にいつも使う言葉を変える', [image.quality !== undefined && `いつも付ける言葉: ${image.quality}`, image.negative !== undefined && `いつも避ける言葉: ${image.negative}`].filter(Boolean).join('\n'))
+          this.setDraw(image)
+        }
+        if (palette) this.setSettings({ palette })
+        if (zoom) show({ zoom })
+        return '設定を変えました。'
+      }
+      case 'list_models': {
+        const service = input.service as ServiceId
+        if (!SERVICES[service]) throw new Error(`service は ${Object.keys(SERVICES).join('、')} のどれかにしてください。`)
+        const missing = this.#missing(service)
+        if (missing) throw new Error(missing)
+        return (await this.models(service)).map((x) => `- ${x.id}（${x.label}）${x.standard ? ' 標準' : ''}${x.efforts.length ? ` 深さ: ${x.efforts.join('、')}` : ''}${x.note ? ` ${x.note}` : ''}`).join('\n').slice(0, MAX_MESSAGE)
+      }
+      case 'usage_limits': return (await this.limits()).map((x) => `${SERVICES[x.service].label}: ${[...x.limits.map((l) => `${l.label} 残り${Math.round(100 - l.used)}%${l.resetsAt ? `（${new Date(l.resetsAt).toLocaleString('ja')} に戻る）` : ''}`), x.note].filter(Boolean).join('、')}`).join('\n')
     }
     if (name === 'image_models') {
       const { models, loras } = await this.drawState()
@@ -611,6 +761,6 @@ export const HUB_METHODS = [
   'state', 'openFolder', 'forgetFolder', 'listFiles', 'allFiles', 'search', 'readFile', 'writeFile', 'createFile', 'renameFile', 'git', 'changes', 'diff', 'history', 'commit', 'setSettings', 'createSession', 'getSession', 'setMode', 'rename',
   'pin', 'renameWork', 'deleteWork',
   'deleteSession', 'send', 'approvePlan', 'resolveApproval', 'answerQuestion', 'stop', 'image',
-  'models', 'limits', 'createTeam', 'setModel', 'pass', 'deliver', 'dropInbox', 'stopWork',
+  'models', 'limits', 'createTeam', 'setVeniceKey', 'setModel', 'pass', 'deliver', 'dropInbox', 'stopWork',
   'drawState', 'setDraw', 'draw', 'cancelDraw', 'quitDraw',
 ] as const satisfies readonly (keyof HubApi)[]

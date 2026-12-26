@@ -1,6 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import { app, BrowserWindow, dialog, ipcMain, Menu, powerSaveBlocker, shell, Tray } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, Menu, powerSaveBlocker, safeStorage, shell, Tray } from 'electron'
 import QRCode from 'qrcode'
 import type { Reply, ShellApi } from './bridge.ts'
 import { ClaudeAdapter } from './core/claude.ts'
@@ -10,6 +10,7 @@ import { GeminiAdapter } from './core/gemini.ts'
 import { Hub, HUB_METHODS } from './core/hub.ts'
 import { PhoneServer } from './core/phone.ts'
 import { isInside } from './core/risk.ts'
+import { VeniceAdapter, type KeyBox } from './core/venice.ts'
 import { publicOrigin, share, unshare } from './tailscale.ts'
 import { Terminals } from './terminal.ts'
 
@@ -33,6 +34,24 @@ function loadZoom() {
     const saved = JSON.parse(fs.readFileSync(viewFile(), 'utf8')).zoom
     if (ZOOMS.includes(saved)) zoom = saved
   } catch { /* まだ変えたことがない */ }
+}
+
+/** VeniceのAPIキー。Windowsの仕組みで暗号化し、このPCのこのユーザーだけが読めるようにする */
+async function keyBox(): Promise<KeyBox> {
+  const file = path.join(app.getPath('userData'), 'venice.key')
+  let key = ''
+  if (fs.existsSync(file)) try { key = (await safeStorage.decryptStringAsync(fs.readFileSync(file))).result } catch { /* 別のPCから写したものなど。登録し直してもらう */ }
+  return {
+    get: () => key,
+    async set(value) {
+      if (!value) fs.rmSync(file, { force: true })
+      else {
+        if (!await safeStorage.isAsyncEncryptionAvailable()) throw new Error('このPCでは、キーを安全に保存できません。')
+        fs.writeFileSync(file, await safeStorage.encryptStringAsync(value))
+      }
+      key = value
+    },
+  }
 }
 
 let window: BrowserWindow | null = null
@@ -189,10 +208,11 @@ if (!app.requestSingleInstanceLock({ folder: startFolder })) {
     hub?.close()
     void phone?.stop()
   })
-  void app.whenReady().then(() => {
+  void app.whenReady().then(async () => {
     app.setAppUserModelId('orio')
     if (!process.argv.includes('--dev')) Menu.setApplicationMenu(null)
-    hub = new Hub(app.getPath('userData'), { codex: new CodexAdapter(), claude: new ClaudeAdapter(), gemini: new GeminiAdapter() })
+    const keys = await keyBox()
+    hub = new Hub(app.getPath('userData'), { codex: new CodexAdapter(), claude: new ClaudeAdapter(), gemini: new GeminiAdapter(), venice: new VeniceAdapter(path.join(app.getPath('userData'), 'venice'), keys) })
     phone = new PhoneServer(app.getPath('userData'), hub, path.join(__dirname, 'ui'), Number(process.env.ORIO_PORT) || undefined)
     if (phone.enabled) {
       showTray()

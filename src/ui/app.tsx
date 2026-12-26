@@ -1,7 +1,7 @@
 import { render } from 'preact'
 import type { ComponentType } from 'preact'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks'
-import { SERVICES, type AppState, type DrawEngine, type DrawState, type FileEntry, type Mode, type Palette, type ServiceId, type Session, type SessionMeta, type Work, type ChangedFile, type Changes } from '../shared.ts'
+import { SERVICES, type AppState, type DrawEngine, type DrawState, type FileEntry, type Mode, type Palette, type ServiceId, type ShowRequest, type Session, type SessionMeta, type Work, type ChangedFile, type Changes } from '../shared.ts'
 import { bridge, hub, phone, shell } from './api.ts'
 import { DRAW_FORM, DrawPane, type DrawForm } from './draw.tsx'
 import { hasDraft, moveDrafts } from './drafts.ts'
@@ -175,6 +175,8 @@ function App() {
   const feed = useRef<HTMLDivElement>(null)
   const stick = useRef(true)
   const wanted = useRef('')
+  /** AIからの、画面に出す頼みに応じる */
+  const respond = useRef<(x: ShowRequest) => void>(() => {})
 
   /** 広く表示しているものを閉じて、会話を前に出す */
   const uncover = useCallback(() => { if (place.current.covers) { setGraph(false); setShown((x) => (x?.full ? null : x)) } }, [])
@@ -275,6 +277,8 @@ function App() {
     }
     bridge.onEvent((event) => {
       if (event.type === 'settings') setApp((x) => x && { ...x, settings: event.settings })
+      if (event.type === 'show' && event.session === place.current.session) respond.current(event.show)
+      if (event.type === 'services') setApp((x) => x && { ...x, services: event.services })
       if (event.type === 'draw') { setDrawing((x) => ({ busy: event.busy, made: x.made + (event.folder ? 1 : 0) })); if (event.folder) changed() }
       if (event.type === 'work') setApp((x) => x && { ...x, works: [...x.works.filter((w) => w.id !== event.work.id), event.work] })
       if (event.type === 'workDeleted') { setApp((x) => x && { ...x, works: x.works.filter((w) => w.id !== event.work) }); setTarget((x) => (x === event.work ? '' : x)) }
@@ -462,9 +466,18 @@ function App() {
   const work = app.works.find((x) => x.id === (current?.work ?? target))
   const showMenu: OpenMenu = (event, items) => { event.preventDefault(); if (items.length) setMenu({ x: event.clientX, y: event.clientY, items }) }
   const usable = app.services.filter((x) => x.found)
+  const nameOf = (x: { id: ServiceId; label: string }) => (SERVICES[x.id].metered ? `${x.label}・従量課金` : x.label)
+  const free = usable.filter((x) => !SERVICES[x.id].metered)
+  const veniceReady = usable.some((x) => x.id === 'venice')
+  const veniceKey = () => setForm({
+    title: 'VeniceのAPIキー', lead: 'Veniceの「Settings → API」で「Inference Only」のキーを作り、貼り付けてください。1日の上限を付けておくと、使いすぎを防げます。キーは暗号化してこのPCに保存します。',
+    warn: '使った分だけ、Veniceの料金がかかります。依頼の文章と、AIが読んだファイルの中身はVeniceに送られます。',
+    fields: [{ id: 'key', type: 'text', secret: true, label: 'APIキー' }], go: '確かめて登録', run: async (v) => { setToast(`Veniceを使えます。${await hub.setVeniceKey(v.key)}`) },
+  })
+  const dropVenice = () => setForm({ title: 'VeniceのAPIキーを消しますか？', lead: 'このPCに保存したキーを消します。会話は残ります。キーそのものを使えなくするには、Veniceのサイトで消してください。', go: '消す', run: () => hub.setVeniceKey('') })
   const makeLead = (x: Work) => setForm({
     title: 'まとめ役を立てる', lead: 'ほかのタスクに仕事を分けて頼み、返事を集めて報告するタスクです。作業の一番上にピン止めします。',
-    fields: [{ id: 'service', type: 'select', label: 'まとめ役に使うAI', value: usable.some((s) => s.id === service) ? service : usable[0]?.id ?? '', options: usable.map((s) => [s.id, s.label]) }],
+    fields: [{ id: 'service', type: 'select', label: 'まとめ役に使うAI', value: usable.some((s) => s.id === service) ? service : usable[0]?.id ?? '', options: usable.map((s) => [s.id, nameOf(s)]) }],
     go: '立てる', run: async (v) => openSession(await hub.createSession(folder, v.service, mode, x.id, true)),
   })
   const drawSettings = (state: DrawState | null) => {
@@ -488,7 +501,7 @@ function App() {
   /** 今のタスクから、ほかのタスクか新しいタスクへ渡す */
   const passOn = (from: SessionMeta, text: string) => {
     const others = mine.filter((x) => x.work === from.work && x.id !== from.id)
-    const options: [string, string][] = [...others.map((x): [string, string] => [x.id, `${x.title}（${SERVICES[x.service].label}）`]), ...usable.map((x): [string, string] => [`new:${x.id}`, `新しいタスク（${x.label}）`])]
+    const options: [string, string][] = [...others.map((x): [string, string] => [x.id, `${x.title}（${SERVICES[x.service].label}）`]), ...usable.map((x): [string, string] => [`new:${x.id}`, `新しいタスク（${nameOf(x)}）`])]
     setForm({
       title: 'ほかのタスクに渡す', lead: '相手はこの会話を見ていません。頼みたいことや前提も書き足してください。',
       fields: [{ id: 'to', type: 'select', label: '渡す相手', value: options[0]?.[0] ?? '', options }, { id: 'text', type: 'area', label: '渡す文章', value: text }, { id: 'ask', type: 'check', label: '終わったら、返事をこのタスクに届けて続ける', value: true }],
@@ -565,6 +578,19 @@ function App() {
   }
   const showTab = (name: typeof tab) => { setTab(name); setListOff(false); setOnList(true); if (narrow) { setShown(null); setGraph(false) } }
   const marks = useMemo(() => marksOf(changes), [changes])
+  respond.current = ({ view, path, line, text, task, zoom: to }) => {
+    if (to && !phone) zoom(to)
+    if (view === 'file' && path) openFile(path, line)
+    else if (view === 'diff' && path) setShown({ path, from: changes?.files.find((x) => x.path === path)?.from, mode: 'diff' })
+    else if (view === 'history') { setGraph(true); setShown(null) }
+    else if (view === 'search') { if (text !== undefined) setQuery(text); showTab('search') }
+    else if (view === 'images') showTab('draw')
+    else if (view === 'work' || view === 'files' || view === 'changes') showTab(view)
+    else if (view === 'limits' || view === 'settings') setDialog(view)
+    else if (view === 'keys' && !phone) setDialog('keys')
+    else if (view === 'terminal' && !phone) { if (!termOpen) toggleTerm() }
+    else if (view === 'task') { const x = sessions.find((s) => s.id === task); if (x) void openSession(x) }
+  }
   const showSearch = () => { showTab('search'); setTimeout(() => { const box = document.getElementById('search') as HTMLInputElement | null; box?.focus(); box?.select() }, 50) }
   const step = (by: number) => {
     const { list, at } = trail.current
@@ -655,7 +681,7 @@ function App() {
           {app.settings.recent.map((x) => (
             <div class="recent" key={x}><button onClick={() => openFolder(x)}>{base(x)}<small>{x}</small></button><button class="icon" hidden={phone} title="一覧から外す" aria-label={`${base(x)}を一覧から外す`} onClick={() => hub.forgetFolder(x).catch(fail)}><Icon name="x" /></button></div>
           ))}
-          {app.services.filter((x) => !x.found).map((x) => <div class="warn" key={x.id}>{x.hint}</div>)}
+          {app.services.filter((x) => !x.found && !SERVICES[x.id].metered).map((x) => <div class="warn" key={x.id}>{x.hint}</div>)}
         </div></main></div>
       ) : (
         <div class={`body ${narrow ? (shown || graph ? 'see-view' : onList ? 'see-list' : 'see-main') : listOff ? 'nolist' : ''}`}>
@@ -709,7 +735,7 @@ function App() {
                   {current.status === 'running' && <p class="now" role="status"><i class="dot" />{current.activity}</p>}
                   {current.status === 'idle' && (() => { const busy = mine.filter((x) => x.askers.some((a) => a.id === current.id) || x.inbox.some((m) => m.ask && m.from.id === current.id)); return busy.length > 0 && <p class="now" role="status"><i class="dot" />{busy.map((x) => `「${x.title}」`).join('')}の返事を待っています</p> })()}
                 </div>
-              ) : <div class="blank"><b>何をしますか？</b><p>{work ? `「${work.title}」に、新しいタスクを足します。使うAIは、タスクごとに選べます。` : `${base(folder)} の中で作業します。画像は貼り付けて渡せます。`}</p>{!work && usable.length > 0 && <button class="sub" onClick={makeTeam}>チームで始める</button>}{!work && usable.length > 0 && <small>まとめ役と、{usable.map((x) => x.label).join('、')}のタスクを用意します。</small>}</div>}
+              ) : <div class="blank"><b>何をしますか？</b><p>{work ? `「${work.title}」に、新しいタスクを足します。使うAIは、タスクごとに選べます。` : `${base(folder)} の中で作業します。画像は貼り付けて渡せます。`}</p>{!work && free.length > 0 && <button class="sub" onClick={makeTeam}>チームで始める</button>}{!work && free.length > 0 && <small>まとめ役と、{free.map((x) => x.label).join('、')}のタスクを用意します。</small>}</div>}
             </div>
             <div class="comp">
               {current && current.inbox.length > 0 && <div class="strip inbox"><span>{current.inbox.map((x) => `「${x.from.title}」`).filter((x, i, all) => all.indexOf(x) === i).join('')}から{current.inbox.length}件届いています。{current.held ? '止めているので、まだ渡していません。' : '手が空いたら渡します。'}</span>
@@ -723,7 +749,7 @@ function App() {
               <textarea ref={input} aria-label="依頼を入力" placeholder={running ? '作業中です。次の依頼を書いておけます' : current?.items.at(-1)?.type === 'plan' && current.status === 'waiting' ? '計画の直してほしいところを書く' : phone ? '依頼を書く' : '依頼を書く（Enterで送信、Shift+Enterで改行）'}
                 value={draft.text} onInput={(e) => { const text = e.currentTarget.value; edit((x) => ({ ...x, text })) }}
                 onKeyDown={(e) => { if (e.key === 'Enter' && !phone && !e.shiftKey && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); void send() } }} />
-              {missing && <div class="warn">{missing.hint}</div>}
+              {missing && <div class="warn">{missing.hint}{missing.id === 'venice' && !phone && /キー/.test(missing.hint) && <> <button class="link" onClick={veniceKey}>キーを登録する</button></>}</div>}
               <div class="row"><div class="opts">
                 <button class="icon" title="画像を選ぶ" aria-label="画像を選ぶ" onClick={() => picker.current!.click()}><Icon name="plus" /></button>
                 <input ref={picker} type="file" accept="image/*" multiple hidden onChange={(e) => { const files = [...(e.currentTarget.files ?? [])]; e.currentTarget.value = ''; void addFiles(files) }} />
@@ -763,6 +789,7 @@ function App() {
         <h3>配色</h3><div class="pals">{(Object.keys(PALETTES) as Palette[]).map((x) => (
         <button key={x} aria-pressed={x === palette} onClick={() => hub.setSettings({ palette: x }).catch(fail)}><i class="sw" style={{ background: `linear-gradient(90deg,${PALETTES[x].colors[0]} 50%,${PALETTES[x].colors[1]} 50%)` }} />{PALETTES[x].label}</button>
       ))}</div>
+        {!phone && <><h3>Venice（従量課金）</h3><div class="size"><button class="sub" onClick={() => { setDialog(null); veniceKey() }}>{veniceReady ? 'APIキーを変える' : 'APIキーを登録する'}</button>{veniceReady && <button class="sub" onClick={() => { setDialog(null); dropVenice() }}>登録を消す</button>}<button class="link" onClick={() => shell.openLink('https://venice.ai/settings/api')}>キーを作るページを開く</button></div></>}
         {!phone && <><h3>キー操作</h3><button class="sub" onClick={() => setDialog('keys')}>キー操作の一覧を見る</button></>}</Dialog>}
       {dialog === 'phone' && <Dialog label="スマホ連携" onClose={() => closed('phone')}><PhoneSettings onError={fail} /></Dialog>}
       {dialog === 'limits' && <LimitsDialog onClose={() => closed('limits')} />}

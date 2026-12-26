@@ -7,7 +7,9 @@ const EFFORTS: Record<string, string> = { none: 'なし', minimal: '最小', low
 
 const nameOf = (effort: string) => EFFORTS[effort] ?? effort
 /** 名前から、どこのモデルかを色で示す。Geminiのツールからは、Claudeなども使える */
-const colorOf = (service: ServiceId, id: string) => SERVICES[/claude/i.test(id) ? 'claude' : /gpt/i.test(id) ? 'codex' : service].color
+const colorOf = (service: ServiceId, id: string) => SERVICES[/claude/i.test(id) ? 'claude' : /gpt/i.test(id) ? 'codex' : /^gemini/i.test(id) ? 'gemini' : service].color
+/** これより多ければ、名前で絞り込む欄を出す */
+const MANY = 15
 
 /** 使うモデルと、考える深さを選ぶ。モデルを押すとそのまま決まり、横の一覧で深さも選べる */
 export function ModelPicker({ service, model, effort, disabled, narrow, onChange, onLimits }: {
@@ -17,6 +19,7 @@ export function ModelPicker({ service, model, effort, disabled, narrow, onChange
   const [busy, setBusy] = useState(false)
   const [open, setOpen] = useState(false)
   /** 深さの一覧を出しているモデル。標準の行は空文字 */
+  const [query, setQuery] = useState('')
   const [side, setSide] = useState<string | null>(null)
   const [at, setAt] = useState({ left: 0, bottom: 0, height: 0 })
   const [sideAt, setSideAt] = useState({ left: 0, top: 0 })
@@ -32,18 +35,21 @@ export function ModelPicker({ service, model, effort, disabled, narrow, onChange
   const list = found?.service === service ? found.list : [], error = found?.service === service ? found.error : ''
   const standard = list.find((x) => x.standard)
   const now = model ? list.find((x) => x.id === model) : standard
-  const rows = [{ id: '', label: '標準のモデル', note: standard?.label ?? (service === 'gemini' ? 'Antigravityで選んだもの' : ''), efforts: standard?.efforts ?? [], effort: standard?.effort ?? '' },
-    ...(model && !now && !busy ? [{ id: model, label: model, note: '', efforts: [], effort: '' }] : []), ...list.map((x) => ({ ...x, note: '' }))]
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean)
+  const rows: ModelInfo[] = [{ id: '', label: '標準のモデル', standard: false, note: standard?.label ?? (service === 'gemini' ? 'Antigravityで選んだもの' : ''), efforts: standard?.efforts ?? [], effort: standard?.effort ?? '' },
+    ...(model && !now && !busy ? [{ id: model, label: model, efforts: [], effort: '', standard: false }] : []), ...list]
+    .filter((x) => words.every((w) => `${x.label} ${x.id}`.toLowerCase().includes(w)))
   const choose = (id: string, level: string) => { onChange(id, level); close() }
   const close = () => { setOpen(false); setSide(null); chip.current?.focus() }
   const show = () => {
     const box = chip.current!.getBoundingClientRect()
     setAt({ left: Math.max(6, Math.min(box.left, innerWidth - 346)), bottom: innerHeight - box.top + 6, height: box.top - 14 })
     setSide(null)
+    setQuery('')
     setOpen(true)
     if (error) load(true)
   }
-  useEffect(() => { if (open) (panel.current!.querySelector<HTMLElement>('[aria-checked=true]') ?? panel.current!.querySelector<HTMLElement>('[role=menuitemradio]'))?.focus() }, [open])
+  useEffect(() => { if (open) (panel.current!.querySelector<HTMLElement>('input') ?? panel.current!.querySelector<HTMLElement>('[aria-checked=true]') ?? panel.current!.querySelector<HTMLElement>('[role=menuitemradio]'))?.focus() }, [open])
   useLayoutEffect(() => {
     if (side === null || narrow || !levels.current) return
     const row = panel.current!.querySelector(`[data-id="${CSS.escape(side)}"]`)!.getBoundingClientRect(), box = panel.current!.getBoundingClientRect(), own = levels.current.getBoundingClientRect()
@@ -80,11 +86,13 @@ export function ModelPicker({ service, model, effort, disabled, narrow, onChange
     {open && <div class="cover" onPointerDown={(e) => { if (e.target === e.currentTarget) close() }} onKeyDown={press}>
       <div class="menu models" role="menu" aria-label="モデル" ref={panel} style={{ left: `${at.left}px`, bottom: `${at.bottom}px`, maxHeight: `${at.height}px` }}>
         <div class="modelhead"><span>モデル</span><button class="icon" title="一覧を調べ直す" aria-label="一覧を調べ直す" disabled={busy} onClick={() => load(true)}><Icon name="reload" /></button></div>
+        {list.length > MANY && <input type="text" class="find" aria-label="モデルを名前で絞り込む" placeholder="名前で絞り込む" spellcheck={false} value={query} onInput={(e) => { setSide(null); setQuery(e.currentTarget.value) }} onKeyDown={(e) => { if (e.key === 'Enter') { e.stopPropagation(); if (e.isComposing) return; e.preventDefault(); const x = rows.find((r) => r.id); if (words.length && x) choose(x.id, '') } }} />}
+        {list.some((x) => x.note) && <p>$は100万トークンあたりの料金（入力 / 出力）です。</p>}
         {rows.map((x) => {
           const on = x.id === model, level = (on && effort) || x.effort, more = x.efforts.length > 0
           return <div key={x.id}>
             <div class={`modelrow ${side === x.id ? 'on' : ''}`} onPointerEnter={(e) => { if (e.pointerType === 'mouse' && !narrow) setSide(more ? x.id : null) }}>
-              <button role="menuitemradio" aria-checked={on} data-id={x.id} data-more={more || undefined} onClick={() => choose(x.id, on ? effort : '')}>
+              <button role="menuitemradio" aria-checked={on} data-id={x.id} data-more={more || undefined} title={x.detail} onClick={() => choose(x.id, on ? effort : '')}>
                 <i class="th" style={{ background: colorOf(service, x.id) }} /><b>{x.label}</b><small>{[x.note, level && nameOf(level)].filter(Boolean).join('・')}</small>{on && <Icon name="check" />}
               </button>
               {more && <button class="icon" tabIndex={-1} title="考える深さを選ぶ" aria-label={`${x.label}の考える深さを選ぶ`} aria-expanded={side === x.id} onClick={() => setSide(side === x.id && narrow ? null : x.id)}><Icon name="next" /></button>}
@@ -95,7 +103,7 @@ export function ModelPicker({ service, model, effort, disabled, narrow, onChange
         {busy && !list.length && <p>調べています…</p>}
         {error && <p>一覧を受け取れませんでした。{error}</p>}
         <hr />
-        <button class="usage" role="menuitem" onPointerEnter={() => { if (!narrow) setSide(null) }} onClick={() => { close(); onLimits() }}><Icon name="gauge" />利用枠の残りを見る</button>
+        <button class="usage" role="menuitem" onPointerEnter={() => { if (!narrow) setSide(null) }} onClick={() => { close(); onLimits() }}><Icon name="gauge" />{SERVICES[service].metered ? '残高を見る' : '利用枠の残りを見る'}</button>
       </div>
       {!narrow && Levels}
     </div>}

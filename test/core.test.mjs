@@ -5,7 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import http from 'node:http'
 import { after, test } from 'node:test'
-import { childEnv, ClaudeAdapter, CodexAdapter, commandRisk, Desk, GeminiAdapter, groupModels, Hub, isInside, layout, Painter, PhoneServer, readableCommand, stripMark, takeLoras, tree } from '../dist/core.mjs'
+import { childEnv, ClaudeAdapter, CodexAdapter, commandRisk, Desk, GeminiAdapter, groupModels, Hub, isInside, layout, Painter, PhoneServer, readableCommand, stripMark, takeLoras, tree, VeniceAdapter } from '../dist/core.mjs'
 
 const temp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'orio-test-')))
 const hubs = []
@@ -285,7 +285,7 @@ test('ファイルと差分: Gitの変更、文字コード、フォルダーの
   assert.match((await hub.changes(folder)).note, /Gitで管理されていない/)
   for (const [name, text] of [['変更.txt', 'a\nb\n'], ['消す.txt', 'x\n'], ['旧.txt', '同じ中身の長い文章です\n'.repeat(5)]]) fs.writeFileSync(path.join(folder, name), text)
   fs.writeFileSync(path.join(root, '外.txt'), 'x')
-  git('init', '-q'); git('add', 'work', '外.txt'); git('commit', '-qm', 'x')
+  git('init', '-q'); git('config', 'core.autocrlf', 'true'); git('add', 'work', '外.txt'); git('commit', '-qm', 'x')
   fs.writeFileSync(path.join(folder, '変更.txt'), 'a\r\nc\r\n')
   fs.rmSync(path.join(folder, '消す.txt'))
   git('mv', 'work/旧.txt', 'work/新.txt')
@@ -294,6 +294,7 @@ test('ファイルと差分: Gitの変更、文字コード、フォルダーの
   const list = Object.fromEntries((await hub.changes(folder)).files.map((x) => [x.path, x]))
   assert.deepEqual(Object.keys(list).sort(), ['sub/追加 1.txt', '変更.txt', '新.txt', '消す.txt'].sort())
   assert.deepEqual([list['変更.txt'].state, list['消す.txt'].state, list['新.txt'].state, list['新.txt'].from, list['sub/追加 1.txt'].state], ['changed', 'deleted', 'renamed', '旧.txt', 'added'])
+  assert.deepEqual(['変更.txt', '消す.txt', '新.txt', 'sub/追加 1.txt'].map((x) => [list[x].added, list[x].removed]), [[1, 1], [0, 1], [0, 0], [1, 0]])
   assert.deepEqual(await hub.diff(folder, '変更.txt'), { before: 'a\nb\n', after: 'a\nc\n', note: '' })
   assert.deepEqual(await hub.diff(folder, '消す.txt'), { before: 'x\n', after: '', note: '' })
   assert.match((await hub.diff(folder, '新.txt', '旧.txt')).note, /変わっていません/)
@@ -760,7 +761,7 @@ test('チーム、受け口の守り、前の版の記録', async () => {
   assert.equal((await call({ authorization: 'Bearer x' }, {})).status, 403)
   assert.equal((await call({ authorization, origin: 'http://evil.example' }, {})).status, 403)
   assert.equal((await call({ authorization }, { method: 'notifications/initialized' })).status, 202)
-  assert.equal((await (await call({ authorization }, { id: 1, method: 'tools/list' })).json()).result.tools.length, 4)
+  assert.equal((await (await call({ authorization }, { id: 1, method: 'tools/list' })).json()).result.tools.length, 11)
   assert.equal(JSON.parse(/^data: (.*)$/m.exec(await (await call({ authorization }, { id: 1, method: 'tools/call', params: { name: 'x' } })).text())[1]).result.content[0].text, 's x')
   desk.close()
 
@@ -805,6 +806,115 @@ test('モデルと利用枠', async () => {
   assert.equal(asked[0].model, 'opus'); assert.equal(asked[0].effort, 'low')
   assert.equal(asked[0].mcpServers.orio.type, 'http')
   assert.match(asked[0].systemPrompt.append, /タスク「x」/)
+})
+
+test('AIからOrioを操作する。戻せるものはすぐ行い、重いものは確かめる', async () => {
+  const { hub, folder, root } = setup('operate')
+  const a = hub.createSession(folder, 'codex', 'plan'), b = hub.createSession(folder, 'codex', 'plan', a.work)
+  hub.rename(b.id, '相手')
+  const meta = (id) => hub.state().sessions.find((x) => x.id === id), shown = []
+  hub.listen((x) => { if (x.type === 'show') shown.push([x.session === a.id, x.show]) })
+  /** answer を省いたときは、確認が出ないはず */
+  const use = async (name, input, answer) => {
+    const from = hub.getSession(a.id).items.length
+    await hub.send(a.id, `道具:${name} ${JSON.stringify(input)}`)
+    if (answer) {
+      const item = await until(() => hub.getSession(a.id).items.slice(from).find((x) => x.type === 'approval' && x.status === 'waiting'))
+      hub.resolveApproval(a.id, item.id, answer)
+    }
+    await until(() => !['running', 'waiting'].includes(meta(a.id)?.status))
+    const items = meta(a.id) ? hub.getSession(a.id).items.slice(from) : []
+    if (meta(a.id)) assert.equal(items.some((x) => x.type === 'approval'), !!answer, name)
+    return items.at(-1)?.text
+  }
+  // 計画の段階でも、計画なしで行う
+  assert.match(await use('update_task', { task: 'self', pinned: true, title: '管理' }), /ピン留め/)
+  assert.deepEqual([meta(a.id).pinned, meta(a.id).title], [true, '管理'])
+  await use('update_task', { task: '相手', model: 'm1', effort: 'high' })
+  assert.deepEqual([meta(b.id).model, meta(b.id).effort], ['m1', 'high'])
+  assert.match(await use('update_task', { task: '相手', model: 'zzz' }), /ありません/)
+  await use('manage_work', { action: 'rename', title: '新しい名前' })
+  assert.equal(hub.state().works[0].title, '新しい名前')
+  await use('change_settings', { palette: 'miru', zoom: 'in', image: { steps: 30 } })
+  assert.deepEqual([hub.state().settings.palette, hub.state().settings.draw.steps], ['miru', 30])
+  assert.match(await use('change_settings', { image: { comfyFolder: 'C:/x' } }), /ユーザーが/)
+  fs.writeFileSync(path.join(folder, 'a.txt'), 'x')
+  await use('show', { view: 'file', path: 'a.txt', line: 2 })
+  await use('show', { view: 'file', path: '../out.txt' })
+  assert.deepEqual(shown, [[true, { zoom: 'in' }], [true, { view: 'file', path: 'a.txt', line: 2 }]])
+  assert.match(await use('list_models', { service: 'codex' }), /m1（M1） 標準/)
+  assert.match(await use('usage_limits', {}), /Codex: 5時間 残り88%/)
+  await use('create_task', { service: 'codex', title: '空' })
+  assert.ok(hub.state().sessions.some((x) => x.title === '空' && x.work === a.work))
+
+  // 確かめるもの
+  await use('update_task', { task: 'self', mode: 'ask' }, 'no')
+  assert.equal(meta(a.id).mode, 'plan')
+  await use('control_task', { task: '相手', action: 'delete' }, 'no')
+  assert.ok(meta(b.id))
+  await use('control_task', { task: '相手', action: 'delete' }, 'once')
+  assert.ok(!meta(b.id))
+  await use('create_task', { service: 'codex', title: '別', work: 'new', work_title: '別の作業' }, 'once')
+  assert.ok(hub.state().works.some((x) => x.title === '別の作業'))
+  const other = path.join(root, 'other')
+  fs.mkdirSync(other)
+  const far = hub.createSession(other, 'codex', 'plan')
+  hub.rename(far.id, '遠く')
+  assert.match(await use('list_tasks', { all: true }), /遠く/)
+  await use('read_task', { task: '遠く' }, 'no')
+  await use('update_task', { task: '遠く', pinned: true }, 'once')
+  assert.ok(meta(far.id).pinned)
+  await use('control_task', { task: 'self', action: 'delete' }, 'once')
+  await until(() => !meta(a.id))
+})
+
+test('Venice: キーを確かめて登録し、使用料を出し、AIが立てるときは確かめる', async () => {
+  const spec = (more) => ({ name: 'V', availableContextTokens: 1000, privacy: 'private', pricing: { input: { usd: 2 }, output: { usd: 4 } }, traits: [], capabilities: { supportsFunctionCalling: true, supportsResponseSchema: true }, ...more })
+  const list = [{ id: 'big', model_spec: spec({ pricing: { input: { usd: 9 }, output: { usd: 9 } } }) }, { id: 'code', model_spec: spec({ traits: ['default_code'], capabilities: { supportsFunctionCalling: true, supportsResponseSchema: true, reasoningEffortOptions: ['low', 'high'], defaultReasoningEffort: 'low' } }) },
+    { id: 'e2ee-x', model_spec: spec() }, { id: 'chat', model_spec: spec({ capabilities: {} }) }, { id: 'gone', model_spec: spec({ deprecation: { removesAt: '2020-01-01' } }) }]
+  const server = http.createServer((request, response) => {
+    if (request.url.endsWith('rate_limits')) { response.statusCode = request.headers.authorization === 'Bearer good-key-123' ? 200 : 401; return response.end(JSON.stringify({ data: { accessPermitted: true, balances: { USD: 5.5 } } })) }
+    response.end(JSON.stringify({ data: list }))
+  })
+  await new Promise((r) => server.listen(0, '127.0.0.1', r))
+  const root = path.join(temp, 'venice'), home = path.join(root, 'home')
+  fs.mkdirSync(path.join(root, 'work'), { recursive: true })
+  let key = ''
+  const fake = () => ({ file: process.execPath, args: [path.resolve('test/fake-codex.mjs')] })
+  const hub = new Hub(path.join(root, 'data'), { codex: new CodexAdapter(fake, 300), venice: new VeniceAdapter(home, { get: () => key, set: (x) => { key = x } }, `http://127.0.0.1:${server.address().port}`, fake, 300) }, (id) => (id === 'codex' ? 'x' : null))
+  hubs.push(hub)
+  const folder = hub.openFolder(path.join(root, 'work')), venice = () => hub.state().services.find((x) => x.id === 'venice')
+  assert.match(venice().hint, /キーを登録/)
+  await assert.rejects(hub.setVeniceKey('bad-key-1234'), /使えませんでした/)
+  assert.equal(key, '')
+  const told = []
+  hub.listen((x) => { if (x.type === 'services') told.push(x.services.at(-1).found) })
+  assert.equal(await hub.setVeniceKey(' good-key-123 '), '残高 $5.50')
+  assert.deepEqual([key, venice().found, told], ['good-key-123', true, [true]])
+  assert.deepEqual((await hub.models('venice')).map((x) => [x.id, x.standard, x.note]), [['code', true, '$2 / $4'], ['big', false, '$9 / $9']])
+  assert.equal((await hub.limits()).at(-1).note, '残高 $5.50')
+
+  const { id } = hub.createSession(folder, 'venice', 'ask')
+  await hub.send(id, 'モデルは')
+  assert.deepEqual((await settled(hub, id)).items.slice(-2).map((x) => x.text), ['code/low', 'Veniceの使用料: 約 $0.0020（概算）'])
+  const config = fs.readFileSync(path.join(home, 'config.toml'), 'utf8')
+  assert.ok(config.includes('exclude = ["VENICE_API_KEY"]') && !config.includes(key))
+  await hub.send(id, '見て', [{ mime: 'image/png', data: PNG }])
+  assert.match((await settled(hub, id)).items.at(-1).text, /画像を読めません/)
+
+  // 料金がかかるので、チームには入れず、AIが立てるときは確かめる
+  const lead = hub.createTeam(folder, 'ask')
+  assert.deepEqual(hub.state().sessions.filter((x) => x.work === lead.work).map((x) => x.service), ['codex', 'codex'])
+  await hub.send(lead.id, '道具:create_task {"service":"venice","title":"x","message":"x"}')
+  const ask = await until(() => hub.getSession(lead.id).items.find((x) => x.type === 'approval' && x.status === 'waiting'))
+  assert.match(ask.detail, /料金/)
+  hub.resolveApproval(lead.id, ask.id, 'no')
+  assert.match((await settled(hub, lead.id)).items.at(-1).text, /許可しませんでした/)
+  await hub.setVeniceKey('')
+  assert.ok(!venice().found)
+  await hub.send(id, 'x')
+  assert.match((await settled(hub, id)).items.at(-1).text, /キーを登録/)
+  server.close(); server.closeAllConnections()
 })
 
 test('画像: ComfyUIとSD WebUIで作って保存し、AIからは許可を得て作る', async () => {

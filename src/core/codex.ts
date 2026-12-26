@@ -13,7 +13,18 @@ cmd /c 'chcp 65001 >nul & powershell -NoProfile -Command "Get-Content -Encoding 
 ファイルを読み書きする時は UTF-8 を指定してください。`
 
 type Json = Record<string, any>
-interface Active { run: Run; turn: string; texts: Map<string, string>; last: string; outputs: Map<string, string>; files: Map<string, Json[]>; done(error?: Error): void }
+export interface Tokens { input: number; cached: number; output: number }
+/** Codexの公式ツールを、ほかのサービスにつないで使うときの違い */
+export interface Host {
+  name: string
+  models(): Promise<ModelInfo[]>
+  /** 会話を始めるときに足す設定 */
+  thread(model: string): Promise<Json>
+  explain(text: string): string
+  /** 1回の依頼で使った量 */
+  spent(run: Run, model: string, tokens: Tokens): Promise<void>
+}
+interface Active { spent: Tokens; run: Run; turn: string; texts: Map<string, string>; last: string; outputs: Map<string, string>; files: Map<string, Json[]>; done(error?: Error): void }
 
 /** Codexは実行するコマンドをシェルごと1行にして渡す。読みやすいように、中身のスクリプトだけを取り出す */
 export function readableCommand(command: string): string {
@@ -45,16 +56,20 @@ export class CodexAdapter implements Adapter {
   #loaded = new Set<string>()
   #forced = new WeakSet<ChildProcess>()
 
-  constructor(private command = () => ({ file: findTool('codex'), args: ['app-server'] }), private patience = 4000) {}
+  /** これまでに使った量の合計。会話ごと */
+  #totals = new Map<string, Tokens>()
+
+  constructor(private command: () => { file: string | null; args: string[]; env?: Record<string, string> } = () => ({ file: findTool('codex'), args: ['app-server'] }), private patience = 4000, private host: Host | null = null) {}
+  get #name() { return this.host?.name ?? 'Codex' }
 
   #start(): Promise<void> {
     return (this.#ready ??= this.#launch().catch((error) => { this.#ready = null; throw error }))
   }
 
   async #launch(): Promise<void> {
-    const { file, args } = this.command()
+    const { file, args, env } = this.command()
     if (!file) throw new Error('Codexの公式ツール（codex）が見つかりません。')
-    const child = spawn(file, args, { env: childEnv(), stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true })
+    const child = spawn(file, args, { env: env ?? childEnv(), stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true })
     this.#child = child
     let tail = ''
     child.stderr!.setEncoding('utf8').on('data', (text: string) => { tail = (tail + text).slice(-600) })
@@ -70,7 +85,7 @@ export class CodexAdapter implements Adapter {
     }
     child.on('error', gone)
     child.on('exit', (code) => gone(new Error(this.#forced.has(child)
-      ? 'Codexが中断に応じなかったため、Codex全体を止めました。続けて話しかけると再開できます。' : `Codexが止まりました（終了コード ${code}）。${tail.trim()}`)))
+      ? `${this.#name}が中断に応じなかったため、${this.#name}全体を止めました。続けて話しかけると再開できます。` : `${this.#name}が止まりました（終了コード ${code}）。${tail.trim()}`)))
     readline.createInterface({ input: child.stdout! }).on('line', (line) => {
       let message: Json
       try { message = JSON.parse(line) } catch { return }
@@ -85,7 +100,7 @@ export class CodexAdapter implements Adapter {
   #request(method: string, params: Json): Promise<any> {
     const id = ++this.#next
     return new Promise((resolve, reject) => {
-      if (!this.#child) return reject(new Error('Codexが動いていません。'))
+      if (!this.#child) return reject(new Error(`${this.#name}が動いていません。`))
       this.#waiting.set(id, { resolve, reject })
       this.#write({ id, method, params })
     })
@@ -150,6 +165,12 @@ export class CodexAdapter implements Adapter {
   }
   /** 一度変えたモデルは会話に残るので、標準に戻すときも名前で指定する */
   async #pick(run: Run): Promise<{ model?: string; effort?: string }> {
+    if (this.host) {
+      // 接続先は、Codexの標準のモデルを知らないので、いつも名前で指定する
+      const list = await this.host.models(), model = run.model || list.find((x) => x.standard)?.id || list[0]?.id
+      if (!model) throw new Error(`${this.#name}で使えるモデルが見つかりません。`)
+      return { model, effort: run.effort || list.find((x) => x.id === model)?.effort || undefined }
+    }
     if (!run.model && !run.effort && !run.ref) return {}
     const list = await this.#list(), chosen = await this.#chosen(run.folder)
     const standard = chosen.model || list.find((x) => x.standard)?.id, model = run.model || standard
@@ -168,14 +189,15 @@ export class CodexAdapter implements Adapter {
 
   async #turn(run: Run): Promise<{ plan: string | null }> {
     await this.#start()
+    const pick = await this.#pick(run), extra = await this.host?.thread(pick.model!)
     const settings = {
+      ...extra,
       cwd: run.folder,
       developerInstructions: `${INSTRUCTIONS}\n\n${run.brief}`.trim(),
-      ...(run.desk ? { config: { [`mcp_servers.${DESK}`]: { url: run.desk.url, http_headers: { Authorization: run.desk.authorization }, default_tools_approval_mode: 'approve', tool_timeout_sec: 1800 } } } : {}),
+      config: { ...extra?.config, ...(run.desk ? { [`mcp_servers.${DESK}`]: { url: run.desk.url, http_headers: { Authorization: run.desk.authorization }, default_tools_approval_mode: 'approve', tool_timeout_sec: 1800 } } : {}) },
       approvalPolicy: run.stage === 'plan' ? 'never' : 'on-request',
       sandbox: run.stage === 'plan' ? 'read-only' : 'workspace-write',
     }
-    const pick = await this.#pick(run)
     let thread = run.ref
     if (!thread) {
       thread = (await this.#request('thread/start', settings)).thread.id
@@ -190,7 +212,7 @@ export class CodexAdapter implements Adapter {
     const text = run.stage === 'plan' ? PLAN_PROMPT + run.text : run.stage === 'execute' ? GO_AHEAD : run.text
     const finished = Promise.withResolvers<void>()
     const active: Active = {
-      run, turn: '', texts: new Map(), last: '', outputs: new Map(), files: new Map(),
+      spent: { input: 0, cached: 0, output: 0 }, run, turn: '', texts: new Map(), last: '', outputs: new Map(), files: new Map(),
       done: (error) => (error ? finished.reject(error) : finished.resolve()),
     }
     finished.promise.catch(() => {})
@@ -213,6 +235,7 @@ export class CodexAdapter implements Adapter {
     } finally {
       run.signal.removeEventListener('abort', interrupt)
       this.#active.delete(thread)
+      if (this.host && active.spent.input + active.spent.output > 0) await this.host.spent(run, pick.model!, active.spent)
     }
     run.signal.throwIfAborted()
     if (run.stage !== 'plan' || !active.last) return { plan: null }
@@ -225,6 +248,13 @@ export class CodexAdapter implements Adapter {
 
   #notify(method: string, params: Json) {
     const active = this.#active.get(params.threadId)
+    if (this.host && method === 'thread/tokenUsage/updated') {
+      const read = (x: Json): Tokens => ({ input: x.inputTokens, cached: x.cachedInputTokens, output: x.outputTokens })
+      const total = read(params.tokenUsage.total), before = this.#totals.get(params.threadId), last = read(params.tokenUsage.last)
+      this.#totals.set(params.threadId, total)
+      // 続きから始めたときは、前の回までの合計が先に届く
+      if (active && params.turnId === active.turn) for (const key of ['input', 'cached', 'output'] as const) active.spent[key] += Math.max(0, before ? total[key] - before[key] : last[key])
+    }
     if (!active) return
     const { sink } = active.run
     const say = (id: string, text: string) => {
@@ -250,9 +280,12 @@ export class CodexAdapter implements Adapter {
       }
       case 'error': if (params.willRetry) sink.activity('つなぎ直しています'); break
       // 設定ファイルの書き方についての注意は、会話には関係しない
-      case 'warning': if (!/configuration setting/i.test(params.message ?? '')) sink.notice(params.message ?? ''); break
+      case 'warning': if (!/configuration setting/i.test(params.message ?? '') && !(this.host && /model metadata/i.test(params.message ?? ''))) sink.notice(params.message ?? ''); break
       case 'turn/completed':
-        if (params.turn.status === 'failed') active.done(new Error(params.turn.error?.message ?? 'Codexの処理が失敗しました。'))
+        if (params.turn.status === 'failed') {
+          const text = params.turn.error?.message ?? `${this.#name}の処理が失敗しました。`
+          active.done(new Error(this.host?.explain(text) ?? text))
+        }
         else active.done()
     }
   }
@@ -280,7 +313,7 @@ export class CodexAdapter implements Adapter {
       }
       case 'webSearch': tool('ウェブを検索', item.query); break
       case 'imageView': tool('画像を見る', String(item.path)); break
-      case 'contextCompaction': if (finished) sink.notice('会話が長くなったため、Codexがここまでの内容を要約しました。')
+      case 'contextCompaction': if (finished) sink.notice('会話が長くなったため、ここまでの内容を要約しました。')
     }
   }
 

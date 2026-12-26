@@ -37,7 +37,7 @@ export function Menu({ at, onClose }: { at: MenuAt; onClose(): void }) {
 }
 
 export type Field =
-  | { id: string; type: 'text'; label: string; value?: string; optional?: boolean }
+  | { id: string; type: 'text'; label: string; value?: string; optional?: boolean; /** 打った文字を隠す */ secret?: boolean }
   | { id: string; type: 'area'; label: string; value?: string }
   | { id: string; type: 'check'; label: string; value?: boolean }
   | { id: string; type: 'select'; label: string; value: string; options: [value: string, label: string][] }
@@ -49,7 +49,7 @@ export function Form({ spec, onClose }: { spec: FormSpec; onClose(): void }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const form = useRef<HTMLFormElement>(null)
-  useEffect(() => { const first = form.current!.querySelector<HTMLInputElement>('input[type=text]'); if (first) { first.focus(); first.select() } }, [])
+  useEffect(() => { const first = form.current!.querySelector<HTMLInputElement>('input[type=text],input[type=password]'); if (first) { first.focus(); first.select() } }, [])
   const ready = (spec.fields ?? []).every((x) => (x.type !== 'text' && x.type !== 'area') || (x.type === 'text' && x.optional) || String(values[x.id]).trim())
   const go = async (e: Event) => {
     e.preventDefault()
@@ -69,7 +69,7 @@ export function Form({ spec, onClose }: { spec: FormSpec; onClose(): void }) {
           if (x.type === 'check') return <label key={x.id} class="check"><input type="checkbox" checked={values[x.id]} onChange={(e) => set(e.currentTarget.checked)} />{x.label}</label>
           if (x.type === 'select') return <fieldset key={x.id}><legend>{x.label}</legend>{x.options.map(([value, label]) => <label key={value} class="check"><input type="radio" name={x.id} checked={values[x.id] === value} onChange={() => set(value)} />{label}</label>)}</fieldset>
           if (x.type === 'area') return <label key={x.id}>{x.label}<textarea rows={7} value={values[x.id]} onInput={(e) => set(e.currentTarget.value)} /></label>
-          return <label key={x.id}>{x.label}<input type="text" value={values[x.id]} spellcheck={false} onInput={(e) => set(e.currentTarget.value)} /></label>
+          return <label key={x.id}>{x.label}{x.secret ? <input type="password" autocomplete="off" value={values[x.id]} onInput={(e) => set(e.currentTarget.value)} /> : <input type="text" value={values[x.id]} spellcheck={false} onInput={(e) => set(e.currentTarget.value)} />}</label>
         })}
         {error && <div class="warn" role="alert">{error}</div>}
         <div class="acts"><button class="go" type="submit" disabled={!ready || busy}>{busy ? '実行しています' : spec.go}</button><button class="sub" type="button" onClick={onClose}>やめる</button></div>

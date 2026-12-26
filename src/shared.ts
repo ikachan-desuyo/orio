@@ -1,14 +1,15 @@
 // 画面と中心部分の両方で使う型。スマホの画面を足すときも、ここの形をそのまま使う。
 
-export type ServiceId = 'codex' | 'claude' | 'gemini'
+export type ServiceId = 'codex' | 'claude' | 'gemini' | 'venice'
 /** plan: 変更の前に計画を見せて了承を待つ / ask: すぐ始めて、必要なところで許可を求める */
 export type Mode = 'plan' | 'ask'
 export type Palette = 'shinryoku' | 'budou' | 'miru'
 
-export const SERVICES: Record<ServiceId, { label: string; color: string }> = {
+export const SERVICES: Record<ServiceId, { label: string; color: string; /** 使った分だけ料金がかかる。AIが勝手に始めないようにする */ metered?: boolean }> = {
   codex: { label: 'Codex', color: '#3f8f7a' },
   claude: { label: 'Claude Code', color: '#d9774b' },
   gemini: { label: 'Gemini', color: '#5b8def' },
+  venice: { label: 'Venice', color: '#b07cc6', metered: true },
 }
 
 export interface Risk {
@@ -82,7 +83,7 @@ export interface SessionMeta {
   /** 返事を待っているタスク */
   askers: { id: string; careful: boolean }[]
 }
-export interface ModelInfo { id: string; label: string; efforts: string[]; /** 深さを選ばないときのもの。分からなければ空 */ effort: string; /** 選ばないときに使われるもの */ standard: boolean }
+export interface ModelInfo { id: string; label: string; efforts: string[]; /** 深さを選ばないときのもの。分からなければ空 */ effort: string; /** 選ばないときに使われるもの */ standard: boolean; /** 料金など */ note?: string; detail?: string }
 /** used は使った割合（0〜100）、resetsAt は元に戻る時刻 */
 export interface Limit { label: string; used: number; resetsAt: number | null }
 export interface ServiceLimits { service: ServiceId; limits: Limit[]; note: string }
@@ -107,7 +108,7 @@ export interface AppState { settings: Settings; services: ServiceState[]; works:
 export interface FileEntry { name: string; path: string; dir: boolean }
 export type FileView = { kind: 'text'; text: string; stamp: string; /** 編集できない理由。空なら編集できる */ locked: string } | { kind: 'image'; url: string } | { kind: 'none'; note: string }
 export interface ChangedFile { path: string; from?: string; state: 'added' | 'changed' | 'deleted' | 'renamed' | 'conflict' }
-export interface Changes { files: ChangedFile[]; note: string }
+export interface Changes { files: CommitFile[]; note: string }
 export interface CommitRef { name: string; kind: 'branch' | 'remote' | 'tag' | 'head' | 'stash'; current: boolean }
 export interface Commit { hash: string; parents: string[]; author: string; at: number; refs: CommitRef[]; subject: string }
 export interface History { commits: Commit[]; more: boolean; note: string; remotes: string[]; doing: GitDoing }
@@ -142,12 +143,18 @@ export interface PhoneDevice { id: string; name: string; createdAt: number; last
 export interface PhoneState { enabled: boolean; url: string; problem: string; devices: PhoneDevice[] }
 export interface ImageInput { mime: string; data: string }
 
+/** AIが、ユーザーの画面に出せるもの */
+export const VIEWS = ['file', 'diff', 'history', 'work', 'files', 'changes', 'search', 'images', 'task', 'limits', 'settings', 'keys', 'terminal'] as const
+export interface ShowRequest { view?: (typeof VIEWS)[number]; path?: string; line?: number; text?: string; task?: string; zoom?: 'in' | 'out' | 'reset' }
 export type HubEvent =
+  /** AIからの、画面に出す頼み。session を見ている画面だけが応じる */
+  | { type: 'show'; session: string; show: ShowRequest }
   | { type: 'session'; meta: SessionMeta }
   | { type: 'item'; session: string; item: Item }
   | { type: 'removeItem'; session: string; id: string }
   | { type: 'deleted'; session: string }
   | { type: 'settings'; settings: Settings }
+  | { type: 'services'; services: ServiceState[] }
   /** 画像を作る様子が変わった。folder は、画像が増えたフォルダー */
   | { type: 'draw'; busy: string; folder?: string }
   | { type: 'work'; work: Work }
@@ -189,6 +196,8 @@ export interface HubApi {
   createSession(folder: string, service: ServiceId, mode: Mode, work?: string, lead?: boolean): SessionMeta
   /** まとめ役と、使えるAIごとのタスクをそろえた作業を作る。返すのはまとめ役 */
   createTeam(folder: string, mode: Mode): SessionMeta
+  /** VeniceのAPIキーを確かめて登録する。空なら登録を消す。返すのは残高の説明 */
+  setVeniceKey(key: string): Promise<string>
   setModel(id: string, model: string, effort: string): void
   /** あるタスクから別のタスクへ伝言を渡す。ask なら、終わったあとに返事が戻る */
   pass(from: string, to: string, text: string, ask: boolean): void

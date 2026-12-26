@@ -10,6 +10,8 @@ import { childEnv } from './tools.ts'
 const MAX_TEXT = 2_000_000
 const MAX_IMAGE = 15_000_000
 const MAX_CHANGES = 500
+/** まだGitが知らないファイルの行数を数えるときの上限 */
+const MAX_COUNT_FILES = 200, MAX_COUNT_SIZE = 1_000_000
 /** 一覧と検索で見せない場所 */
 export const HIDDEN = new Set(['.git', 'node_modules', '__pycache__', '.venv'])
 const MAX_FILES = 20_000
@@ -195,9 +197,39 @@ function gitProblem(error: unknown): string {
   return /not a git repository/i.test(message) ? 'このフォルダーはGitで管理されていないため、表示できません。' : /ENOENT/.test(message) ? 'Gitが見つかりません。' : message
 }
 
+type Lines = { added: number | null; removed: number | null }
+/** git の --numstat -z の結果を、ファイルごとの増減の行数にする */
+function lineCounts(numbers: string[]): Map<string, Lines> {
+  const lines = new Map<string, Lines>()
+  for (let i = 0; i < numbers.length - 1; i++) {
+    const [added = '', removed = '', ...name] = numbers[i]!.split('\t')
+    const count = (text: string) => (text === '-' ? null : Number(text))
+    // 改名のときは名前が空で、続けて前の名前と新しい名前が来る
+    const file = name.join('\t') || numbers[(i += 2)]!
+    lines.set(file, { added: count(added), removed: count(removed) })
+  }
+  return lines
+}
+
+/** まだGitが知らないファイルは、差分に出てこないので自分で数える */
+async function countNew(folder: string, name: string): Promise<Lines> {
+  const none = { added: null, removed: null }
+  try {
+    const file = path.join(folder, name), stat = await fs.lstat(file)
+    if (!stat.isFile() || stat.size > MAX_COUNT_SIZE) return none
+    const data = await fs.readFile(file)
+    if (data.subarray(0, 8000).includes(0)) return none
+    let added = data.length && data.at(-1) !== 10 ? 1 : 0
+    for (const byte of data) if (byte === 10) added++
+    return { added, removed: 0 }
+  } catch { return none }
+}
+
 export async function changes(folder: string): Promise<Changes> {
   let prefix: string
   try { prefix = (await git(folder, ['rev-parse', '--show-prefix'])).toString().trim() } catch (error) { return { files: [], note: gitProblem(error) } }
+  // 最初のコミットの前は比べる相手が無いので、すべて新しいファイルとして数える
+  const compare = git(folder, ['diff', '--numstat', '-z', '-M', '--no-ext-diff', '--relative', 'HEAD', '--', '.']).then((x) => lineCounts(x.toString().split('\0')), () => new Map<string, Lines>())
   const parts = (await git(folder, ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--', '.'])).toString().split('\0')
   const local = (name: string) => (name.startsWith(prefix) ? name.slice(prefix.length) : path.posix.relative(prefix, name))
   const files: Changes['files'] = []
@@ -206,9 +238,12 @@ export async function changes(folder: string): Promise<Changes> {
     if (!entry) continue
     const code = entry.slice(0, 2)
     const from = /[RC]/.test(code) ? local(parts[++i]!) : undefined
-    files.push({ path: local(entry.slice(3)), from, state: /U|AA|DD/.test(code) ? 'conflict' : code === '??' || code.includes('A') ? 'added' : code.includes('D') ? 'deleted' : from ? 'renamed' : 'changed' })
+    files.push({ path: local(entry.slice(3)), from, added: null, removed: null, state: /U|AA|DD/.test(code) ? 'conflict' : code === '??' || code.includes('A') ? 'added' : code.includes('D') ? 'deleted' : from ? 'renamed' : 'changed' })
   }
-  return { files: files.slice(0, MAX_CHANGES), note: files.length > MAX_CHANGES ? `${files.length}個のうち、${MAX_CHANGES}個を表示しています。` : '' }
+  const lines = await compare, shown = files.slice(0, MAX_CHANGES)
+  let left = MAX_COUNT_FILES
+  await Promise.all(shown.map(async (x) => Object.assign(x, lines.get(x.path) ?? (x.state === 'added' && left-- > 0 ? await countNew(folder, x.path) : {}))))
+  return { files: shown, note: files.length > MAX_CHANGES ? `${files.length}個のうち、${MAX_CHANGES}個を表示しています。` : '' }
 }
 
 function parseRefs(text: string): CommitRef[] {
@@ -261,14 +296,7 @@ export async function commit(folder: string, hash: string): Promise<CommitDetail
   const parent = parents.split(' ')[0]
   const compare = async (form: string) => (await git(folder, ['diff-tree', '-r', '-z', '-M', form, '--no-commit-id', '--relative', ...(parent ? [parent, hash] : ['--root', hash]), '--'])).toString().split('\0')
   const [parts, numbers] = await Promise.all([compare('--name-status'), compare('--numstat')])
-  const lines = new Map<string, { added: number | null; removed: number | null }>()
-  for (let i = 0; i < numbers.length - 1; i++) {
-    const [added = '', removed = '', ...name] = numbers[i]!.split('\t')
-    const count = (text: string) => (text === '-' ? null : Number(text))
-    // 改名のときは名前が空で、続けて前の名前と新しい名前が来る
-    const file = name.join('\t') || numbers[(i += 2)]!
-    lines.set(file, { added: count(added), removed: count(removed) })
-  }
+  const lines = lineCounts(numbers)
   const files: CommitDetail['files'] = []
   for (let i = 0; i < parts.length - 1;) {
     const code = parts[i++]![0]!
