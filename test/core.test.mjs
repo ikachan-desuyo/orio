@@ -972,7 +972,7 @@ test('チーム、受け口の守り、前の版の記録', async (t) => {
   assert.equal((await call({ authorization: 'Bearer x' }, {})).status, 403)
   assert.equal((await call({ authorization, origin: 'http://evil.example' }, {})).status, 403)
   assert.equal((await call({ authorization }, { method: 'notifications/initialized' })).status, 202)
-  assert.equal((await (await call({ authorization }, { id: 1, method: 'tools/list' })).json()).result.tools.length, 11)
+  assert.equal((await (await call({ authorization }, { id: 1, method: 'tools/list' })).json()).result.tools.length, 12)
   assert.equal(JSON.parse(/^data: (.*)$/m.exec(await (await call({ authorization }, { id: 1, method: 'tools/call', params: { name: 'x' } })).text())[1]).result.content[0].text, 's x')
 
   hub.close()
@@ -980,6 +980,65 @@ test('チーム、受け口の守り、前の版の記録', async (t) => {
   const { inbox: _, askers: __, held: ___, model: ____, ...old } = JSON.parse(fs.readFileSync(file, 'utf8'))
   fs.writeFileSync(file, JSON.stringify(old))
   assert.deepEqual(make().getSession(lead.id).inbox, [])
+})
+
+test('再起動: 動いている作業を待ち、断られた・止めた・壊れているときはしない', async () => {
+  const { hub, make, folder } = setup('restart')
+  const pause = () => new Promise((r) => setTimeout(r, 450))
+  assert.throws(() => hub.restart(), /再起動できません/)
+  let gone = 0, problem = ''
+  const told = []
+  hub.listen((x) => { if (x.type === 'restart') told.push([x.waiting, x.problem ?? '']) })
+  hub.restarter = { check: () => problem, go: () => { gone++ } }
+  const a = hub.createSession(folder, 'codex', 'ask'), b = hub.createSession(folder, 'gemini', 'ask', a.work)
+  const asked = (id) => until(() => hub.getSession(id).items.find((x) => x.type === 'approval' && x.status === 'waiting'))
+  const last = (h, id) => h.getSession(id).items.at(-1).text
+
+  // 断られたら、予約しない
+  await hub.send(a.id, '道具:restart_orio {}')
+  hub.resolveApproval(a.id, (await asked(a.id)).id, 'no')
+  await settled(hub, a.id)
+  assert.match(last(hub, a.id), /許可しませんでした/)
+  assert.ok(!hub.state().restart)
+
+  // 頼んだタスクが終わっても、ほかのタスクが動いている間は待つ。取り消せる
+  await hub.send(b.id, '終わらない')
+  await hub.send(a.id, '道具:restart_orio {}')
+  const ask = await asked(a.id)
+  assert.match(ask.detail, /ほかのタスク1件/)
+  hub.resolveApproval(a.id, ask.id, 'once')
+  await until(() => hub.busy === 1)
+  await pause()
+  assert.deepEqual([gone, hub.state().restart], [0, true])
+  hub.cancelRestart()
+  assert.match(last(hub, a.id), /取り消されました/)
+  await hub.stop(b.id)
+  await pause()
+  assert.deepEqual([gone, hub.state().restart], [0, false])
+
+  // 待っている間にビルドが壊れたら、取りやめて知らせる
+  hub.restart()
+  problem = '本体がありません。'
+  await pause()
+  assert.deepEqual([gone, told.at(-1)], [0, [false, '本体がありません。']])
+  assert.throws(() => hub.restart(), /本体がありません/)
+  problem = ''
+
+  // 計画の確認待ちは、再起動しても残る。返事を待っている相手も忘れない
+  const c = hub.createSession(folder, 'gemini', 'plan', a.work)
+  hub.pass(a.id, c.id, '計画して', true)
+  await until(() => hub.getSession(c.id).status === 'waiting' && hub.busy === 0)
+  await hub.send(a.id, '道具:restart_orio {}')
+  hub.resolveApproval(a.id, (await asked(a.id)).id, 'once')
+  await until(() => gone === 1)
+  assert.equal(hub.busy, 0)
+  hub.close()
+  const next = make()
+  assert.ok(next.state().restarted && !next.state().restart)
+  assert.match(last(next, a.id), /再起動しました/)
+  assert.deepEqual([next.getSession(c.id).status, next.getSession(c.id).askers.map((x) => x.id)], ['waiting', [a.id]])
+  next.close()
+  assert.ok(!make().state().restarted)
 })
 
 test('モデルと利用枠', async () => {

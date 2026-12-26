@@ -38,6 +38,13 @@ const choice = (model: unknown, effort: unknown) => {
   return { model: model as string, effort: effort as string }
 }
 
+/** アプリそのものを再起動する仕組み。Electronの側が用意する */
+export interface Restarter {
+  /** 再起動できない理由。空ならできる */
+  check(): string
+  go(): void
+}
+
 /** アプリの中心。会話の進行をまとめ、画面には出来事として知らせる。Electronには依存しない */
 export class Hub implements HubApi {
   #store: Store
@@ -54,14 +61,23 @@ export class Hub implements HubApi {
   /** サービス連携の様子の控え。何度も公式ツールを動かさないようにする */
   #links = new Map<string, { at: number; links: Promise<Links> }>()
 
+  /** 無ければ、再起動の頼みを断る */
+  restarter: Restarter | null = null
+  /** 再起動の予約。by は頼んだタスク */
+  #restart: { by: string } | null = null
+  #restarted = false
+  /** 保存が終わるまでの画像の数 */
+  #painting = 0
+
   constructor(root: string, private adapters: Partial<Record<ServiceId, Adapter>>, private find: (id: ToolName) => string | null = findTool, private painter = new Painter(path.join(root, 'draw')), private probe: Probe = runProbe) {
     this.painter.changed = (busy) => this.#emit({ type: 'draw', busy })
     this.#store = new Store(root)
     this.#root = path.resolve(root)
+    const planned = this.#afterRestart()
     // 前回の終了で途切れた作業を、動いているように見せない
     for (const meta of this.#store.sessions.values()) {
       // 途中だったやり取りは、勝手に再開しない
-      if (meta.inbox.length || meta.askers.length) { Object.assign(meta, { held: meta.inbox.length > 0, askers: [] }); this.#store.save(meta.id) }
+      if (!planned && (meta.inbox.length || meta.askers.length)) { Object.assign(meta, { held: meta.inbox.length > 0, askers: [] }); this.#store.save(meta.id) }
       if (meta.status === 'idle') continue
       let items: Item[]
       // 1つの履歴が開けなくても、アプリは起動できるようにする
@@ -73,11 +89,54 @@ export class Hub implements HubApi {
       Object.assign(meta, { status: planWaits ? 'waiting' : 'idle', activity: '' })
       this.#store.saveNow(meta.id)
     }
+    if (planned && this.#store.sessions.has(planned.by)) try { this.#put(planned.by, { type: 'notice', level: 'info', text: 'Orioを再起動しました。続けて話しかけられます。' }) } catch { /* 履歴が開けなくても起動する */ }
   }
 
   listen(listener: (event: HubEvent) => void) { this.#listeners.add(listener); return () => this.#listeners.delete(listener) }
   #emit(event: HubEvent) { for (const listener of this.#listeners) listener(event) }
   get busy() { return this.#running.size }
+
+  // ---------------------------------------------------------------- 再起動
+
+  #restartFile() { return path.join(this.#root, 'restart.json') }
+  /** 予約した再起動のあとなら、その印を読んで消す。作業の途中ではなかったので、やり取りを止めずに引き継げる */
+  #afterRestart(): { by: string } | null {
+    let by: unknown
+    try { by = JSON.parse(fs.readFileSync(this.#restartFile(), 'utf8')).by } catch { return null }
+    fs.rmSync(this.#restartFile(), { force: true })
+    this.#restarted = true
+    return { by: String(by ?? '') }
+  }
+  restart() { this.#reserve('') }
+  cancelRestart() { this.#dropRestart('再起動の予約は取り消されました。') }
+  #reserve(by: string) {
+    const problem = this.restarter ? this.restarter.check() : 'このOrioでは再起動できません。'
+    if (problem) throw new Error(problem)
+    if (this.#restart) return
+    this.#restart = { by }
+    this.#emit({ type: 'restart', waiting: true })
+    this.#restartSoon()
+  }
+  #dropRestart(note: string, problem = '') {
+    const reserved = this.#restart
+    if (!reserved) return
+    this.#restart = null
+    this.#emit({ type: 'restart', waiting: false, ...(problem && { problem }) })
+    if (this.#store.sessions.has(reserved.by)) this.#put(reserved.by, { type: 'notice', level: problem ? 'error' : 'info', text: note })
+  }
+  /** 手が空いたら再起動する。返事を送り終えたり、続きのタスクが動き出したりするのを、少し待ってから確かめる */
+  #restartSoon() {
+    if (!this.#restart) return
+    setTimeout(() => {
+      if (!this.#restart || !this.restarter || this.#running.size || this.#git.size || this.#painting) return
+      // 待っている間に、作り直しが失敗していることがある
+      const problem = this.restarter.check()
+      if (problem) return this.#dropRestart(`再起動を取りやめました。${problem}`, problem)
+      fs.writeFileSync(this.#restartFile(), JSON.stringify({ by: this.#restart.by }))
+      this.#restart = null
+      this.restarter.go()
+    }, 300)
+  }
 
   // ---------------------------------------------------------------- フォルダーと設定
 
@@ -87,6 +146,8 @@ export class Hub implements HubApi {
       services: this.#services(),
       works: [...this.#store.works.values()],
       sessions: [...this.#store.sessions.values()],
+      restart: !!this.#restart,
+      restarted: this.#restarted,
     }
   }
 
@@ -166,11 +227,14 @@ export class Hub implements HubApi {
     if (!['portrait', 'square', 'landscape'].includes(size)) throw new Error('大きさは portrait、square、landscape のどれかにしてください。')
     if (seed !== undefined && (!Number.isInteger(seed) || seed < 0 || seed >= 2 ** 32)) throw new Error('番号は 0 から 4294967295 までにしてください。')
     if ((negative !== undefined && typeof negative !== 'string') || (model !== undefined && typeof model !== 'string')) throw new Error('画像の指定が正しくありません。')
-    const made = await this.painter.draw({ prompt, negative, size, model, seed }, this.#store.settings.draw, signal)
-    const stamp = new Date().toLocaleString('sv').replace(/\D/g, '')
-    const saved = await saveNew(folder, place || `generated_images/${stamp.slice(0, 8)}-${stamp.slice(8)}.png`, made.data)
-    this.#emit({ type: 'draw', busy: '', folder })
-    return { path: saved, seed: made.seed }
+    this.#painting++
+    try {
+      const made = await this.painter.draw({ prompt, negative, size, model, seed }, this.#store.settings.draw, signal)
+      const stamp = new Date().toLocaleString('sv').replace(/\D/g, '')
+      const saved = await saveNew(folder, place || `generated_images/${stamp.slice(0, 8)}-${stamp.slice(8)}.png`, made.data)
+      this.#emit({ type: 'draw', busy: '', folder })
+      return { path: saved, seed: made.seed }
+    } finally { this.#painting--; this.#restartSoon() }
   }
   cancelDraw() { return this.painter.cancel() }
   quitDraw() { this.painter.quit() }
@@ -254,7 +318,7 @@ export class Hub implements HubApi {
       if (busy) throw new Error(`タスク「${busy.title}」がこのフォルダーで作業中です。終わるのを待つか、止めてから操作してください。`)
     }
     this.#git.add(folder)
-    try { return await act(folder, action) } finally { this.#git.delete(folder) }
+    try { return await act(folder, action) } finally { this.#git.delete(folder); this.#restartSoon() }
   }
   async changes(folder: string) { this.#known(folder); this.#watch(folder); return changes(folder) }
   async diff(folder: string, relative: string, from?: string, hash?: string) { this.#known(folder); return diff(folder, relative, from, hash) }
@@ -576,7 +640,7 @@ export class Hub implements HubApi {
 
   #brief(meta: SessionMeta): string {
     const lines = [`あなたは、アプリ「Orio」の作業「${this.#store.work(meta.work).title}」の中の、タスク「${meta.title}」です。同じ作業の中のほかのタスク（Codex、Claude Code、Gemini、Copilot、Muse Codeなどとの別々の会話）とは、道具 ${DESK} の list_tasks、read_task、send_to_task、create_task でやり取りできます。`,
-      `- Orioの操作（ピン留め、名前、モデル、タスクや作業の追加・停止・削除、画面の表示、設定）は、${DESK} の道具で行います。頼まれたら、画面を操作したり設定ファイルを書き換えたりせず、道具を使ってください。計画の段階でも、計画を書かずにそのまま使えます。確認が必要なものは、Orioがユーザーに確かめます。`,
+      `- Orioの操作（ピン留め、名前、モデル、タスクや作業の追加・停止・削除、画面の表示、設定）は、${DESK} の道具で行います。頼まれたら、画面を操作したり設定ファイルを書き換えたりせず、道具を使ってください。Orioの再起動は restart_orio でできます（プロセスを直接終了させないでください）。計画の段階でも、計画を書かずにそのまま使えます。確認が必要なものは、Orioがユーザーに確かめます。`,
       '- 計画の了承、許可の返事、APIキー、スマホの登録、確かめずに任せる範囲の設定は、ユーザー本人だけができます。頼まれたら、その場所（設定の「任せる範囲」など）を案内してください。']
     if (meta.lead) {
       lines.push('あなたは、この作業の「まとめ役」です。',
@@ -806,6 +870,15 @@ export class Hub implements HubApi {
         if (missing) throw new Error(missing)
         return (await this.models(service)).map((x) => `- ${x.id}（${x.label}）${x.standard ? ' 標準' : ''}${x.efforts.length ? ` 深さ: ${x.efforts.join('、')}` : ''}${x.note ? ` ${x.note}` : ''}`).join('\n').slice(0, MAX_MESSAGE)
       }
+      case 'restart_orio': {
+        if (this.#restart) return '再起動は、もう予約されています。動いているタスクがすべて終わると再起動します。今の返答を終えてください。'
+        const problem = this.restarter ? this.restarter.check() : 'このOrioでは再起動できません。'
+        if (problem) throw new Error(problem)
+        const others = this.#running.size - 1
+        await confirm('Orioを再起動する', `このタスクの返答${others ? `と、動いているほかのタスク${others}件` : ''}が終わってから再起動します。会話は残ります。開いているターミナルは閉じ、スマホは少しの間つながらなくなります。`)
+        this.#reserve(id)
+        return '再起動を予約しました。動いているタスクがすべて終わると再起動します。結果を待たずに、今の返答を終えてください。再起動したことは、Orioがこの会話に記します。'
+      }
       case 'usage_limits': return (await this.limits()).map((x) => `${SERVICES[x.service].label}: ${[...x.limits.map((l) => `${l.label} 残り${Math.round(100 - l.used)}%${l.resetsAt ? `（${new Date(l.resetsAt).toLocaleString('ja')} に戻る）` : ''}`), x.note].filter(Boolean).join('、')}`).join('\n')
     }
     if (name === 'image_models') {
@@ -868,7 +941,10 @@ export class Hub implements HubApi {
     const waits = plan !== null && !error && !running.abort.signal.aborted
     this.#patch(id, { status: waits ? 'waiting' : 'idle', activity: waits ? '計画の確認待ち' : '', updatedAt: Date.now() })
     this.#store.saveNow(id)
+    // 再起動を頼んだタスクをユーザーが止めたら、再起動もやめる
+    if (running.abort.signal.aborted && this.#restart?.by === id) this.#dropRestart('再起動の予約も取り消しました。')
     if (!waits) this.#settle(id, running.abort.signal.aborted ? '（ユーザーがこのタスクを止めたため、返事はありません）' : error ? `（問題が起きて終わりました: ${error}）` : '')
+    this.#restartSoon()
   }
 
   #sink(id: string, running: Running): Sink {
@@ -932,7 +1008,7 @@ export class Hub implements HubApi {
 
 /** 画面から呼んでよいものの一覧。ここに無い名前は受け付けない */
 export const HUB_METHODS = [
-  'state', 'openFolder', 'browse', 'makeFolder', 'forgetFolder', 'listFiles', 'allFiles', 'search', 'readFile', 'writeFile', 'createFile', 'renameFile', 'git', 'changes', 'diff', 'history', 'commit', 'setSettings', 'setTrust', 'clearTrust', 'createSession', 'getSession', 'setMode', 'rename',
+  'state', 'restart', 'cancelRestart', 'openFolder', 'browse', 'makeFolder', 'forgetFolder', 'listFiles', 'allFiles', 'search', 'readFile', 'writeFile', 'createFile', 'renameFile', 'git', 'changes', 'diff', 'history', 'commit', 'setSettings', 'setTrust', 'clearTrust', 'createSession', 'getSession', 'setMode', 'rename',
   'pin', 'renameWork', 'deleteWork',
   'deleteSession', 'closeTask', 'reopenTask', 'send', 'approvePlan', 'resolveApproval', 'answerQuestion', 'stop', 'image', 'pendingApprovals',
   'models', 'limits', 'links', 'createTeam', 'setVeniceKey', 'setModel', 'pass', 'deliver', 'dropInbox', 'stopWork',

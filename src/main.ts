@@ -2,6 +2,7 @@ import { execFile, spawn } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { Script } from 'node:vm'
 import { app, BrowserWindow, dialog, ipcMain, Menu, powerSaveBlocker, safeStorage, shell, Tray } from 'electron'
 import QRCode from 'qrcode'
 import type { Reply, ShellApi } from './bridge.ts'
@@ -33,6 +34,8 @@ function folderFrom(argv: string[], cwd: string): string | null {
 /** 選べる表示の大きさ */
 const ZOOMS = [0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3]
 const BAR = 44
+/** 窓を出さずに、裏で始める */
+const HIDDEN = '--hidden'
 let zoom = 1
 const viewFile = () => path.join(app.getPath('userData'), 'view.json')
 function loadZoom() {
@@ -167,7 +170,7 @@ function showTray() {
   tray = new Tray(path.join(__dirname, 'icon.png'))
   tray.setToolTip('Orio')
   tray.on('click', showWindow)
-  tray.setContextMenu(Menu.buildFromTemplate([{ label: 'Orioを開く', click: showWindow }, { label: '終了', click: quit }]))
+  tray.setContextMenu(Menu.buildFromTemplate([{ label: 'Orioを開く', click: showWindow }, { label: '再起動', click: () => { try { hub.restart() } catch (error) { dialog.showErrorBox('Orio', (error as Error).message) } } }, { label: '終了', click: quit }]))
 }
 function showWindow() {
   if (!window) return
@@ -183,6 +186,24 @@ function quit() {
     })
     if (answer === 0) return
   }
+  quitting = true
+  app.quit()
+}
+
+/** ビルドの途中や失敗のあとに再起動すると、開かなくなって、スマホからは直せなくなる */
+function restartProblem(): string {
+  if (app.isPackaged) return ''
+  const again = 'ビルド（node build.mjs）が終わっているか確かめてください。'
+  for (const x of ['main.cjs', 'preload.cjs', 'ui/index.html', 'ui/app.js', 'ui/style.css']) if (!fs.existsSync(path.join(__dirname, x))) return `Orioの本体のファイル（dist/${x}）がないため、再起動できません。${again}`
+  // 動かさずに、文法だけを確かめる
+  try { for (const x of ['main.cjs', 'preload.cjs']) new Script(fs.readFileSync(path.join(__dirname, x), 'utf8')) } catch { return `Orioの本体のファイルが壊れているため、再起動できません。${again}` }
+  return ''
+}
+function restartNow() {
+  // 窓を閉じて裏で動いていたときは、裏のまま始める。起動したときのフォルダーは引き継がない
+  const hidden = phone.enabled && !window?.isVisible()
+  const flags = process.argv.slice(1).filter((x) => x.startsWith('-') && x !== HIDDEN)
+  app.relaunch({ args: [...(app.isPackaged ? [] : [app.getAppPath()]), ...flags, ...(hidden ? [HIDDEN] : [])] })
   quitting = true
   app.quit()
 }
@@ -203,7 +224,7 @@ function createWindow() {
   page.on('will-navigate', (event) => event.preventDefault())
   page.session.setPermissionRequestHandler((_, permission, done) => done(permission === 'clipboard-sanitized-write'))
   // 確認用に別の保存先で動かすときは、使っている窓から入力を奪わない
-  window.once('ready-to-show', () => (process.env.ORIO_DATA ? window?.showInactive() : window?.show()))
+  window.once('ready-to-show', () => (process.argv.includes(HIDDEN) && phone.enabled ? undefined : process.env.ORIO_DATA ? window?.showInactive() : window?.show()))
   window.on('focus', () => window?.flashFrame(false))
   window.on('close', (event) => {
     if (quitting || (!hub.busy && !phone.enabled)) return
@@ -241,6 +262,7 @@ if (!app.requestSingleInstanceLock({ folder: startFolder })) {
     if (!process.argv.includes('--dev')) Menu.setApplicationMenu(null)
     const keys = await keyBox()
     hub = new Hub(app.getPath('userData'), { codex: new CodexAdapter(), claude: new ClaudeAdapter(), gemini: new GeminiAdapter(), copilot: new CopilotAdapter(), muse: new MuseAdapter(), venice: new VeniceAdapter(path.join(app.getPath('userData'), 'venice'), keys) })
+    hub.restarter = { check: restartProblem, go: restartNow }
     phone = new PhoneServer(app.getPath('userData'), hub, path.join(__dirname, 'ui'), Number(process.env.ORIO_PORT) || undefined)
     if (phone.enabled) {
       showTray()

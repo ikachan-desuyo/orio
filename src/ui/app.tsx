@@ -132,6 +132,9 @@ const EDIT_KEYS: [string, string][] = [
 interface DraftBox { text: string; images: Draft[] }
 const EMPTY: DraftBox = { text: '', images: [] }
 
+/** 再起動のあとに戻す場所と、書きかけの依頼。貼った画像は大きいので残さない */
+const BACK = 'restart-back'
+
 function App() {
   const [app, setApp] = useState<AppState | null>(null)
   const [folder, setFolder] = useState('')
@@ -313,6 +316,10 @@ function App() {
       if (event.type === 'show' && event.session === place.current.session) respond.current(event.show)
       // Orioの外でファイルが変わったり、コミットされたりしたとき
       if (event.type === 'files' && event.folder === place.current.folder) setVersion((x) => x + 1)
+      if (event.type === 'restart') {
+        setApp((x) => x && { ...x, restart: event.waiting })
+        if (event.problem) setToast(`再起動を取りやめました。${event.problem}`)
+      }
       if (event.type === 'services') setApp((x) => x && { ...x, services: event.services })
       if (event.type === 'draw') { setDrawing((x) => ({ busy: event.busy, made: x.made + (event.folder ? 1 : 0) })); if (event.folder) changed() }
       if (event.type === 'work') setApp((x) => x && { ...x, works: [...x.works.filter((w) => w.id !== event.work.id), event.work] })
@@ -345,8 +352,24 @@ function App() {
       }
     })
     bridge.onOpenFolder(openFolder)
-    hub.state().then(async (state) => { setApp(state); await openFolder(await shell.startFolder()) }, fail)
+    const back = phone ? null : localStorage.getItem(BACK)
+    hub.state().then(async (state) => {
+      setApp(state)
+      const start = await shell.startFolder()
+      if (start || !back || !state.restarted) return openFolder(start)
+      // 再起動の前に見ていた場所へ戻す
+      const { folder: at, session, texts } = JSON.parse(back) as { folder: string; session: string; texts: [string, string][] }
+      setDrafts(Object.fromEntries(texts.map(([key, text]) => [key, { text, images: [] }])))
+      const meta = state.sessions.find((x) => x.id === session)
+      if (meta) await openSession(meta)
+      else if (state.settings.recent.includes(at)) await openFolder(at)
+    }).catch(fail)
   }, [])
+
+  useEffect(() => {
+    if (phone || !folder) return
+    localStorage.setItem(BACK, JSON.stringify({ folder, session: current?.id ?? '', texts: Object.entries(drafts).filter(([, x]) => x.text).map(([key, x]) => [key, x.text]) }))
+  }, [folder, current?.id, drafts])
 
   // 件数を左のバーに出すので、一覧を開いていなくても調べておく
   useEffect(() => { setChanges(null); setQuery(''); trail.current = { list: [], at: -1 } }, [folder])
@@ -735,6 +758,8 @@ function App() {
     { group: '探す・開く', keys: ['Ctrl+K Ctrl+S'], label: 'キー操作の一覧', shown: true, run: open('keys') },
     ...EDIT_KEYS.map(([keys, label]) => ({ group: '編集', keys: [keys], label, shown: true, ready: false, run() {} })),
   ]
+  const busy = app.sessions.filter((x) => x.status === 'running' || (x.status === 'waiting' && x.activity !== '計画の確認待ち')).length
+  const restart = () => { setDialog(null); hub.restart().catch(fail) }
   const actions: Command[] = [
     ...shortcuts.current.filter((x) => x.label && x.ready !== false).map((x) => ({ label: x.label, note: x.keys[0] ?? '', run: x.run })),
     ...(folder && !phone ? [{ label: '新しいファイル', note: '', run: () => { fileMenu(null)[0]?.run() } }] : []),
@@ -742,6 +767,7 @@ function App() {
     ...(folder ? [{ label: 'チームで始める', note: 'まとめ役と、AIごとのタスク', run: makeTeam }] : []),
     { label: 'スマホ連携', note: '', run: () => setDialog('phone') },
     { label: 'サービス連携', note: 'ログイン・アカウント・Git', run: () => setDialog('links') },
+    { label: 'Orioを再起動', note: '動いている作業が終わってから', run: restart },
     { label: '配色を選ぶ', note: '設定', run: () => setDialog('settings') },
   ]
   const recents: Command[] = app.settings.recent.map((x) => ({ label: base(x), note: 'フォルダー', run: () => { void openFolder(x) } }))
@@ -757,6 +783,7 @@ function App() {
         <div class="brand"><img src="logo.svg" alt="" /><Wordmark /></div>
         <button class="cmd" onClick={() => setDialog('find')}>作業・ファイル・操作・文字を検索　Ctrl+K</button><span />
       </header>}
+      {app.restart && <div class="restarting" role="status"><i class="dot" /><span>{busy ? `動いている作業${busy}件が終わったら、Orioを再起動します` : 'Orioを再起動します'}</span><button onClick={() => hub.cancelRestart().catch(fail)}>取り消す</button></div>}
       {phone && link === 'lost' && <p class="lost" role="status">つなぎ直しています</p>}
       {phone && pending.length > 0 && !waitList && <WaitingBar count={pending.length} onOpen={() => { setWaitList({ focus: '', missed: false }); reloadPending()?.catch(fail) }} />}
       {!folder ? (
@@ -906,6 +933,8 @@ function App() {
         <button class="sub" onClick={() => setDialog('links')}>サービス連携を開く</button>
         <TrustPanel trust={app.settings.trust} onError={fail} />
         {!phone && <><h3>Venice（従量課金）</h3><div class="size"><button class="sub" onClick={() => { setDialog(null); veniceKey() }}>{veniceReady ? 'APIキーを変える' : 'APIキーを登録する'}</button>{veniceReady && <button class="sub" onClick={() => { setDialog(null); dropVenice() }}>登録を消す</button>}<button class="link" onClick={() => shell.openLink('https://venice.ai/settings/api')}>キーを作るページを開く</button></div></>}
+        <h3>Orioの再起動</h3><p class="lead">新しくビルドしたOrioに切り替えるときなどに使います。動いている作業が終わってから再起動し、会話は残ります。{phone ? '少しの間つながらなくなり、自動でつなぎ直します。' : '開いているターミナルは閉じます。'}</p>
+        <button class="sub" disabled={app.restart} onClick={restart}>{app.restart ? '再起動を待っています' : 'Orioを再起動する'}</button>
         {!phone && <><h3>キー操作</h3><button class="sub" onClick={() => setDialog('keys')}>キー操作の一覧を見る</button></>}
         {phone && <><PushSettings onError={fail} />
           <h3>Venice（従量課金）</h3><p>{veniceReady ? 'APIキーは登録済みです' : /キー/.test(veniceHint) ? 'APIキーは未登録です' : veniceHint}</p><p class="lead">登録や変更はPCの設定で行います。</p>

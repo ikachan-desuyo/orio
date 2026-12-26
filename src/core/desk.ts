@@ -23,6 +23,7 @@ const TOOLS = [
   { name: 'change_settings', title: 'Orioの設定を変える', description: '配色、表示の大きさ、画像の設定を変えます。変えるものだけを書きます。', inputSchema: { type: 'object', properties: { palette: { type: 'string', enum: ['shinryoku', 'budou', 'miru'], description: '深緑と鳥の子、葡萄と若草、海松と桃' }, zoom: { type: 'string', enum: ['in', 'out', 'reset'], description: '表示を大きく、小さく、元に戻す。ユーザーがPCでこのタスクを見ているときだけ動く' },
     image: { type: 'object', description: '画像を作るときの設定', properties: { engine: { type: 'string', enum: ['comfy', 'webui'] }, model: text('image_models で分かる名前'), steps: { type: 'integer' }, cfg: { type: 'number' }, quality: text('いつも付ける言葉'), negative: text('いつも避ける言葉') } } } }, annotations: LIGHT },
   { name: 'list_models', title: 'モデルの一覧を見る', description: 'AIごとの、使えるモデルの番号と、選べる考える深さを返します。', inputSchema: { type: 'object', properties: { service: { type: 'string', enum: SERVICE_IDS } }, required: ['service'] }, annotations: { readOnlyHint: true } },
+  { name: 'restart_orio', title: 'Orioを再起動する', description: 'Orioのアプリを再起動します。ユーザーに確認が出ます。すぐには止めず、この返答と、動いているほかのタスクがすべて終わってから再起動するので、呼んだら待たずに返答を終えてください。会話は残ります。Orio自身のソースを変えたあとなら、先にビルドを済ませてください。ユーザーに頼まれたときだけ使ってください。', inputSchema: { type: 'object', properties: {} }, annotations: HEAVY },
   { name: 'usage_limits', title: '利用枠の残りを見る', description: 'すべてのAIの、利用枠の残りと残高を返します。', inputSchema: { type: 'object', properties: {} }, annotations: { readOnlyHint: true } },
 ]
 const DRAW_TOOLS = [

@@ -200,7 +200,13 @@ export interface LinkStatus {
   docs: string
 }
 export interface Links { at: number; folder: string; links: LinkStatus[] }
-export interface AppState { settings: Settings; services: ServiceState[]; works: Work[]; sessions: SessionMeta[] }
+export interface AppState {
+  settings: Settings; services: ServiceState[]; works: Work[]; sessions: SessionMeta[]
+  /** 再起動の予約があり、動いている作業が終わるのを待っている */
+  restart: boolean
+  /** 予約した再起動のあとの起動か。前に見ていた場所へ戻すのに使う */
+  restarted: boolean
+}
 /** フォルダーを選ぶ画面の1階層。problem は、そのフォルダーを開けない理由 */
 export interface Places { path: string; parent: string; problem: string; folders: { name: string; path: string }[]; more: boolean }
 export interface FileEntry { name: string; path: string; dir: boolean }
@@ -262,10 +268,15 @@ export type HubEvent =
   | { type: 'draw'; busy: string; folder?: string }
   | { type: 'work'; work: Work }
   | { type: 'workDeleted'; work: string }
+  /** 再起動の予約が変わった。problem は、始められずに取りやめた理由 */
+  | { type: 'restart'; waiting: boolean; problem?: string }
 
 /** 画面から中心部分を呼ぶ窓口。PCではElectronの中で、スマホではTailscale越しのHTTPで呼ぶ */
 export interface HubApi {
   state(): AppState
+  /** Orioの再起動を予約する。動いている作業がすべて終わってから再起動する */
+  restart(): void
+  cancelRestart(): void
   openFolder(path: string): string
   /** PCの中のフォルダーをたどる。空なら、選び始める場所の一覧 */
   browse(folder: string): Promise<Places>
