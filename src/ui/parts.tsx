@@ -2,6 +2,7 @@ import DOMPurify from 'dompurify'
 import { marked } from 'marked'
 import type { ComponentChildren } from 'preact'
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks'
+import { SERVICES, type UserItem } from '../shared.ts'
 import type { ApprovalItem, Item, PlanItem, QuestionItem, ToolItem } from '../shared.ts'
 import { hub, phone } from './api.ts'
 
@@ -9,7 +10,7 @@ const ICONS = {
   work: 'M4 5h16v11H9l-5 4z', files: 'M3 6h6l2 2h10v11H3z', plus: 'M12 5v14M5 12h14', x: 'M6 6l12 12M18 6L6 18', up: 'M12 19V5M6 11l6-6 6 6',
   stop: 'M7 7h10v10H7z', trash: 'M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13', code: 'M9 7l-5 5 5 5M15 7l5 5-5 5', swap: 'M4 8h14l-4-4M20 16H6l4 4',
   search: 'M10 4a6 6 0 1 0 0 12 6 6 0 0 0 0-12zM14.5 14.5L20 20', settings: 'M4 7h9M17 7h3M4 17h3M11 17h9M15 5a2 2 0 1 0 0 4 2 2 0 0 0 0-4zM9 15a2 2 0 1 0 0 4 2 2 0 0 0 0-4z', back: 'M15 5l-7 7 7 7', changes: 'M7 4v12M3 12l4 4 4-4M17 20V8M13 12l4-4 4 4', term: 'M4 5h16v14H4zM7 9l3 3-3 3M12 15h5', phone: 'M8 3h8v18H8zM11 18h2',
-  history: 'M7 8v8M7 8a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM7 20a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM17 10a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM17 10c0 4-10 2-10 6', file: 'M6 3h8l4 4v14H6zM14 3v4h4', next: 'M9 5l7 7-7 7', opened: 'M3 19V6h6l2 2h8v3M3 19l3-8h16l-3 8z', image: 'M4 5h16v14H4zM4 16l5-5 4 4 3-3 4 4M15 9v.01', tag: 'M4 4h8l8 8-8 8-8-8zM8 8v.01', tree: 'M4 6h8M9 12h11M9 18h11M5 10v8', rows: 'M4 6h16M4 12h16M4 18h16', split: 'M4 5h16v14H4zM12 5v14', widen: 'M9 4H4v5M15 20h5v-5M4 4l6 6M20 20l-6-6', pin: 'M9 4h6l-1 6 4 4H6l4-4zM12 14v6', more: 'M5 12v.01M12 12v.01M19 12v.01', save: 'M5 4h11l3 3v13H5zM8 4v5h7V4M8 20v-6h8v6', undo: 'M9 14l-5-5 5-5M4 9h10a6 6 0 0 1 0 12h-3', download: 'M12 4v11M7 11l5 5 5-5M4 20h16', stash: 'M4 6h16v4H4zM5 10v9h14v-9M10 14h4', reload: 'M19 12a7 7 0 1 1-2-5l2 2M19 4v5h-5',
+  history: 'M7 8v8M7 8a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM7 20a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM17 10a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM17 10c0 4-10 2-10 6', file: 'M6 3h8l4 4v14H6zM14 3v4h4', next: 'M9 5l7 7-7 7', opened: 'M3 19V6h6l2 2h8v3M3 19l3-8h16l-3 8z', image: 'M4 5h16v14H4zM4 16l5-5 4 4 3-3 4 4M15 9v.01', tag: 'M4 4h8l8 8-8 8-8-8zM8 8v.01', tree: 'M4 6h8M9 12h11M9 18h11M5 10v8', rows: 'M4 6h16M4 12h16M4 18h16', split: 'M4 5h16v14H4zM12 5v14', widen: 'M9 4H4v5M15 20h5v-5M4 4l6 6M20 20l-6-6', pin: 'M9 4h6l-1 6 4 4H6l4-4zM12 14v6', more: 'M5 12v.01M12 12v.01M19 12v.01', save: 'M5 4h11l3 3v13H5zM8 4v5h7V4M8 20v-6h8v6', undo: 'M9 14l-5-5 5-5M4 9h10a6 6 0 0 1 0 12h-3', download: 'M12 4v11M7 11l5 5 5-5M4 20h16', gauge: 'M4 18a9 9 0 1 1 16 0M12 15l4-5M12 15v.01', pass: 'M4 12h13M12 6l6 6-6 6M21 5v14', stash: 'M4 6h16v4H4zM5 10v9h14v-9M10 14h4', reload: 'M19 12a7 7 0 1 1-2-5l2 2M19 4v5h-5',
 }
 export const Icon = ({ name }: { name: keyof typeof ICONS }) => <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d={ICONS[name]} /></svg>
 
@@ -120,11 +121,23 @@ function Ask({ item, act }: { item: QuestionItem; act: Act }) {
   )
 }
 
+/** ほかのタスクから届いたもの。長い返事は畳んでおく */
+function Received({ item, onLink, onOpen }: { item: UserItem; onLink(href: string): void; onOpen(id: string): void }) {
+  const from = item.from!
+  return (
+    <details class="card from" open={item.text.length < 600}>
+      <summary><i class="th" style={{ background: SERVICES[from.service].color }} /><button class="link" onClick={(e) => { e.preventDefault(); onOpen(from.id) }}>{from.title}</button><span>{item.reply ? 'からの返事' : 'からの伝言'}</span></summary>
+      <Markdown text={item.text} onLink={onLink} />
+    </details>
+  )
+}
+
 export type Act = (run: (session: string) => Promise<unknown>) => void
-export function ItemView({ item, session, busy, act, onImage, onRevise, onLink }: { item: Item; onLink(href: string): void; session: string; busy: boolean; act: Act; onImage(url: string): void; onRevise(): void }) {
+export function ItemView({ item, session, busy, act, onImage, onRevise, onLink, onPass, onOpen }: { onPass?(text: string): void; /** 送り主のタスクを開く */ onOpen(id: string): void; item: Item; onLink(href: string): void; session: string; busy: boolean; act: Act; onImage(url: string): void; onRevise(): void }) {
   switch (item.type) {
-    case 'user': return <div class="me">{item.images.length > 0 && <div class="shots">{item.images.map((x) => <StoredImage key={x} session={session} name={x} onOpen={onImage} />)}</div>}{item.text}</div>
-    case 'text': return <Markdown text={item.text} onLink={onLink} />
+    case 'user': if (item.from) return <Received item={item} onLink={onLink} onOpen={onOpen} />
+      return <div class="me">{item.images.length > 0 && <div class="shots">{item.images.map((x) => <StoredImage key={x} session={session} name={x} onOpen={onImage} />)}</div>}{item.text}</div>
+    case 'text': return <div class="said"><Markdown text={item.text} onLink={onLink} />{onPass && <button class="pass" title="この返答を、ほかのタスクに渡して意見や作業を頼む" onClick={() => onPass(item.text)}><Icon name="pass" />ほかのタスクに渡す</button>}</div>
     case 'tool': return <Tool item={item} />
     case 'plan': return <Plan item={item} busy={busy} act={act} onRevise={onRevise} onLink={onLink} />
     case 'approval': return <Approval item={item} act={act} />

@@ -1,4 +1,5 @@
-import type { Question, Risk, ToolItem } from '../shared.ts'
+import type { Limit, ModelInfo, Question, Risk, ToolItem } from '../shared.ts'
+import type { DeskAccess } from './desk.ts'
 
 /** plan: 変更せずに調べて計画を出す / execute: 了承された計画を実行する / ask: 必要なところで許可を求めながら進める */
 export type Stage = 'plan' | 'execute' | 'ask'
@@ -24,18 +25,31 @@ export interface Run {
   text: string
   images: string[]
   signal: AbortSignal
+  /** 空ならサービスの標準 */
+  model: string
+  effort: string
+  /** 前に標準以外のモデルを使った会話か */
+  picked: boolean
+  /** 自分がどのタスクで、ほかのタスクとどうやり取りするか */
+  brief: string
+  desk: DeskAccess | null
   sink: Sink
 }
 
 export interface Adapter {
   /** 計画が出たときはその本文を返す。普通の返答なら null */
   run(run: Run): Promise<{ plan: string | null }>
+  models(): Promise<ModelInfo[]>
+  limits(): Promise<Limit[]>
   close(): void
 }
 
 export const GO_AHEAD = `ユーザーが計画を了承しました。直前の計画のとおりに、最後まで実行してください。
 計画に無い削除・公開・送信・購入などが必要になった場合は、実行せずに結果に書いてください。
 終わったら、行ったこと、確認した結果、できなかったことを日本語で簡潔に報告してください。`
+
+/** 枠の長さから、見出しを作る */
+export const span = (minutes: number | null | undefined) => (!minutes ? '利用枠' : minutes % 1440 === 0 ? (minutes === 10080 ? '1週間' : `${minutes / 1440}日`) : minutes % 60 === 0 ? `${minutes / 60}時間` : `${minutes}分`)
 
 export const MAX_OUTPUT = 20_000
 export const clip = (text: string) => (text.length > MAX_OUTPUT ? `…（前を省略）\n${text.slice(-MAX_OUTPUT)}` : text)

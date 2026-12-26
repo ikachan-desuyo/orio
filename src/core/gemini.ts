@@ -1,9 +1,11 @@
 import { execFile, spawn, spawnSync, type ChildProcess } from 'node:child_process'
 import fs from 'node:fs/promises'
+import os from 'node:os'
 import path from 'node:path'
 import readline from 'node:readline'
-import type { Risk } from '../shared.ts'
+import type { Limit, ModelInfo, Risk } from '../shared.ts'
 import { clip, GO_AHEAD, PLAN_PROMPT, stripMark, type Adapter, type Run } from './adapter.ts'
+import { DESK, deskCall } from './desk.ts'
 import { commandRisk, fileRisk } from './risk.ts'
 import { childEnv, findTool } from './tools.ts'
 
@@ -19,8 +21,14 @@ const fileOf = (call: Json): string => plainPath(String(call.rawInput?.Path ?? c
 /** 計画などの下書き。フォルダーの中ではなく、Gemini自身の置き場に書かれる */
 const isDraft = (call: Json) => !!(call.rawInput ?? call.args)?.ArtifactMetadata || /[\\/]\.gemini[\\/]antigravity[^\\/]*[\\/]brain[\\/]/.test(fileOf(call))
 
+/** Orioの道具の使い方を読んでいるだけのもの */
+const isGuide = (call: Json) => /[\\/]\.gemini[\\/]antigravity[^\\/]*[\\/]mcp[\\/]orio[\\/]/.test(fileOf(call))
+const isOwn = (call: Json) => call.name === 'call_mcp_tool' && (call.rawInput ?? call.args)?.ServerName === DESK
+
 function describe(folder: string, call: Json): { title: string; detail: string; risk: Risk } {
   const input: Json = call.rawInput ?? call.args ?? {}
+  const own = isOwn(call) && deskCall(String(input.ToolName), input.Arguments)
+  if (own) return { ...own, risk: { outside: [], destructive: false } }
   const file = fileOf(call)
   const short = file ? path.relative(folder, path.resolve(folder, file)) || '.' : ''
   const risk = file ? fileRisk(folder, [file], call.kind === 'delete') : { outside: [], destructive: false }
@@ -40,6 +48,8 @@ function describe(folder: string, call: Json): { title: string; detail: string; 
 /** Googleの公式ツール（Antigravity CLI、agy）を、外のアプリから動かすための決まり（ACP）で使う。1回の依頼ごとに1つ動かす */
 export class GeminiAdapter implements Adapter {
   #children = new Set<ChildProcess>()
+  /** 公式ツールの側で選ばれている、標準のモデル */
+  #standard = ''
 
   constructor(private command = () => ({ file: findTool('gemini'), args: ['acp'] }), private patience = 4000) {}
 
@@ -78,6 +88,7 @@ export class GeminiAdapter implements Adapter {
       const call = { ...calls.get(update.toolCallId), ...update }
       calls.set(update.toolCallId, call)
       if (call.name === 'ask_question') { asked = true; return }
+      if (isGuide(call)) return
       if (isDraft(call)) {
         if (stage === 'plan') draft = String((call.rawInput ?? call.args)?.Content ?? draft)
         return
@@ -117,6 +128,7 @@ export class GeminiAdapter implements Adapter {
       if (stage === 'plan' && CHANGES.has(call.kind) && !isDraft(call)) return no()
       const once = choose('allow_once'), always = choose('allow_always')
       if (!once && !always) return no()
+      if (isOwn(call)) return { outcome: { outcome: 'selected', optionId: (once ?? always)!.optionId } }
       const answer = await sink.approve({ ...describe(folder, call), reason: '', canRemember: !!always && !!once })
       if (answer === 'no' || signal.aborted) return no()
       return { outcome: { outcome: 'selected', optionId: (answer === 'session' ? always ?? once : once ?? always)!.optionId } }
@@ -142,13 +154,22 @@ export class GeminiAdapter implements Adapter {
     signal.addEventListener('abort', stop)
     try {
       await request('initialize', { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: 'orio', version: '0.1.0' } })
-      if (run.ref) { await request('session/resume', { sessionId: run.ref, cwd: folder, mcpServers: [] }); session = run.ref }
-      else { session = (await request('session/new', { cwd: folder, mcpServers: [] })).sessionId; sink.ref(session) }
+      const mcpServers = run.desk ? [{ type: 'http', name: DESK, url: run.desk.url, headers: [{ name: 'Authorization', value: run.desk.authorization }] }] : []
+      if (run.ref) { await request('session/resume', { sessionId: run.ref, cwd: folder, mcpServers }); session = run.ref }
+      else {
+        const made = await request('session/new', { cwd: folder, mcpServers })
+        session = made.sessionId
+        this.#standard = made.models?.currentModelId ?? this.#standard
+        sink.ref(session)
+      }
+      if (!run.model && run.picked && !this.#standard) this.#standard = (await request('session/new', { cwd: folder, mcpServers: [] })).models?.currentModelId ?? ''
+      const model = run.model || (run.picked ? this.#standard : '')
+      if (model) await request('session/set_model', { sessionId: session, modelId: model })
       await request('session/set_mode', { sessionId: session, modeId: stage === 'plan' ? 'plan' : 'default' })
       signal.throwIfAborted()
       talking = true
       const body = stage === 'plan' ? PLAN_EXTRA + PLAN_PROMPT + run.text : stage === 'execute' ? GO_AHEAD : run.text || '画像を見てください。'
-      const { stopReason } = await request('session/prompt', { sessionId: session, prompt: [...images, { type: 'text', text: run.ref ? body : INSTRUCTIONS + body }] })
+      const { stopReason } = await request('session/prompt', { sessionId: session, prompt: [...images, { type: 'text', text: run.ref ? body : `${INSTRUCTIONS}${run.brief && `${run.brief}\n\n`}${body}` }] })
       signal.throwIfAborted()
       if (broke) throw new Error(broke)
       if (stopReason === 'refusal') sink.notice('Geminiが、この依頼への対応を断りました。')
@@ -171,6 +192,30 @@ export class GeminiAdapter implements Adapter {
     if (reply.kind === 'answer') return { plan: null }
     sink.removeText(last)
     return { plan: reply.text }
+  }
+
+  /** 会話を始めずに、公式ツールに問い合わせる */
+  #read(args: string[]): Promise<string> {
+    const { file } = this.command()
+    if (!file) throw new Error('Geminiの公式ツール（Antigravity CLI、agy）が見つかりません。')
+    return new Promise((resolve, reject) => {
+      const child = execFile(file, args, { cwd: os.tmpdir(), env: childEnv(), windowsHide: true, timeout: 25_000, encoding: 'utf8' }, (error, out, problem) => {
+        if (error) reject(new Error(`Geminiから情報を受け取れませんでした。${problem.trim().slice(-300)}`))
+        else resolve(out)
+      })
+      child.stdin?.end()
+    })
+  }
+  async models(): Promise<ModelInfo[]> {
+    return (await this.#read(['models'])).split(/\r?\n/).map((x) => /^([\w.-]+)\t(.+)$/.exec(x)).filter((x) => !!x).map(([, id, label]) => ({ id: id!, label: label!.trim(), efforts: [], standard: false }))
+  }
+  async limits(): Promise<Limit[]> {
+    const groups: Json[] = JSON.parse(await this.#read(['usage', '--json'])).command?.data?.groups ?? []
+    if (!groups.length) throw new Error('Geminiの利用枠を確認できませんでした。ログインの状態を確かめてください。')
+    return groups.flatMap((g) => (g.buckets ?? []).filter((x: Json) => typeof x.remaining_fraction === 'number').map((x: Json) => ({
+      label: `${String(g.name).replace(/ models$/i, '').replace(' and ', '・')} ${x.window === 'weekly' ? '1週間' : x.window === '5h' ? '5時間' : x.name}`,
+      used: Math.round((1 - x.remaining_fraction) * 1000) / 10, resetsAt: x.reset_time ? Date.parse(x.reset_time) : null,
+    })))
   }
 
   #kill(child: ChildProcess) {

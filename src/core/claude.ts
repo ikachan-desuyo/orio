@@ -1,8 +1,10 @@
 import fs from 'node:fs/promises'
+import os from 'node:os'
 import path from 'node:path'
 import type { CanUseTool, Options, PermissionResult, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
-import type { Question, Risk } from '../shared.ts'
+import type { Limit, ModelInfo, Question, Risk } from '../shared.ts'
 import { clip, GO_AHEAD, type Adapter, type Run } from './adapter.ts'
+import { DESK, deskCall } from './desk.ts'
 import { commandRisk, fileRisk } from './risk.ts'
 import { childEnv, findTool } from './tools.ts'
 
@@ -14,6 +16,8 @@ const PLAN_INSTRUCTIONS = `まず、依頼が「調べる・読む・説明す�
 - 調べて答えるだけの依頼なら、必要なものを読んで、そのまま返答で答えてください。計画ファイルは書かず、ExitPlanMode も呼ばないでください。
 - 状態を変える操作が必要な依頼なら、先に必要なだけ調べ、計画ファイルに、何をどう変えるか、影響範囲、確認の方法、元に戻せない操作の有無を日本語で簡潔に書き、ExitPlanMode を呼んでください。計画の内容を返答で繰り返す必要はありません。
 - 決められない点があるときは、AskUserQuestion で質問してください。`
+/** Orioの道具の、Claudeから見た名前の頭 */
+const OWN = `mcp__${DESK}__`
 const EDITS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit'])
 const MIME: Record<string, string> = { '.png': 'image/png', '.jpg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp' }
 
@@ -22,6 +26,8 @@ function describe(folder: string, name: string, input: Json): { title: string; d
   const file = input.file_path ?? input.notebook_path ?? input.path
   const short = file ? path.relative(folder, path.resolve(folder, file)) || '.' : ''
   const risk = file ? fileRisk(folder, [file]) : none
+  const own = name.startsWith(OWN) && deskCall(name.slice(OWN.length), input)
+  if (own) return { ...own, risk: none }
   switch (name) {
     case 'Bash': case 'PowerShell': return { title: 'コマンドを実行', detail: input.command ?? '', risk: commandRisk(folder, input.command ?? '') }
     case 'Write': return { title: `${short} を書き込み`, detail: input.content ?? '', risk }
@@ -76,6 +82,7 @@ export class ClaudeAdapter implements Adapter {
         if (!answers) return { behavior: 'deny', message: 'ユーザーは答えませんでした。' }
         return { behavior: 'allow', updatedInput: { ...input, answers: Object.fromEntries(Object.entries(answers).map(([id, x]) => [id, x.join(', ')])) } }
       }
+      if (name.startsWith(OWN)) return { behavior: 'allow' }
       if (run.stage === 'plan' && EDITS.has(name)) return { behavior: 'deny', message: '今は計画の段階なので、変更はできません。' }
       const shown = describe(folder, name, input)
       if (options.blockedPath && !shown.risk.outside.includes(options.blockedPath)) {
@@ -103,9 +110,12 @@ export class ClaudeAdapter implements Adapter {
       permissionMode: run.stage === 'plan' ? 'plan' : run.stage === 'execute' ? 'acceptEdits' : 'default',
       includePartialMessages: true,
       ...(run.stage === 'plan' ? { planModeInstructions: PLAN_INSTRUCTIONS } : {}),
-      systemPrompt: { type: 'preset', preset: 'claude_code', append: INSTRUCTIONS },
+      systemPrompt: { type: 'preset', preset: 'claude_code', append: `${INSTRUCTIONS}\n\n${run.brief}`.trim() },
       stderr: (data) => { errors = (errors + data).slice(-600) },
       ...(run.ref ? { resume: run.ref } : {}),
+      ...(run.model ? { model: run.model } : {}),
+      ...(run.effort ? { effort: run.effort as Options['effort'] } : {}),
+      ...(run.desk ? { mcpServers: { [DESK]: { type: 'http', url: run.desk.url, headers: { Authorization: run.desk.authorization } } } } : {}),
     }
     const session = query({ prompt: prompt(), options })
     const handle = { close: () => session.close() }
@@ -163,6 +173,36 @@ export class ClaudeAdapter implements Adapter {
     }
     signal.throwIfAborted()
     return { plan }
+  }
+
+  /** 会話を始めずに、Claude Codeに問い合わせる。利用枠は使わない */
+  async #ask<T>(read: (session: ReturnType<Query>) => Promise<T>): Promise<T> {
+    const executable = this.find()
+    if (!executable) throw new Error('Claude Codeの公式ツール（claude）が見つかりません。')
+    const query = await this.load()
+    const ended = Promise.withResolvers<void>()
+    async function* silent(): AsyncGenerator<SDKUserMessage> { await ended.promise }
+    const session = query({ prompt: silent(), options: { cwd: os.tmpdir(), pathToClaudeCodeExecutable: executable, env: childEnv({ CLAUDE_AGENT_SDK_CLIENT_APP: 'orio/0.1.0' }), settingSources: [], persistSession: false } })
+    const handle = { close: () => session.close() }
+    this.#running.add(handle)
+    try { return await read(session) } finally { ended.resolve(); session.close(); this.#running.delete(handle) }
+  }
+
+  async models(): Promise<ModelInfo[]> {
+    const all = await this.#ask((x) => x.supportedModels())
+    const standard = all.find((x) => x.value === 'default')?.resolvedModel
+    return all.filter((x) => x.value !== 'default').map((x) => ({ id: x.value, label: x.displayName, efforts: x.supportedEffortLevels ?? [], standard: !!standard && x.resolvedModel === standard }))
+  }
+
+  async limits(): Promise<Limit[]> {
+    const { rate_limits: all } = await this.#ask((x) => x.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({ skipBehaviors: true }))
+    if (!all) throw new Error('契約の利用枠を確認できませんでした。Claude Codeのログインの状態を確かめてください。')
+    const row = (label: string, x?: { utilization: number | null; resets_at: string | null } | null): Limit[] =>
+      x && x.utilization !== null ? [{ label, used: x.utilization, resetsAt: x.resets_at ? Date.parse(x.resets_at) : null }] : []
+    return [
+      ...row('5時間', all.five_hour), ...row('1週間', all.seven_day), ...row('Opus 1週間', all.seven_day_opus), ...row('Sonnet 1週間', all.seven_day_sonnet),
+      ...(all.model_scoped ?? []).flatMap((x) => row(`${x.display_name} 1週間`, x)),
+    ]
   }
 
   close() { for (const x of [...this.#running]) x.close() }

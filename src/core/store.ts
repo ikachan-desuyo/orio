@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import type { Item, Session, SessionMeta, Settings, Work } from '../shared.ts'
 
-const DEFAULTS: Settings = { palette: 'shinryoku', service: 'claude', mode: 'plan', recent: [] }
+const DEFAULTS: Settings = { palette: 'shinryoku', service: 'claude', mode: 'plan', recent: [], models: {} }
 const EXTENSIONS: Record<string, string> = { 'image/png': '.png', 'image/jpeg': '.jpg', 'image/gif': '.gif', 'image/webp': '.webp' }
 
 function writeJson(file: string, value: unknown) {
@@ -26,7 +26,9 @@ export class Store {
     this.settings = { ...DEFAULTS, ...readJson(path.join(root, 'settings.json')) }
     for (const id of fs.readdirSync(path.join(root, 'sessions'))) {
       const meta: SessionMeta | null = readJson(path.join(root, 'sessions', id, 'meta.json'))
-      if (meta?.id === id) this.sessions.set(id, meta)
+      if (meta?.id !== id) continue
+      // 前の版の記録に無いものを補う
+      this.sessions.set(id, { ...{ lead: false, model: '', effort: '', inbox: [], held: false, askers: [] }, ...meta })
     }
     const works: unknown = readJson(path.join(root, 'works.json'))
     for (const work of Array.isArray(works) ? works as Work[] : []) this.works.set(work.id, work)

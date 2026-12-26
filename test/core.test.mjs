@@ -4,7 +4,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { after, test } from 'node:test'
-import { childEnv, ClaudeAdapter, CodexAdapter, commandRisk, GeminiAdapter, Hub, isInside, layout, PhoneServer, readableCommand, stripMark, tree } from '../dist/core.mjs'
+import { childEnv, ClaudeAdapter, CodexAdapter, commandRisk, Desk, GeminiAdapter, Hub, isInside, layout, PhoneServer, readableCommand, stripMark, tree } from '../dist/core.mjs'
 
 const temp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'orio-test-')))
 const hubs = []
@@ -641,4 +641,164 @@ test('Gitの操作: ブランチ、合流の重なり、戻す、退避、リモ
   await act({ do: 'tag', name: 'v2', hash: one, message: '説明' })
   await hub.stop(id)
   await act({ do: 'checkout', name: 'main' })
+})
+
+const said = (hub, id) => hub.getSession(id).items.filter((x) => x.type === 'user' || x.type === 'text').map((x) => `${x.from ? (x.reply ? '返事:' : '伝言:') : ''}${x.text}`)
+const quiet = async (hub) => { await until(() => hub.busy === 0 && hub.state().sessions.every((x) => x.held || !x.inbox.length)) }
+
+test('タスクどうし: 頼む、返事が届く、新しく立てる', async () => {
+  const { hub, folder } = setup('team')
+  const a = hub.createSession(folder, 'codex', 'ask')
+  await hub.send(a.id, '道具:list_tasks {}')
+  await quiet(hub)
+  assert.match(said(hub, a.id)[1], /まだありません/)
+  await hub.send(a.id, '道具:create_task {"service":"gemini","title":"調べ役","message":"こんにちは"} 道具:list_tasks {}')
+  await quiet(hub)
+  const b = hub.state().sessions.find((x) => x.title === '調べ役')
+  assert.equal(b.work, a.work)
+  assert.equal(b.service, 'gemini')
+  assert.match(said(hub, a.id)[3], /立てて、頼みました[^]*調べ役/)
+  assert.deepEqual(said(hub, b.id), ['伝言:こんにちは', 'はい'])
+  assert.equal(said(hub, a.id)[4], '返事:はい')
+  assert.deepEqual(hub.getSession(b.id).askers, [])
+  // 使うAIの設定は、AIが立てたタスクでは変わらない
+  assert.equal(hub.state().settings.service, 'codex')
+  await hub.send(a.id, '道具:send_to_task {"task":"ない","message":"x"}')
+  await quiet(hub)
+  assert.match(said(hub, a.id).at(-1), /見つかりません/)
+
+  // 人が渡す。返事を頼まなければ戻らない
+  const count = said(hub, a.id).length
+  hub.pass(a.id, b.id, '見て', false)
+  await quiet(hub)
+  assert.equal(said(hub, b.id).at(-2), '伝言:見て')
+  assert.equal(said(hub, a.id).length, count)
+  const other = hub.createSession(folder, 'gemini', 'ask')
+  assert.throws(() => hub.pass(a.id, other.id, 'x', true), /同じ作業/)
+})
+
+test('タスクどうし: 計画の段階からの依頼では、相手も変更しない', async () => {
+  const { hub, folder } = setup('careful')
+  const a = hub.createSession(folder, 'codex', 'plan')
+  const b = hub.createSession(folder, 'gemini', 'ask', a.work)
+  await hub.send(a.id, `道具:send_to_task {"task":"${b.id.slice(0, 8)}","message":"計画して"}`)
+  await until(() => hub.getSession(b.id).status === 'waiting')
+  assert.equal(hub.getSession(b.id).items.at(-1).type, 'plan')
+  assert.deepEqual(hub.getSession(b.id).askers, [{ id: a.id, careful: true }])
+  // 了承して終わると、返事が戻る
+  hub.approvePlan(b.id, hub.getSession(b.id).items.at(-1).id)
+  await until(() => said(hub, a.id).some((x) => x === '返事:続き: 実行しました'))
+})
+
+test('タスクどうし: 終わらないやり取りは止まり、止めた作業は勝手に動かない', async () => {
+  const { hub, folder } = setup('loop')
+  const a = hub.createSession(folder, 'gemini', 'ask'), b = hub.createSession(folder, 'gemini', 'ask', a.work)
+  // 相手が作業中に届いたものは、終わってから渡る
+  hub.rename(b.id, '相手'); hub.renameWork(a.work, '試し')
+  await hub.send(b.id, '終わらない')
+  hub.pass(a.id, b.id, 'あとで', true)
+  assert.equal(hub.getSession(b.id).inbox.length, 1)
+  await hub.stop(b.id)
+  assert.equal(hub.getSession(b.id).inbox.length, 1)
+  assert.ok(hub.getSession(b.id).held)
+  hub.deliver(b.id)
+  await quiet(hub)
+  assert.equal(said(hub, a.id)[0], '返事:はい')
+
+  await hub.send(b.id, '終わらない')
+  hub.pass(a.id, b.id, 'まだ', true)
+  await hub.stopWork(a.work)
+  assert.equal(hub.busy, 0)
+  hub.dropInbox(b.id)
+  assert.equal(hub.busy, 0)
+  assert.match(hub.getSession(a.id).inbox[0].text, /取り消した/)
+  hub.dropInbox(a.id)
+
+  // 返事が来るたびに、また頼み続ける
+  const c = hub.createSession(folder, 'codex', 'ask'), d = hub.createSession(folder, 'gemini', 'ask', c.work)
+  hub.rename(d.id, '頼み合い')
+  hub.pass(c.id, d.id, 'x', true)
+  await quiet(hub)
+  const all = [c, d].map((x) => hub.getSession(x.id))
+  assert.ok(all.some((x) => x.held && x.inbox.length && x.items.some((i) => /30回続いた/.test(i.text ?? ''))))
+  assert.ok(all.flatMap((x) => x.items).filter((x) => x.type === 'user').length >= 30)
+})
+
+test('タスクどうし: 頼んだ先がさらに頼んだら、その返事を待ってから返す', async () => {
+  const { hub, folder } = setup('chain')
+  const a = hub.createSession(folder, 'gemini', 'ask'), b = hub.createSession(folder, 'codex', 'ask', a.work), c = hub.createSession(folder, 'gemini', 'ask', a.work)
+  hub.pass(a.id, b.id, `道具:send_to_task {"task":"${c.id.slice(0, 8)}","message":"どう?"}`, true)
+  await quiet(hub)
+  assert.equal(said(hub, c.id)[0], '伝言:どう?')
+  assert.ok(said(hub, b.id).includes('返事:はい'))
+  // aに届く返事は1つだけで、cの返事を受けたあとのもの
+  assert.equal(said(hub, a.id).filter((x) => x.startsWith('返事:')).length, 1)
+  assert.doesNotMatch(said(hub, a.id)[0], /送りました/)
+  // 消したタスクを待ち続けない
+  await hub.send(c.id, '終わらない')
+  hub.pass(a.id, c.id, 'x', true)
+  await hub.deleteSession(c.id)
+  await quiet(hub)
+  assert.ok(said(hub, a.id).some((x) => /消された/.test(x)))
+})
+
+test('チーム、受け口の守り、前の版の記録', async () => {
+  const { hub, make, folder, root } = setup('desk')
+  const lead = hub.createTeam(folder, 'ask')
+  assert.ok(lead.lead && lead.pinned)
+  assert.deepEqual(hub.state().sessions.map((x) => x.title).sort(), ['Claude Codeの担当', 'Codexの担当', 'Geminiの担当', 'まとめ役'].sort())
+  await hub.send(hub.state().sessions.find((x) => x.service === 'gemini').id, '依頼')
+  await quiet(hub)
+  assert.ok(hub.state().sessions.some((x) => x.title === 'Geminiの担当'))
+  assert.equal(hub.state().works[0].title, '依頼')
+
+  const desk = new Desk((session, tool) => `${session} ${tool}`)
+  const { url, authorization } = await desk.access('s')
+  const call = (headers, body) => fetch(url, { method: 'POST', headers, body: JSON.stringify(body) })
+  assert.equal((await call({}, {})).status, 403)
+  assert.equal((await call({ authorization: 'Bearer x' }, {})).status, 403)
+  assert.equal((await call({ authorization, origin: 'http://evil.example' }, {})).status, 403)
+  assert.equal((await call({ authorization }, { method: 'notifications/initialized' })).status, 202)
+  assert.equal((await (await call({ authorization }, { id: 1, method: 'tools/list' })).json()).result.tools.length, 4)
+  assert.equal((await (await call({ authorization }, { id: 1, method: 'tools/call', params: { name: 'x' } })).json()).result.content[0].text, 's x')
+  desk.close()
+
+  hub.close()
+  const file = path.join(root, 'data', 'sessions', lead.id, 'meta.json')
+  const { inbox: _, askers: __, held: ___, model: ____, ...old } = JSON.parse(fs.readFileSync(file, 'utf8'))
+  fs.writeFileSync(file, JSON.stringify(old))
+  assert.deepEqual(make().getSession(lead.id).inbox, [])
+})
+
+test('モデルと利用枠', async () => {
+  const asked = []
+  const { hub, folder } = setup('models', ({ options }) => ({
+    close() {}, async supportedModels() { return [{ value: 'default', resolvedModel: 'c1', displayName: 'Default' }, { value: 'opus', resolvedModel: 'c1', displayName: 'Opus', supportedEffortLevels: ['low'] }] },
+    async usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET() { return { rate_limits: { five_hour: { utilization: 40, resets_at: '2026-01-01T00:00:00Z' }, seven_day: null } } },
+    async *[Symbol.asyncIterator]() { asked.push(options); yield { type: 'result' } },
+  }))
+  assert.deepEqual((await hub.models('codex')).map((x) => [x.id, x.standard]), [['m1', true], ['m2', false]])
+  assert.deepEqual(await hub.models('claude'), [{ id: 'opus', label: 'Opus', efforts: ['low'], standard: true }])
+  const [codex, claude, gemini] = await hub.limits()
+  assert.deepEqual(codex.limits, [{ label: '5時間', used: 12, resetsAt: 1000000 }, { label: '1週間', used: 3, resetsAt: null }])
+  assert.deepEqual(claude.limits, [{ label: '5時間', used: 40, resetsAt: Date.parse('2026-01-01T00:00:00Z') }])
+  assert.ok(gemini.note)
+
+  hub.setSettings({ models: { codex: { model: 'm2', effort: '' } } })
+  const { id, model } = hub.createSession(folder, 'codex', 'ask')
+  assert.equal(model, 'm2')
+  await hub.send(id, 'モデルは'); await settled(hub, id)
+  hub.setModel(id, 'm1', 'high')
+  await hub.send(id, 'モデルは'); await settled(hub, id)
+  hub.setModel(id, '', '')
+  await hub.send(id, 'モデルは')
+  assert.equal((await settled(hub, id)).items.at(-1).text, 'm2/high m1/high m1/low')
+  assert.throws(() => hub.setModel(id, '--x', ''), /正しくありません/)
+
+  const c = hub.createSession(folder, 'claude', 'ask')
+  hub.setModel(c.id, 'opus', 'low')
+  await hub.send(c.id, 'x'); await settled(hub, c.id)
+  assert.equal(asked[0].model, 'opus'); assert.equal(asked[0].effort, 'low')
+  assert.equal(asked[0].mcpServers.orio.type, 'http')
+  assert.match(asked[0].systemPrompt.append, /タスク「x」/)
 })

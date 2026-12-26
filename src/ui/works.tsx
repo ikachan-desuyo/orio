@@ -39,8 +39,8 @@ export function WorkList({ groups, current, target, onOpen, onNew, onPin, onMenu
         </div>
         {open && tasks.map((x) => (
           <div class={`taskrow ${x.pinned ? 'pinned' : ''}`} key={x.id} onContextMenu={(e) => onMenu(e, taskMenu(x))}>
-            <button class="task" aria-pressed={x.id === current} onClick={() => onOpen(x)}><b>{x.title}</b>
-              <small><Thread id={x.service} />{x.status === 'idle' ? `${SERVICES[x.service].label}・${when(x.updatedAt)}` : <span class={x.status === 'waiting' ? 'wait' : ''}>{x.status === 'waiting' ? '確認待ち' : x.activity}</span>}</small>
+            <button class="task" aria-pressed={x.id === current} onClick={() => onOpen(x)}><b>{x.lead && <i class="lead-mark">まとめ</i>}{x.title}</b>
+              <small><Thread id={x.service} />{x.status === 'idle' ? `${SERVICES[x.service].label}・${when(x.updatedAt)}` : <span class={x.status === 'waiting' ? 'wait' : ''}>{x.status === 'waiting' ? '確認待ち' : x.activity}</span>}{x.inbox.length > 0 && <span class="wait">伝言{x.inbox.length}件</span>}{x.status === 'idle' && x.askers.length > 0 && <span>返事を待っています</span>}</small>
             </button>
             <button class="icon pin" title={x.pinned ? 'ピン止めを外す' : '一番上にピン止め'} aria-label={x.pinned ? 'ピン止めを外す' : '一番上にピン止め'} aria-pressed={x.pinned} onClick={() => onPin(x)}><Icon name="pin" /></button>
           </div>

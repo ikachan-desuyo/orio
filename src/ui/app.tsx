@@ -8,6 +8,7 @@ import { HistoryPane } from './history.tsx'
 import { MAX_IMAGES, readImage, type Draft } from './images.ts'
 import { keyName, ShortcutList, type Shortcut } from './keys.tsx'
 import { Form, Menu, type FormSpec, type MenuAt, type MenuItem, type OpenMenu } from './menu.tsx'
+import { LimitsDialog, ModelPicker } from './models.tsx'
 import { Dialog, Icon, ItemView, type Act } from './parts.tsx'
 import { Pairing, PhoneSettings } from './phone.tsx'
 import { SearchPane } from './search.tsx'
@@ -131,7 +132,7 @@ function App() {
   const [current, setCurrent] = useState<Session | null>(null)
   const [tab, setTab] = useState<'work' | 'files' | 'search' | 'changes'>('work')
   const [drafts, setDrafts] = useState<Record<string, DraftBox>>({})
-  const [dialog, setDialog] = useState<FinderKind | 'keys' | 'settings' | 'phone' | null>(null)
+  const [dialog, setDialog] = useState<FinderKind | 'keys' | 'settings' | 'phone' | 'limits' | null>(null)
   const [menu, setMenu] = useState<MenuAt | null>(null)
   /** 控えの有無は画面の外に置いてあるので、変わったら描き直す */
   const [, redraw] = useState(0)
@@ -425,6 +426,7 @@ function App() {
   const running = !!current && current.status !== 'idle' && !(current.status === 'waiting' && current.items.at(-1)?.type === 'plan')
   const service = current?.service ?? app?.settings.service ?? 'claude'
   const mode = current?.mode ?? app?.settings.mode ?? 'plan'
+  const picked = current ?? { model: '', effort: '', ...app?.settings.models[service] }
   const missing = app?.services.find((x) => x.id === service && !x.found)
 
   const send = async () => {
@@ -455,8 +457,31 @@ function App() {
   const mine = groups.flatMap((x) => x.tasks)
   const work = app.works.find((x) => x.id === (current?.work ?? target))
   const showMenu: OpenMenu = (event, items) => { event.preventDefault(); if (items.length) setMenu({ x: event.clientX, y: event.clientY, items }) }
+  const usable = app.services.filter((x) => x.found)
+  const makeLead = (x: Work) => setForm({
+    title: 'まとめ役を立てる', lead: 'ほかのタスクに仕事を分けて頼み、返事を集めて報告するタスクです。作業の一番上にピン止めします。',
+    fields: [{ id: 'service', type: 'select', label: 'まとめ役に使うAI', value: usable.some((s) => s.id === service) ? service : usable[0]?.id ?? '', options: usable.map((s) => [s.id, s.label]) }],
+    go: '立てる', run: async (v) => openSession(await hub.createSession(folder, v.service, mode, x.id, true)),
+  })
+  const makeTeam = () => { hub.createTeam(folder, mode).then(openSession).catch(fail) }
+  /** 今のタスクから、ほかのタスクか新しいタスクへ渡す */
+  const passOn = (from: SessionMeta, text: string) => {
+    const others = mine.filter((x) => x.work === from.work && x.id !== from.id)
+    const options: [string, string][] = [...others.map((x): [string, string] => [x.id, `${x.title}（${SERVICES[x.service].label}）`]), ...usable.map((x): [string, string] => [`new:${x.id}`, `新しいタスク（${x.label}）`])]
+    setForm({
+      title: 'ほかのタスクに渡す', lead: '相手はこの会話を見ていません。頼みたいことや前提も書き足してください。',
+      fields: [{ id: 'to', type: 'select', label: '渡す相手', value: options[0]?.[0] ?? '', options }, { id: 'text', type: 'area', label: '渡す文章', value: text }, { id: 'ask', type: 'check', label: '終わったら、返事をこのタスクに届けて続ける', value: true }],
+      go: '渡す', run: async (v) => {
+        const to: string = v.to.startsWith('new:') ? (await hub.createSession(folder, v.to.slice(4), from.mode, from.work)).id : v.to
+        await hub.pass(from.id, to, v.text, v.ask)
+        setToast('渡しました。')
+      },
+    })
+  }
   const workMenu = (x: Work): MenuItem[] => [
     { label: 'タスクを足す', run: () => fresh(x.id) },
+    { label: 'まとめ役を立てる…', off: !usable.length, run: () => makeLead(x) },
+    { label: '動いているタスクをすべて止める', off: !groups.find((g) => g.work.id === x.id)?.tasks.some((t) => t.status !== 'idle' || t.inbox.length), run: () => { hub.stopWork(x.id).catch(fail) } },
     { label: '名前を変える…', run: () => setForm({ title: '作業の名前を変える', fields: [{ id: 'title', type: 'text', label: '名前', value: x.title }], go: '変える', run: (v) => hub.renameWork(x.id, v.title) }) },
     null,
     { label: '作業を消す…', danger: true, run: () => setForm({ title: `作業「${x.title}」を消しますか？`, lead: `中のタスク${groups.find((g) => g.work.id === x.id)?.tasks.length ?? 0}件の会話と、貼り付けた画像をOrioから消します。作ったファイルと、AIの側に残る記録は消えません。`, warn: '元には戻せません。', go: '消す', run: () => hub.deleteWork(x.id) }) },
@@ -465,6 +490,7 @@ function App() {
   const pin = (x: SessionMeta) => { hub.pin(x.id, !x.pinned).catch(fail) }
   const taskMenu = (x: SessionMeta): MenuItem[] => [
     { label: x.pinned ? 'ピン止めを外す' : '一番上にピン止め', run: () => pin(x) },
+    { label: 'ここからほかのタスクに頼む…', off: !usable.length, run: () => passOn(x, '') },
     { label: '名前を変える…', run: () => setForm({ title: 'タスクの名前を変える', fields: [{ id: 'title', type: 'text', label: '名前', value: x.title }], go: '変える', run: (v) => hub.rename(x.id, v.title) }) },
     null,
     { label: 'タスクを消す…', danger: true, run: () => removeTask(x) },
@@ -578,6 +604,8 @@ function App() {
   const actions: Command[] = [
     ...shortcuts.current.filter((x) => x.label && x.ready !== false).map((x) => ({ label: x.label, note: x.keys[0] ?? '', run: x.run })),
     ...(folder && !phone ? [{ label: '新しいファイル', note: '', run: () => { fileMenu(null)[0]?.run() } }] : []),
+    { label: '利用枠の残りを見る', note: 'Codex、Claude Code、Gemini', run: () => setDialog('limits') },
+    ...(folder ? [{ label: 'チームで始める', note: 'まとめ役と、AIごとのタスク', run: makeTeam }] : []),
     { label: 'スマホ連携', note: '', run: () => setDialog('phone') },
     { label: '配色を選ぶ', note: '設定', run: () => setDialog('settings') },
   ]
@@ -616,7 +644,8 @@ function App() {
             {phone && <button aria-pressed={tab === 'search'} onClick={showSearch}><Icon name="search" />検索</button>}
             <button aria-pressed={tab === 'changes'} onClick={() => showTab('changes')}><Icon name="changes" />変更{!!changes?.files.length && <span class="num" aria-label={`${changes.files.length}個`}>{changes.files.length > 99 ? '99+' : changes.files.length}</span>}</button>
             <button aria-pressed={graph} onClick={toggleGraph}><Icon name="history" />履歴</button>
-            {!phone && <><button class="end" title="Ctrl+J" aria-pressed={termOpen} onClick={toggleTerm}><Icon name="term" /><small>ターミナル</small></button>
+            <button class="end" title="すべてのAIの利用枠の残り" onClick={() => setDialog('limits')}><Icon name="gauge" />残量</button>
+            {!phone && <><button title="Ctrl+J" aria-pressed={termOpen} onClick={toggleTerm}><Icon name="term" /><small>ターミナル</small></button>
               <button onClick={() => setDialog('phone')}><Icon name="phone" />スマホ</button></>}
             <button onClick={() => setDialog('settings')}><Icon name="settings" />設定</button>
           </nav>
@@ -652,12 +681,17 @@ function App() {
             <div class="feed" ref={feed} onScroll={(e) => { const x = e.currentTarget; stick.current = x.scrollHeight - x.scrollTop - x.clientHeight < 60 }}>
               {current ? (
                 <div class="in">
-                  {current.items.map((x) => <ItemView key={x.id} item={x} session={current.id} busy={running} act={act} onImage={setPicture} onRevise={() => { input.current?.focus() }} onLink={follow} />)}
+                  {current.items.map((x) => <ItemView key={x.id} item={x} session={current.id} busy={running} act={act} onImage={setPicture} onRevise={() => { input.current?.focus() }} onLink={follow} onOpen={(id) => { const x = sessions.find((s) => s.id === id); if (x) void openSession(x); else setToast('このタスクは、もうありません。') }} onPass={usable.length ? (text) => passOn(current, text) : undefined} />)}
                   {current.status === 'running' && <p class="now" role="status"><i class="dot" />{current.activity}</p>}
+                  {current.status === 'idle' && (() => { const busy = mine.filter((x) => x.askers.some((a) => a.id === current.id) || x.inbox.some((m) => m.ask && m.from.id === current.id)); return busy.length > 0 && <p class="now" role="status"><i class="dot" />{busy.map((x) => `「${x.title}」`).join('')}の返事を待っています</p> })()}
                 </div>
-              ) : <div class="blank"><b>何をしますか？</b><p>{work ? `「${work.title}」に、新しいタスクを足します。使うAIは、タスクごとに選べます。` : `${base(folder)} の中で作業します。画像は貼り付けて渡せます。`}</p></div>}
+              ) : <div class="blank"><b>何をしますか？</b><p>{work ? `「${work.title}」に、新しいタスクを足します。使うAIは、タスクごとに選べます。` : `${base(folder)} の中で作業します。画像は貼り付けて渡せます。`}</p>{!work && usable.length > 0 && <button class="sub" onClick={makeTeam}>チームで始める</button>}{!work && usable.length > 0 && <small>まとめ役と、{usable.map((x) => x.label).join('、')}のタスクを用意します。</small>}</div>}
             </div>
-            <div class="comp"><div class="box">
+            <div class="comp">
+              {current && current.inbox.length > 0 && <div class="strip inbox"><span>{current.inbox.map((x) => `「${x.from.title}」`).filter((x, i, all) => all.indexOf(x) === i).join('')}から{current.inbox.length}件届いています。{current.held ? '止めているので、まだ渡していません。' : '手が空いたら渡します。'}</span>
+                {current.held && !running && <button class="sub" onClick={() => act((id) => hub.deliver(id))}>渡す</button>}
+                <button class="sub" onClick={() => act((id) => hub.dropInbox(id))}>取り消す</button></div>}
+              <div class="box">
               {draft.images.length > 0 && <div class="shots">{draft.images.map((x) => (
                 <div class="shot" key={x.id}><button aria-label="画像を大きく見る" onClick={() => setPicture(x.url)}><img src={x.url} alt="送る画像" /></button>
                   <button class="x" aria-label="この画像を外す" onClick={() => edit((d) => ({ ...d, images: d.images.filter((i) => i.id !== x.id) }))}><Icon name="x" /></button></div>
@@ -672,11 +706,12 @@ function App() {
                 {!current && app.services.map((x) => (
                   <button key={x.id} class="chip" aria-pressed={x.id === service} onClick={() => hub.setSettings({ service: x.id }).catch(fail)}><Thread id={x.id} />{x.label}</button>
                 ))}
+                {!missing && <ModelPicker service={service} model={picked.model} effort={picked.effort} disabled={running} onChange={(model, effort) => (current ? hub.setModel(current.id, model, effort) : hub.setSettings({ models: { [service]: { model, effort } } })).catch(fail)} />}
                 <span class="sep" />
-                {(Object.keys(MODES) as Mode[]).map((x) => (
+                <span class="modes">{(Object.keys(MODES) as Mode[]).map((x) => (
                   <button key={x} class="chip" title={MODES[x].hint} aria-pressed={x === mode} disabled={running}
                     onClick={() => (current ? hub.setMode(current.id, x) : hub.setSettings({ mode: x })).catch(fail)}>{MODES[x].label}</button>
-                ))}
+                ))}</span>
                 </div>
                 {running
                   ? <button class="send" title="止める" aria-label="止める" onClick={() => hub.stop(current!.id).catch(fail)}><Icon name="stop" /></button>
@@ -706,6 +741,7 @@ function App() {
       ))}</div>
         {!phone && <><h3>キー操作</h3><button class="sub" onClick={() => setDialog('keys')}>キー操作の一覧を見る</button></>}</Dialog>}
       {dialog === 'phone' && <Dialog label="スマホ連携" onClose={() => closed('phone')}><PhoneSettings onError={fail} /></Dialog>}
+      {dialog === 'limits' && <LimitsDialog onClose={() => closed('limits')} />}
       {form && <Form key={form.title} spec={form} onClose={() => setForm((x) => (x === form ? null : x))} />}
       {menu && <Menu at={menu} onClose={() => setMenu(null)} />}
       {picture && <Dialog kind="view" label="画像" onClose={() => setPicture('')}><img src={picture} alt="画像" onClick={() => setPicture('')} /></Dialog>}

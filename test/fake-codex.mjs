@@ -4,15 +4,32 @@ const out = (x) => process.stdout.write(JSON.stringify(x) + '\n')
 let approval = null
 let stubborn = false
 const sandboxes = []
+let desk = null
+const picks = []
+/** 「道具:名前 {引数}」と書かれていたら、Orioの受け口を本当に呼ぶ */
+async function useDesk(text) {
+  const replies = []
+  for (const [, name, input] of text.matchAll(/道具:(\w+) (\{.*?\})/g)) {
+    const response = await fetch(desk.url, { method: 'POST', headers: { ...desk.http_headers, 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: JSON.parse(input) } }) })
+    const { result } = await response.json()
+    replies.push(result.content[0].text)
+  }
+  say((text.includes('段階です') ? '[[ANSWER]]\n' : '') + replies.join('\n'))
+}
 readline.createInterface({ input: process.stdin }).on('line', (line) => {
   const { id, method, params, result } = JSON.parse(line)
   if (method === 'initialize') out({ id, result: {} })
+  if (method === 'model/list') out({ id, result: { data: [{ model: 'm1', displayName: 'M1', isDefault: true, defaultReasoningEffort: 'low', supportedReasoningEfforts: [{ reasoningEffort: 'low' }, { reasoningEffort: 'high' }] }, { model: 'm2', displayName: 'M2', isDefault: false, defaultReasoningEffort: 'high', supportedReasoningEfforts: [] }, { model: 'm3', hidden: true, supportedReasoningEfforts: [] }], nextCursor: null } })
+  if (method === 'config/read') out({ id, result: { config: {} } })
+  if (method === 'account/rateLimits/read') out({ id, result: { rateLimits: { primary: { usedPercent: 12, windowDurationMins: 300, resetsAt: 1000 }, secondary: { usedPercent: 3, windowDurationMins: 10080, resetsAt: null } } } })
+  if (method === 'thread/start' || method === 'thread/resume') desk = params.config?.['mcp_servers.orio'] ?? null
   if (method === 'thread/start') out({ id, result: { thread: { id: 't1' } } })
   if (method === 'thread/resume') out({ id, result: { thread: { id: params.threadId } } })
   if (method === 'turn/interrupt' && !stubborn) { out({ id, result: {} }); end('interrupted') }
   if (method === 'turn/start') {
     sandboxes.push(params.sandboxPolicy.type)
     const text = params.input[0].text
+    picks.push(`${params.model ?? '-'}/${params.effort ?? '-'}`)
     if (text.includes('応じない') || text.includes('返事なし')) {
       stubborn = true
       out({ method: 'warning', params: { threadId: 't1', message: `pid ${process.pid}` } })
@@ -20,6 +37,10 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
     }
     out({ id, result: { turn: { id: 'u1' } } })
     if (stubborn) return
+    if (text.includes('モデルは')) return say(picks.join(' '))
+    // 頼まれるたびに、頼み返し続ける
+    if (text.includes('頼み合い')) return void useDesk(`道具:send_to_task ${JSON.stringify({ task: /番号 (\w{8})/.exec(text)[1], message: '頼み合い' })}`)
+    if (text.includes('道具:')) return void useDesk(text)
     if (text.includes('落ちて')) process.exit(3)
     if (text.includes('待って')) return
     if (text.includes('images')) return say(`[[ANSWER]]\n${params.input.filter((x) => x.type === 'localImage').length}枚`)

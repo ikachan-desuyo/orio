@@ -27,7 +27,17 @@ export interface Question {
 }
 
 interface Base { id: string; at: number }
-export interface UserItem extends Base { type: 'user'; text: string; images: string[] }
+/** ほかのタスクから届いたものの、送り主 */
+export interface Sender { id: string; title: string; service: ServiceId }
+export interface UserItem extends Base { type: 'user'; text: string; images: string[]; from?: Sender; /** 頼んだことへの返事か */ reply?: boolean }
+/** タスクどうしの伝言。相手の手が空くまで、受け取る側に置いておく */
+export interface Message {
+  id: string; at: number; from: Sender; text: string; reply: boolean
+  /** 終わったら、送り主に返事を送る */
+  ask: boolean
+  /** 計画の段階から頼まれたもの。受け取った側も、変更せずに調べるだけにする */
+  careful: boolean
+}
 export interface TextItem extends Base { type: 'text'; text: string }
 export interface ToolItem extends Base {
   type: 'tool'; title: string; detail: string; output: string
@@ -60,10 +70,26 @@ export interface SessionMeta {
   createdAt: number; updatedAt: number
   status: Status
   activity: string
+  /** ほかのタスクをまとめる役 */
+  lead: boolean
+  /** 使うモデルと、考える深さ。空ならサービスの標準 */
+  model: string; effort: string
+  /** 標準以外のモデルを使ったことがある。会話に残るので、標準に戻すときに使う */
+  picked?: boolean
+  inbox: Message[]
+  /** 止めたあとなど、届いた伝言を自動では渡さない */
+  held: boolean
+  /** 返事を待っているタスク */
+  askers: { id: string; careful: boolean }[]
 }
+export interface ModelInfo { id: string; label: string; efforts: string[]; /** 選ばないときに使われるもの */ standard: boolean }
+/** used は使った割合（0〜100）、resetsAt は元に戻る時刻 */
+export interface Limit { label: string; used: number; resetsAt: number | null }
+export interface ServiceLimits { service: ServiceId; limits: Limit[]; note: string }
+export type ModelChoice = { model: string; effort: string }
 export interface Session extends SessionMeta { items: Item[] }
 
-export interface Settings { palette: Palette; service: ServiceId; mode: Mode; recent: string[] }
+export interface Settings { palette: Palette; service: ServiceId; mode: Mode; recent: string[]; models: Partial<Record<ServiceId, ModelChoice>> }
 export interface ServiceState { id: ServiceId; label: string; found: boolean; hint: string }
 export interface AppState { settings: Settings; services: ServiceState[]; works: Work[]; sessions: SessionMeta[] }
 export interface FileEntry { name: string; path: string; dir: boolean }
@@ -133,9 +159,22 @@ export interface HubApi {
   diff(folder: string, path: string, from?: string, commit?: string): Promise<FileDiff>
   history(folder: string, count: number): Promise<History>
   commit(folder: string, hash: string): Promise<CommitDetail>
-  setSettings(patch: Partial<Pick<Settings, 'palette' | 'service' | 'mode'>>): void
+  setSettings(patch: Partial<Pick<Settings, 'palette' | 'service' | 'mode' | 'models'>>): void
+  models(service: ServiceId): Promise<ModelInfo[]>
+  /** すべてのサービスの、利用枠の残り */
+  limits(): Promise<ServiceLimits[]>
   /** work を渡さなければ、新しい作業を作ってその中に入れる */
-  createSession(folder: string, service: ServiceId, mode: Mode, work?: string): SessionMeta
+  createSession(folder: string, service: ServiceId, mode: Mode, work?: string, lead?: boolean): SessionMeta
+  /** まとめ役と、使えるAIごとのタスクをそろえた作業を作る。返すのはまとめ役 */
+  createTeam(folder: string, mode: Mode): SessionMeta
+  setModel(id: string, model: string, effort: string): void
+  /** あるタスクから別のタスクへ伝言を渡す。ask なら、終わったあとに返事が戻る */
+  pass(from: string, to: string, text: string, ask: boolean): void
+  /** 止めてある伝言を、受け取ったタスクに渡す */
+  deliver(id: string): void
+  dropInbox(id: string): void
+  /** 作業の中のタスクをすべて止める */
+  stopWork(id: string): Promise<void>
   pin(id: string, pinned: boolean): void
   renameWork(id: string, title: string): void
   /** 中のタスクもすべて消す */

@@ -1,7 +1,9 @@
 import { execFile, spawn, spawnSync, type ChildProcess } from 'node:child_process'
 import path from 'node:path'
 import readline from 'node:readline'
-import { clip, GO_AHEAD, PLAN_PROMPT, stripMark, type Adapter, type Run } from './adapter.ts'
+import type { Limit, ModelInfo } from '../shared.ts'
+import { clip, GO_AHEAD, PLAN_PROMPT, span, stripMark, type Adapter, type Run } from './adapter.ts'
+import { DESK, deskCall } from './desk.ts'
 import { commandRisk, fileRisk } from './risk.ts'
 import { childEnv, findTool } from './tools.ts'
 
@@ -126,14 +128,53 @@ export class CodexAdapter implements Adapter {
     else child.kill('SIGKILL')
   }
 
+  #models: Promise<(ModelInfo & { effort: string })[]> | null = null
+  #list() {
+    return (this.#models ??= (async () => {
+      await this.#start()
+      const all: Json[] = []
+      let cursor: string | null = null
+      do { const page: Json = await this.#request('model/list', { cursor }); all.push(...page.data); cursor = page.nextCursor ?? null } while (cursor)
+      return all.filter((x) => !x.hidden).map((x) => ({ id: x.model, label: x.displayName, efforts: x.supportedReasoningEfforts.map((e: Json) => e.reasoningEffort), standard: x.isDefault, effort: x.defaultReasoningEffort }))
+    })().catch((error) => { this.#models = null; throw error }))
+  }
+  /** 自分の設定ファイルで選んでいるモデル */
+  async #chosen(folder?: string): Promise<{ model?: string; effort?: string }> {
+    const { config } = await this.#request('config/read', { includeLayers: false, cwd: folder ?? null })
+    return { model: config?.model ?? undefined, effort: config?.model_reasoning_effort ?? undefined }
+  }
+  async models(): Promise<ModelInfo[]> {
+    const list = await this.#list(), { model } = await this.#chosen()
+    return list.map(({ effort: _, ...x }) => ({ ...x, standard: model ? x.id === model : x.standard }))
+  }
+  /** 一度変えたモデルは会話に残るので、標準に戻すときも名前で指定する */
+  async #pick(run: Run): Promise<{ model?: string; effort?: string }> {
+    if (!run.model && !run.effort && !run.ref) return {}
+    const list = await this.#list(), chosen = await this.#chosen(run.folder)
+    const model = run.model || chosen.model || list.find((x) => x.standard)?.id
+    const effort = run.effort || (!run.model && chosen.effort) || list.find((x) => x.id === model)?.effort
+    return { model, effort }
+  }
+
+  async limits(): Promise<Limit[]> {
+    await this.#start()
+    const { rateLimits, rateLimitsByLimitId } = await this.#request('account/rateLimits/read', {})
+    const all: Json[] = rateLimitsByLimitId ? Object.values(rateLimitsByLimitId) : [rateLimits]
+    return all.flatMap((x) => [x.primary, x.secondary].filter(Boolean).map((w: Json) => ({
+      label: `${x.limitName ? `${x.limitName} ` : ''}${span(w.windowDurationMins)}`, used: w.usedPercent, resetsAt: w.resetsAt ? w.resetsAt * 1000 : null,
+    })))
+  }
+
   async #turn(run: Run): Promise<{ plan: string | null }> {
     await this.#start()
     const settings = {
       cwd: run.folder,
-      developerInstructions: INSTRUCTIONS,
+      developerInstructions: `${INSTRUCTIONS}\n\n${run.brief}`.trim(),
+      ...(run.desk ? { config: { [`mcp_servers.${DESK}`]: { url: run.desk.url, http_headers: { Authorization: run.desk.authorization }, default_tools_approval_mode: 'approve' } } } : {}),
       approvalPolicy: run.stage === 'plan' ? 'never' : 'on-request',
       sandbox: run.stage === 'plan' ? 'read-only' : 'workspace-write',
     }
+    const pick = await this.#pick(run)
     let thread = run.ref
     if (!thread) {
       thread = (await this.#request('thread/start', settings)).thread.id
@@ -159,7 +200,7 @@ export class CodexAdapter implements Adapter {
     run.signal.addEventListener('abort', interrupt)
     try {
       const started = await this.#request('turn/start', {
-        threadId: thread, cwd: run.folder, approvalPolicy: settings.approvalPolicy,
+        threadId: thread, cwd: run.folder, approvalPolicy: settings.approvalPolicy, ...pick,
         sandboxPolicy: run.stage === 'plan'
           ? { type: 'readOnly', networkAccess: false }
           : { type: 'workspaceWrite', writableRoots: [], networkAccess: false, excludeTmpdirEnvVar: false, excludeSlashTmp: false },
@@ -230,7 +271,12 @@ export class CodexAdapter implements Adapter {
         tool(`${names.length}個のファイルを変更`, names.join('\n'), item.changes.map((x: Json) => x.diff).join('\n'))
         break
       }
-      case 'mcpToolCall': tool(`${item.server} の ${item.tool}`, JSON.stringify(item.arguments, null, 1), item.error?.message); break
+      case 'mcpToolCall': {
+        const own = item.server === DESK && deskCall(item.tool, item.arguments)
+        if (own) { tool(own.title, own.detail, item.error?.message ?? item.result?.content?.map((x: Json) => x.text ?? '').join('\n')); break }
+        tool(`${item.server} の ${item.tool}`, JSON.stringify(item.arguments, null, 1), item.error?.message)
+        break
+      }
       case 'webSearch': tool('ウェブを検索', item.query); break
       case 'imageView': tool('画像を見る', String(item.path)); break
       case 'contextCompaction': if (finished) sink.notice('会話が長くなったため、Codexがここまでの内容を要約しました。')
@@ -275,6 +321,7 @@ export class CodexAdapter implements Adapter {
         return { answers: Object.fromEntries(Object.entries(answers ?? {}).map(([id, value]) => [id, { answers: value }])) }
       }
       case 'mcpServer/elicitation/request': {
+        if (params.serverName === DESK) return { action: 'accept', content: {} }
         if (params.mode === 'url' || params.requestedSchema?.required?.length) {
           sink.notice(`Orioではまだ答えられない問い合わせを断りました: ${params.message}`)
           return { action: 'decline', content: null }

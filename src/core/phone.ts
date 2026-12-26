@@ -16,7 +16,7 @@ const TYPES: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.j
 /** スマホから呼べるもの。ターミナル、ファイルの編集、Gitの操作、新しい場所を開くことは、PCの前だけに限る */
 const ALLOWED = new Set([
   'state', 'openFolder', 'listFiles', 'allFiles', 'search', 'readFile', 'changes', 'diff', 'history', 'commit', 'setSettings', 'createSession', 'getSession', 'setMode', 'rename', 'pin', 'renameWork', 'deleteWork',
-  'deleteSession', 'send', 'approvePlan', 'resolveApproval', 'answerQuestion', 'stop', 'image',
+  'deleteSession', 'send', 'approvePlan', 'resolveApproval', 'answerQuestion', 'stop', 'image', 'models', 'limits', 'createTeam', 'setModel', 'pass', 'deliver', 'dropInbox', 'stopWork',
 ])
 
 interface Saved extends PhoneDevice { hash: string }
@@ -141,7 +141,7 @@ export class PhoneServer {
 
   async call(method: unknown, args: unknown): Promise<unknown> {
     if (typeof method !== 'string' || !ALLOWED.has(method) || !Array.isArray(args)) throw new Error('スマホからはできない操作です。')
-    if ((method === 'openFolder' || method === 'createSession') && !this.hub.state().settings.recent.includes(args[0])) {
+    if ((method === 'openFolder' || method === 'createSession' || method === 'createTeam') && !this.hub.state().settings.recent.includes(args[0])) {
       throw new Error('スマホからは、最近開いたフォルダーだけを開けます。')
     }
     return (this.hub as unknown as Record<string, (...args: unknown[]) => unknown>)[method]!(...args)
