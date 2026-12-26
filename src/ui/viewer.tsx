@@ -1,8 +1,12 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks'
 import type { ChangedFile, Changes, CommitFile, FileDiff, FileView } from '../shared.ts'
 import { hub, phone } from './api.ts'
-import type { Shower } from './editor.ts'
+import type { Shower, ViewerCommand } from './editor.ts'
 import { Icon } from './parts.tsx'
+
+let showing: Shower | null = null
+/** 今開いているファイルの中での操作 */
+export const onViewer = (command: ViewerCommand) => showing?.run(command)
 
 /** 差分を左右に並べるのに要る幅。これより狭いときは上下にまとめて見せる */
 const SPLIT = phone ? 600 : 420
@@ -47,11 +51,11 @@ export function Viewer({ folder, shown, version, wide, onWide, onMode, onClose, 
     const again = scroll.current.key === key
     void import('./editor.ts').then(({ show }) => {
       if (gone) return
-      editor = show(place.current!, shown.path, text, diff ? diff.before : null, split, again ? 0 : shown.line ?? 0, again ? scroll.current.top : 0)
+      editor = showing = show(place.current!, shown.path, text, diff ? diff.before : null, split, again ? 0 : shown.line ?? 0, again ? scroll.current.top : 0)
     })
     return () => {
       gone = true
-      if (editor) { scroll.current = { key, top: editor.scroller.scrollTop }; editor.destroy() }
+      if (editor) { scroll.current = { key, top: editor.scroller.scrollTop }; if (showing === editor) showing = null; editor.destroy() }
     }
   }, [ready, split])
 
@@ -72,18 +76,19 @@ export function Viewer({ folder, shown, version, wide, onWide, onMode, onClose, 
   )
 }
 
-const STATES: Record<ChangedFile['state'], [letter: string, label: string]> = { added: ['A', '追加'], changed: ['M', '変更'], deleted: ['D', '削除'], renamed: ['R', '改名'] }
+export const STATES: Record<ChangedFile['state'], [letter: string, label: string]> = { added: ['A', '追加'], changed: ['M', '変更'], deleted: ['D', '削除'], renamed: ['R', '改名'] }
 const KINDS: Record<string, [text: string, color: string]> = {
   ts: ['TS', '#519aba'], mts: ['TS', '#519aba'], cts: ['TS', '#519aba'], js: ['JS', '#e0a63a'], mjs: ['JS', '#e0a63a'], cjs: ['JS', '#e0a63a'], css: ['#', '#519aba'], scss: ['#', '#d96a9b'],
-  html: ['<>', '#e37933'], json: ['{}', '#cbcb41'], md: ['M↓', '#519aba'], py: ['PY', '#5a9fd4'], rs: ['RS', '#d08a68'], go: ['GO', '#4fb3c8'], bat: ['>_', '#9aa5ab'], ps1: ['>_', '#519aba'], sh: ['>_', '#8dc149'],
+  html: ['<>', '#e37933'], json: ['{}', '#cbcb41'], md: ['M↓', '#519aba'], py: ['PY', '#5a9fd4'], rs: ['RS', '#d08a68'], go: ['GO', '#4fb3c8'], bat: ['>_', '#9aa5ab'], ps1: ['>_', '#519aba'], sh: ['>_', '#8dc149'], yml: ['!', '#b48ade'], yaml: ['!', '#b48ade'], toml: ['≡', '#9aa5ab'], txt: ['≡', '#9aa5ab'], gitignore: ['◆', '#e37933'], gitattributes: ['◆', '#e37933'],
 }
 export const nameOf = (path: string) => path.slice(path.lastIndexOf('/') + 1)
 const folderOf = (path: string) => path.slice(0, Math.max(0, path.lastIndexOf('/')))
 
 /** ファイルの種類の印 */
-function Kind({ path }: { path: string }) {
+export function Kind({ path }: { path: string }) {
   const type = /\.([^.]+)$/.exec(nameOf(path))?.[1]?.toLowerCase() ?? ''
   if (type === 'tsx' || type === 'jsx') return <svg class="kind" viewBox="0 0 24 24" aria-hidden="true"><g fill="none" stroke="#519aba" stroke-width="1.5">{[0, 60, 120].map((r) => <ellipse key={r} cx="12" cy="12" rx="10" ry="4" transform={`rotate(${r} 12 12)`} />)}</g><circle cx="12" cy="12" r="2" fill="#519aba" /></svg>
+  if (/^(png|jpe?g|gif|webp|svg|ico|bmp)$/.test(type)) return <span class="kind" style={{ '--mark': '#b48ade' }} aria-hidden="true"><Icon name="image" /></span>
   const kind = KINDS[type]
   return <span class="kind" style={{ color: kind?.[1] }} aria-hidden="true">{kind ? kind[0] : <Icon name="file" />}</span>
 }

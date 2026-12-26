@@ -1,13 +1,18 @@
 import { execFile } from 'node:child_process'
 import fs from 'node:fs/promises'
 import path from 'node:path'
-import type { Changes, Commit, CommitDetail, CommitRef, FileDiff, FileView, History } from '../shared.ts'
+import type { Changes, Commit, CommitDetail, CommitRef, FileDiff, FileView, History, SearchResult } from '../shared.ts'
 import { isInside } from './risk.ts'
 import { childEnv } from './tools.ts'
 
 const MAX_TEXT = 2_000_000
 const MAX_IMAGE = 15_000_000
 const MAX_CHANGES = 500
+/** 一覧と検索で見せない場所 */
+export const HIDDEN = new Set(['.git', 'node_modules', '__pycache__', '.venv'])
+const MAX_FILES = 20_000
+const MAX_HITS = 500
+const SEARCH_TIME = 10_000
 const MAX_COMMITS = 10_000
 const IMAGES: Record<string, string> = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.bmp': 'image/bmp', '.ico': 'image/x-icon' }
 
@@ -42,6 +47,53 @@ function git(folder: string, args: string[]): Promise<Buffer> {
     execFile('git', ['--no-optional-locks', '-c', 'core.fsmonitor=false', ...args], { cwd: folder, env: childEnv(), encoding: 'buffer', maxBuffer: 30_000_000, windowsHide: true, timeout: 20_000 },
       (error, stdout, stderr) => (error ? reject(new Error(stderr.toString().trim() || error.message)) : resolve(stdout)))
   })
+}
+
+export async function allFiles(folder: string): Promise<string[]> {
+  try {
+    const names = (await git(folder, ['ls-files', '-z', '--cached', '--others', '--exclude-standard'])).toString().split('\0').filter(Boolean)
+    return [...new Set(names)].slice(0, MAX_FILES)
+  } catch { /* Gitで管理していなければ、順にたどる */ }
+  const found: string[] = [], waiting = ['']
+  while (waiting.length && found.length < MAX_FILES) {
+    const at = waiting.shift()!
+    for (const x of await fs.readdir(path.join(folder, at), { withFileTypes: true }).catch(() => [])) {
+      if (HIDDEN.has(x.name)) continue
+      const name = at ? `${at}/${x.name}` : x.name
+      if (x.isDirectory()) waiting.push(name)
+      else if (x.isFile()) found.push(name)
+    }
+  }
+  return found.slice(0, MAX_FILES)
+}
+
+/** 大文字と小文字は区別しない。1行につき1件だけ数える */
+export async function search(folder: string, text: string): Promise<SearchResult> {
+  const wanted = String(text).toLowerCase()
+  if (!wanted.trim()) return { hits: [], note: '' }
+  const files = await allFiles(folder), hits: SearchResult['hits'] = [], end = Date.now() + SEARCH_TIME
+  for (let i = 0; i < files.length; i += 16) {
+    if (Date.now() > end) return { hits, note: '時間がかかるため、途中で止めました。' }
+    const found = await Promise.all(files.slice(i, i + 16).map(async (name): Promise<SearchResult['hits']> => {
+      try {
+        const file = await locate(folder, name)
+        const stat = await fs.stat(file)
+        if (!stat.isFile() || stat.size > MAX_TEXT || IMAGES[path.extname(file).toLowerCase()]) return []
+        const body = decode(await fs.readFile(file))
+        if (body === null || !body.toLowerCase().includes(wanted)) return []
+        return body.split(/\r?\n/).flatMap((line, n) => {
+          const at = line.toLowerCase().indexOf(wanted)
+          if (at < 0) return []
+          // 長い行は、見つかった所の近くだけを返す
+          const from = at > 60 ? at - 30 : line.slice(0, at).search(/\S|$/)
+          return [{ path: name, line: n + 1, text: line.slice(from, from + 200), at: at - from }]
+        })
+      } catch { return [] }
+    }))
+    for (const x of found) hits.push(...x)
+    if (hits.length >= MAX_HITS) return { hits: hits.slice(0, MAX_HITS), note: `多いため、最初の${MAX_HITS}件だけを表示しています。` }
+  }
+  return { hits, note: files.length >= MAX_FILES ? `ファイルが多いため、${MAX_FILES}個だけを調べました。` : '' }
 }
 
 function gitProblem(error: unknown): string {

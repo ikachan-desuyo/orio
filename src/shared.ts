@@ -68,6 +68,9 @@ export interface History { commits: Commit[]; more: boolean; note: string }
 /** added と removed は行数。文字のファイルでなければ null */
 export interface CommitFile extends ChangedFile { added: number | null; removed: number | null }
 export interface CommitDetail { message: string; authorEmail: string; committer: string; committerEmail: string; files: CommitFile[]; note: string }
+/** at は text の中で見つかった位置 */
+export interface SearchHit { path: string; line: number; text: string; at: number }
+export interface SearchResult { hits: SearchHit[]; note: string }
 export interface FileDiff { before: string; after: string; note: string }
 export interface PhoneDevice { id: string; name: string; createdAt: number; lastSeen: number }
 export interface PhoneState { enabled: boolean; url: string; problem: string; devices: PhoneDevice[] }
@@ -86,6 +89,9 @@ export interface HubApi {
   openFolder(path: string): string
   forgetFolder(path: string): void
   listFiles(folder: string, relative: string): Promise<FileEntry[]>
+  /** フォルダーの中のファイルの名前をすべて返す。Gitで無視しているものは除く */
+  allFiles(folder: string): Promise<string[]>
+  search(folder: string, text: string): Promise<SearchResult>
   readFile(folder: string, path: string): Promise<FileView>
   changes(folder: string): Promise<Changes>
   /** commit を渡すと、そのコミットで変わった内容。無ければ、最後のコミットと今の内容の違い */

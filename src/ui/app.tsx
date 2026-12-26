@@ -5,9 +5,11 @@ import { SERVICES, type AppState, type FileEntry, type Mode, type Palette, type 
 import { bridge, hub, phone, shell } from './api.ts'
 import { HistoryPane } from './history.tsx'
 import { MAX_IMAGES, readImage, type Draft } from './images.ts'
+import { keyName, ShortcutList, type Shortcut } from './keys.tsx'
 import { Dialog, Icon, ItemView, type Act } from './parts.tsx'
 import { Pairing, PhoneSettings } from './phone.tsx'
-import { ChangeList, Viewer, type Shown } from './viewer.tsx'
+import { SearchPane } from './search.tsx'
+import { ChangeList, Kind, onViewer, STATES, Viewer, type Shown } from './viewer.tsx'
 import { web } from './web.ts'
 
 const PALETTES: Record<Palette, { label: string; colors: [string, string] }> = {
@@ -26,8 +28,21 @@ const when = (time: number) => {
     ? date.toLocaleTimeString('ja', { hour: '2-digit', minute: '2-digit' }) : date.toLocaleDateString('ja', { month: 'numeric', day: 'numeric' })
 }
 const Thread = ({ id }: { id: ServiceId }) => <i class="th" style={{ background: SERVICES[id].color }} />
+/** ロゴマークに添える文字。iの点と下の糸で、束ねる線のモチーフにつなげる */
+const Wordmark = ({ large }: { large?: boolean }) => (
+  <span class={`wordmark${large ? ' large' : ''}`} role="img" aria-label="Orio"><span aria-hidden="true">Or<span class="wi">ı</span>o</span></span>
+)
 
-function Files({ folder, relative = '', depth = 0, onOpen, onInsert, version }: { folder: string; relative?: string; depth?: number; onOpen(path: string): void; onInsert(path: string): void; version: number }) {
+/** 変わったファイルと、それを含むフォルダーの印。フォルダーは中に変更があることだけを色で示す */
+const marksOf = (changes: Changes | null) => {
+  const marks = new Map<string, ChangedFile['state']>()
+  for (const { path, state } of changes?.files ?? []) {
+    marks.set(path, state)
+    for (let at = path.lastIndexOf('/'); at > 0; at = path.lastIndexOf('/', at - 1)) marks.set(path.slice(0, at), 'changed')
+  }
+  return marks
+}
+function Files({ folder, relative = '', depth = 0, active, marks, onOpen, onInsert, version }: { active: string; marks: Map<string, ChangedFile['state']>; folder: string; relative?: string; depth?: number; onOpen(path: string): void; onInsert(path: string): void; version: number }) {
   const [entries, setEntries] = useState<FileEntry[] | null>(null)
   const [open, setOpen] = useState<Set<string>>(new Set())
   const [error, setError] = useState('')
@@ -38,40 +53,67 @@ function Files({ folder, relative = '', depth = 0, onOpen, onInsert, version }: 
   }, [folder, relative, version])
   if (error) return <p class="empty">{error}</p>
   if (entries?.length === 0 && !depth) return <p class="empty">このフォルダーは空です。</p>
-  return <>{entries?.map((x) => (
-    <div key={x.path}>
-      <div class="file">
-        <button style={{ paddingLeft: `${6 + depth * 14}px` }} title={x.path} aria-expanded={x.dir ? open.has(x.path) : undefined}
+  return <>{entries?.map((x) => {
+    const state = marks.get(x.path)
+    return <div key={x.path}>
+      <div class={`file ${state ?? ''} ${active === x.path ? 'on' : ''}`}>
+        <button style={{ '--depth': depth }} title={x.path} aria-current={active === x.path || undefined} aria-expanded={x.dir ? open.has(x.path) : undefined}
           onClick={() => {
             if (!x.dir) return onOpen(x.path)
             const next = new Set(open)
             if (!next.delete(x.path)) next.add(x.path)
             setOpen(next)
-          }}><span class="tw">{x.dir ? (open.has(x.path) ? '▾' : '▸') : ''}</span>{x.name}</button>
+          }}>{Array.from({ length: depth }, (_, i) => <i key={i} class="guide" />)}<span class="tw">{x.dir && <Icon name="next" />}</span>{x.dir ? <span class="kind dir"><Icon name={open.has(x.path) ? 'opened' : 'files'} /></span> : <Kind path={x.path} />}<span class="name">{x.name}</span></button>
         <button class="put" title="入力欄に名前を入れる" onClick={() => onInsert(x.path)}>入力へ</button>
+        {state && (x.dir ? <span class="dot" title="中に変更があります" /> : <b class="letter" title={STATES[state][1]}>{STATES[state][0]}</b>)}
       </div>
-      {x.dir && open.has(x.path) && <Files {...{ folder, onOpen, onInsert, version }} relative={x.path} depth={depth + 1} />}
+      {x.dir && open.has(x.path) && <Files {...{ folder, active, marks, onOpen, onInsert, version }} relative={x.path} depth={depth + 1} />}
     </div>
-  ))}</>
+  })}</>
 }
 
 interface Command { label: string; note: string; run(): void }
-function Finder({ commands, onClose }: { commands: Command[]; onClose(): void }) {
+type FinderKind = 'find' | 'commands' | 'open' | 'recent'
+const FINDERS: Record<FinderKind, string> = { find: '作業・ファイル・操作・文字を検索', commands: '操作を検索', open: 'ファイルを名前で開く（:10 で行、> で操作）', recent: '最近開いたフォルダーを検索' }
+function Finder({ kind, items, commands, folder, onFile, onText, onClose }: { kind: FinderKind; items: Command[]; commands: Command[]; folder: string; onFile(path: string, line?: number): void; onText(text: string): void; onClose(): void }) {
   const [text, setText] = useState('')
   const [at, setAt] = useState(0)
-  const words = text.toLowerCase().split(/\s+/).filter(Boolean)
-  const found = commands.filter((x) => words.every((w) => `${x.label} ${x.note}`.toLowerCase().includes(w))).slice(0, 40)
+  const [files, setFiles] = useState<string[] | null>(null)
+  const [error, setError] = useState('')
+  useEffect(() => { if (kind === 'open' || (kind === 'find' && folder)) hub.allFiles(folder).then(setFiles, (e: Error) => setError(e.message)) }, [])
+  const list = useRef<HTMLUListElement>(null)
+  useEffect(() => { list.current?.querySelector('[aria-selected=true]')?.scrollIntoView({ block: 'nearest' }) }, [at])
+  const found = useMemo((): Command[] => {
+    const forFiles = kind === 'open' && !text.startsWith('>')
+    const line = forFiles ? Number(/:(\d+)$/.exec(text)?.[1]) || undefined : undefined
+    const words = text.replace(/^>/, '').replace(forFiles ? /:\d*$/ : /$^/, '').replaceAll('\\', '/').toLowerCase().split(/\s+/).filter(Boolean)
+    // 名前が合うものを先に、場所だけが合うものを後にする
+    const score = (path: string) => {
+      const low = path.toLowerCase(), name = base(low)
+      if (!words.every((w) => low.includes(w))) return -1
+      return words.every((w) => name.startsWith(w)) ? 0 : words.every((w) => name.includes(w)) ? 1 : 2
+    }
+    const byName = (max: number): Command[] => (files ?? []).map((path) => ({ path, score: score(path) })).filter((x) => x.score >= 0)
+      .sort((a, b) => a.score - b.score || a.path.length - b.path.length).slice(0, max)
+      .map(({ path }) => ({ label: base(path), note: path.slice(0, -base(path).length - 1), run: () => onFile(path, line) }))
+    if (forFiles) return byName(60)
+    const matched = (kind === 'open' ? commands : items).filter((x) => words.every((w) => `${x.label} ${x.note}`.toLowerCase().includes(w))).slice(0, 60)
+    if (kind !== 'find' || !folder || !words.length) return matched
+    // 上の検索欄だけで、ファイルの名前と中の文字まで探せるようにする
+    return [...matched, ...byName(20), { label: `「${text.trim()}」をすべてのファイルの中から探す`, note: 'Ctrl+Shift+F', run: () => onText(text.trim()) }]
+  }, [kind, text, files, items, commands, folder])
   const run = (command?: Command) => { if (command) { onClose(); command.run() } }
+  const label = FINDERS[kind]
   return (
-    <Dialog kind="find" label="検索" onClose={onClose}>
-      <input autofocus aria-label="作業・フォルダー・操作を検索" placeholder="作業・フォルダー・操作を検索" value={text} onInput={(e) => { setText(e.currentTarget.value); setAt(0) }}
+    <Dialog kind="find" label={label} onClose={onClose}>
+      <input autofocus aria-label={label} placeholder={label} value={text} onInput={(e) => { setText(e.currentTarget.value); setAt(0) }}
         onKeyDown={(e) => {
           if (e.isComposing) return
           if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); setAt((at + (e.key === 'ArrowDown' ? 1 : found.length - 1)) % Math.max(1, found.length)) }
           else if (e.key === 'Enter') { e.preventDefault(); run(found[at]) }
         }} />
-      <ul>{found.map((x, i) => <li key={i}><button aria-selected={i === at} onMouseMove={() => setAt(i)} onClick={() => run(x)}><span>{x.label}</span><small>{x.note}</small></button></li>)}</ul>
-      {!found.length && <p class="empty">見つかりません。</p>}
+      <ul ref={list}>{found.map((x, i) => <li key={i}><button aria-selected={i === at} onMouseMove={() => setAt(i)} onClick={() => run(x)}><span>{x.label}</span><small>{x.note}</small></button></li>)}</ul>
+      {!found.length && <p class="empty">{error || (kind === 'open' && !files ? '読み込んでいます' : '見つかりません。')}</p>}
     </Dialog>
   )
 }
@@ -83,9 +125,9 @@ function App() {
   const [app, setApp] = useState<AppState | null>(null)
   const [folder, setFolder] = useState('')
   const [current, setCurrent] = useState<Session | null>(null)
-  const [tab, setTab] = useState<'work' | 'files' | 'changes'>('work')
+  const [tab, setTab] = useState<'work' | 'files' | 'search' | 'changes'>('work')
   const [drafts, setDrafts] = useState<Record<string, DraftBox>>({})
-  const [dialog, setDialog] = useState<'find' | 'settings' | 'delete' | 'phone' | null>(null)
+  const [dialog, setDialog] = useState<FinderKind | 'keys' | 'settings' | 'delete' | 'phone' | null>(null)
   const [picture, setPicture] = useState('')
   const [toast, setToast] = useState('')
   const [dropping, setDropping] = useState(false)
@@ -94,6 +136,11 @@ function App() {
   const [version, setVersion] = useState(0)
   const [shown, setShown] = useState<Shown | null>(null)
   /** コミットの履歴。ファイルを開いている間は、その下に残しておく */
+  const [listOff, setListOff] = useState(false)
+  const [query, setQuery] = useState('')
+  /** 開いたファイルの跡。前後に移るときに使う */
+  const trail = useRef<{ list: Shown[]; at: number }>({ list: [], at: -1 })
+  const shortcuts = useRef<Shortcut[]>([])
   const [graph, setGraph] = useState(false)
   const [changes, setChanges] = useState<Changes | null>(null)
   /** 履歴と差分を、会話を隠して広く表示するか */
@@ -236,7 +283,13 @@ function App() {
   }, [])
 
   // 件数を左のバーに出すので、一覧を開いていなくても調べておく
-  useEffect(() => { setChanges(null) }, [folder])
+  useEffect(() => { setChanges(null); setQuery(''); trail.current = { list: [], at: -1 } }, [folder])
+  useEffect(() => {
+    const { list, at } = trail.current
+    if (!shown || list[at] === shown) return
+    const next = [...list.slice(0, at + 1), shown].slice(-50)
+    trail.current = { list: next, at: next.length - 1 }
+  }, [shown])
   useEffect(() => {
     if (!folder) return
     let current = true
@@ -329,18 +382,29 @@ function App() {
       else if (hasFolder) void addFiles(files)
       else setToast('先にフォルダーを開いてください。')
     }
-    const press = (event: KeyboardEvent) => {
-      if (event.ctrlKey && event.key.toLowerCase() === 'j' && hasFolder && !phone) { event.preventDefault(); toggleTerm() }
-      // ターミナルの中では、ターミナルのキー操作を優先する
-      if ((event.target as Element).closest?.('.term')) return
-      if (event.ctrlKey && event.key.toLowerCase() === 'k') { event.preventDefault(); setDialog('find') }
-      if (event.ctrlKey && event.key.toLowerCase() === 'n') { event.preventDefault(); wanted.current = ''; setCurrent(null); uncover() }
-      if (event.ctrlKey && event.key.toLowerCase() === 'o') { event.preventDefault(); pick() }
-    }
-    const events = { paste, dragenter: enter, dragleave: leave, dragover: over, drop, keydown: press } as Record<string, any>
+    const events = { paste, dragenter: enter, dragleave: leave, dragover: over, drop } as Record<string, any>
     for (const [name, listener] of Object.entries(events)) window.addEventListener(name, listener)
     return () => { for (const [name, listener] of Object.entries(events)) window.removeEventListener(name, listener) }
   }, [hasFolder])
+
+  useEffect(() => {
+    if (phone) return
+    // ターミナルやファイルの表示より先に受け取る
+    const press = (event: KeyboardEvent) => {
+      if (event.metaKey || event.getModifierState('AltGraph')) return
+      const name = keyName(event)
+      const inTerminal = !!(event.target as Element).closest?.('.term')
+      const opened = !!document.querySelector('dialog[open]')
+      // 使えない操作でも、ブラウザーとしての動きをさせないために受け取るだけはする
+      const found = shortcuts.current.find((x) => !x.shown && x.keys.includes(name))
+      if (!found || (inTerminal && !found.terminal) || (opened && !found.anywhere)) return
+      event.preventDefault()
+      event.stopPropagation()
+      if (found.ready !== false && !event.repeat) found.run()
+    }
+    window.addEventListener('keydown', press, true)
+    return () => window.removeEventListener('keydown', press, true)
+  }, [])
 
   useEffect(() => { if (folder && !phone) input.current?.focus() }, [key])
 
@@ -397,27 +461,85 @@ function App() {
     bar.onpointermove = (e) => { const box = panes.current!.getBoundingClientRect(); setWidth(Math.min(75, Math.max(25, ((box.right - e.clientX) / box.width) * 100))) }
     bar.onpointerup = () => { bar.onpointermove = null; setWidth((x) => { localStorage.setItem('viewer', String(x)); return x }) }
   }
-  const commands: Command[] = [
-    ...(folder ? [{ label: '新しい作業', note: 'Ctrl+N', run: fresh }, { label: 'VS Codeでこのフォルダーを開く', note: '', run: () => editor() }] : []),
-    { label: 'フォルダーを開く', note: 'Ctrl+O', run: pick },
-    ...(folder ? [{ label: 'ターミナル', note: 'Ctrl+J', run: toggleTerm }, { label: 'コミットの履歴', note: '', run: () => { setGraph(true); setShown(null) } }] : []),
-    { label: 'スマホ連携', note: '', run: () => setDialog('phone') },
-    { label: '表示を大きくする', note: 'Ctrl++', run: () => zoom('in') }, { label: '表示を小さくする', note: 'Ctrl+-', run: () => zoom('out') }, { label: '表示を元の大きさに戻す', note: 'Ctrl+0', run: () => zoom('reset') },
-    { label: '設定', note: '配色・表示の大きさ', run: () => setDialog('settings') },
-    ...sessions.map((x) => ({ label: x.title, note: base(x.folder), run: () => { void openSession(x) } })),
-    ...app.settings.recent.map((x) => ({ label: base(x), note: 'フォルダー', run: () => { void openFolder(x) } })),
+  const showTab = (name: typeof tab) => { setTab(name); setListOff(false); setOnList(true); if (narrow) { setShown(null); setGraph(false) } }
+  const marks = useMemo(() => marksOf(changes), [changes])
+  const showSearch = () => { showTab('search'); setTimeout(() => { const box = document.getElementById('search') as HTMLInputElement | null; box?.focus(); box?.select() }, 50) }
+  const step = (by: number) => {
+    const { list, at } = trail.current
+    // 閉じているときに「前へ」を押したら、最後に見ていたものを開き直す
+    const next = !shown && by < 0 ? at : at + by
+    if (!list[next]) return
+    trail.current.at = next
+    setShown(list[next])
+  }
+  const nextTask = (by: number) => {
+    if (!mine.length) return
+    const at = mine.findIndex((x) => x.id === current?.id)
+    void openSession(mine[at < 0 ? (by > 0 ? 0 : mine.length - 1) : (at + by + mine.length) % mine.length]!)
+  }
+  const has = !!folder, viewing = has && !!shown, diffing = viewing && shown.mode === 'diff'
+  const open = (name: typeof dialog) => () => setDialog(name)
+  shortcuts.current = [
+    { group: '探す・開く', keys: ['Ctrl+P', 'Ctrl+E'], label: 'ファイルを名前で開く', ready: has, terminal: true, anywhere: true, run: open('open') },
+    { group: '探す・開く', keys: ['Ctrl+Shift+P', 'F1'], label: '操作を検索', terminal: true, anywhere: true, run: open('commands') },
+    { group: '探す・開く', keys: ['Ctrl+K'], label: '作業・ファイル・操作・文字を検索', anywhere: true, run: open('find') },
+    { group: '探す・開く', keys: ['Ctrl+Shift+F'], label: 'すべてのファイルから文字を探す', ready: has, terminal: true, run: showSearch },
+    { group: '探す・開く', keys: ['Ctrl+O', 'Ctrl+K Ctrl+O'], label: 'フォルダーを開く', anywhere: true, run: () => { setDialog(null); pick() } },
+    { group: '探す・開く', keys: ['Ctrl+R'], label: '最近開いたフォルダー', anywhere: true, run: open('recent') },
+    { group: '作業', keys: ['Ctrl+N'], label: '新しい作業', ready: has, run: fresh },
+    { group: '作業', keys: ['Ctrl+PageDown', 'Ctrl+Tab'], label: '次の作業', ready: has, run: () => nextTask(1) },
+    { group: '作業', keys: ['Ctrl+PageUp', 'Ctrl+Shift+Tab'], label: '前の作業', ready: has, run: () => nextTask(-1) },
+    { group: '作業', keys: ['F2'], label: '作業の名前を変える', ready: !!current, run: () => { uncover(); setNaming(true) } },
+    { group: '作業', keys: ['Ctrl+Alt+I'], label: '入力欄に移る', ready: has, terminal: true, run: () => { uncover(); setOnList(false); setTimeout(() => input.current?.focus(), 50) } },
+    { group: '画面', keys: ['Ctrl+B'], label: '左の一覧を出す・隠す', ready: has && !narrow, terminal: true, run: () => setListOff(!listOff) },
+    { group: '画面', keys: ['Ctrl+Shift+E'], label: 'ファイルの一覧', ready: has, terminal: true, run: () => showTab('files') },
+    { group: '画面', keys: ['Ctrl+Shift+G'], label: '変更の一覧', ready: has, terminal: true, run: () => showTab('changes') },
+    { group: '画面', keys: [], label: 'コミットの履歴', ready: has, run: () => { setGraph(true); setShown(null) } },
+    { group: '画面', keys: ['Ctrl+J', 'Ctrl+`'], label: 'ターミナルを出す・隠す', ready: has, terminal: true, run: toggleTerm },
+    { group: '画面', keys: ['Ctrl+\\'], label: '会話と並べる・広く表示する', ready: has && !narrow && (graph || !!shown?.full), run: turnWide },
+    { group: '画面', keys: ['Ctrl+,'], label: '設定', terminal: true, anywhere: true, run: open('settings') },
+    { group: '画面', keys: ['F11'], label: '全画面にする・戻す', terminal: true, anywhere: true, run: () => { shell.fullScreen().catch(fail) } },
+    { group: '画面', keys: ['Ctrl++'], label: '表示を大きくする', shown: true, run: () => zoom('in') },
+    { group: '画面', keys: ['Ctrl+-'], label: '表示を小さくする', shown: true, run: () => zoom('out') },
+    { group: '画面', keys: ['Ctrl+0'], label: '表示を元の大きさに戻す', shown: true, run: () => zoom('reset') },
+    { group: 'ファイルの表示', keys: ['Ctrl+F'], label: 'ファイルの中を検索', ready: viewing, run: () => onViewer('find') },
+    { group: 'ファイルの表示', keys: ['F3'], label: '次の検索結果', ready: viewing, run: () => onViewer('findNext') },
+    { group: 'ファイルの表示', keys: ['Shift+F3'], label: '前の検索結果', ready: viewing, run: () => onViewer('findPrevious') },
+    { group: 'ファイルの表示', keys: ['Ctrl+G'], label: '行の番号で移る', ready: viewing, run: () => onViewer('line') },
+    { group: 'ファイルの表示', keys: ['F7', 'Alt+F5'], label: '次の変更へ', ready: diffing, run: () => onViewer('next') },
+    { group: 'ファイルの表示', keys: ['Shift+F7', 'Shift+Alt+F5'], label: '前の変更へ', ready: diffing, run: () => onViewer('previous') },
+    { group: 'ファイルの表示', keys: ['Alt+Z'], label: '長い行を折り返す・戻す', ready: viewing && !diffing, run: () => onViewer('wrap') },
+    { group: 'ファイルの表示', keys: ['Alt+ArrowLeft'], label: '前に見ていたファイル', ready: has, run: () => step(-1) },
+    { group: 'ファイルの表示', keys: ['Alt+ArrowRight'], label: '次に見ていたファイル', ready: has, run: () => step(1) },
+    { group: 'ファイルの表示', keys: ['Ctrl+Shift+T'], label: '閉じたファイルを開き直す', ready: has && !shown, run: () => step(-1) },
+    { group: 'ファイルの表示', keys: ['Ctrl+W', 'Ctrl+F4'], label: 'ファイルや履歴を閉じる', ready: viewing || graph, run: () => { if (shown) setShown(null); else setGraph(false) } },
+    { group: '探す・開く', keys: ['Ctrl+K Ctrl+S'], label: 'キー操作の一覧', shown: true, run: open('keys') },
+    // Ctrl+K で検索の窓が開いているところへ続けて Ctrl+S が来た形
+    ...(dialog === 'find' ? [{ group: '', keys: ['Ctrl+S'], label: '', anywhere: true, run: open('keys') }] : []),
   ]
+  const actions: Command[] = [
+    ...shortcuts.current.filter((x) => x.label && x.ready !== false).map((x) => ({ label: x.label, note: x.keys[0] ?? '', run: x.run })),
+    ...(folder ? [{ label: 'VS Codeでこのフォルダーを開く', note: '', run: () => editor() }] : []),
+    { label: 'スマホ連携', note: '', run: () => setDialog('phone') },
+    { label: '配色を選ぶ', note: '設定', run: () => setDialog('settings') },
+  ]
+  const recents: Command[] = app.settings.recent.map((x) => ({ label: base(x), note: 'フォルダー', run: () => { void openFolder(x) } }))
+  const finders: Record<FinderKind, Command[]> = {
+    commands: actions, open: actions, recent: recents,
+    find: [...actions, ...sessions.map((x) => ({ label: x.title, note: base(x.folder), run: () => { void openSession(x) } })), ...recents],
+  }
+  const finder = dialog === 'find' || dialog === 'commands' || dialog === 'open' || dialog === 'recent' ? dialog : null
 
   return (
     <div class={`app ${narrow ? 'narrow' : ''} ${phone ? 'phone' : ''}`}>
       {!phone && <header class="bar">
-        <div class="brand"><img src="logo.svg" alt="" /><b>Orio</b></div>
-        <button class="cmd" onClick={() => setDialog('find')}>作業・フォルダー・操作を検索　Ctrl+K</button><span />
+        <div class="brand"><img src="logo.svg" alt="" /><Wordmark /></div>
+        <button class="cmd" onClick={() => setDialog('find')}>作業・ファイル・操作・文字を検索　Ctrl+K</button><span />
       </header>}
       {phone && link === 'lost' && <p class="lost" role="status">つなぎ直しています</p>}
       {!folder ? (
         <div class="body start"><main class="hello"><div>
-          <img src="logo.svg" alt="" /><h1>フォルダーを開いて始める</h1>
+          <div class="hello-brand"><img src="logo.svg" alt="" /><Wordmark large /></div><h1>フォルダーを開いて始める</h1>
           <p class="lead">CodexとClaude Codeが、そのフォルダーの中で作業します。</p>
           {!phone && <><button class="go" onClick={pick}>フォルダーを開く</button><p class="lead">窓にフォルダーを落としても開けます。</p></>}
           {phone && !app.settings.recent.length && <p class="lead">先にPCのOrioでフォルダーを開いてください。</p>}
@@ -428,11 +550,13 @@ function App() {
           {app.services.filter((x) => !x.found).map((x) => <div class="warn" key={x.id}>{x.hint}</div>)}
         </div></main></div>
       ) : (
-        <div class={`body ${narrow ? (shown || graph ? 'see-view' : onList ? 'see-list' : 'see-main') : ''}`}>
+        <div class={`body ${narrow ? (shown || graph ? 'see-view' : onList ? 'see-list' : 'see-main') : listOff ? 'nolist' : ''}`}>
           <nav class="rail">
-            <button aria-pressed={tab === 'work'} onClick={() => setTab('work')}><Icon name="work" />作業</button>
-            <button aria-pressed={tab === 'files'} onClick={() => setTab('files')}><Icon name="files" />ファイル</button>
-            <button aria-pressed={tab === 'changes'} onClick={() => setTab('changes')}><Icon name="changes" />変更{!!changes?.files.length && <span class="num" aria-label={`${changes.files.length}個`}>{changes.files.length > 99 ? '99+' : changes.files.length}</span>}</button>
+            <button aria-pressed={tab === 'work'} onClick={() => showTab('work')}><Icon name="work" />作業</button>
+            <button aria-pressed={tab === 'files'} onClick={() => showTab('files')}><Icon name="files" />ファイル</button>
+            {/* PCでは上の検索欄から探す。スマホには上の欄がないので、ここに置く */}
+            {phone && <button aria-pressed={tab === 'search'} onClick={showSearch}><Icon name="search" />検索</button>}
+            <button aria-pressed={tab === 'changes'} onClick={() => showTab('changes')}><Icon name="changes" />変更{!!changes?.files.length && <span class="num" aria-label={`${changes.files.length}個`}>{changes.files.length > 99 ? '99+' : changes.files.length}</span>}</button>
             <button aria-pressed={graph} onClick={toggleGraph}><Icon name="history" />履歴</button>
             {!phone && <><button class="end" title="Ctrl+J" aria-pressed={termOpen} onClick={toggleTerm}><Icon name="term" /><small>ターミナル</small></button>
               <button onClick={() => setDialog('phone')}><Icon name="phone" />スマホ</button></>}
@@ -453,7 +577,8 @@ function App() {
                 ))}
                 {!mine.length && <p class="empty">このフォルダーでの作業はまだありません。</p>}
               </div>
-            </> : tab === 'files' ? <div class="scroll"><Files key={folder} folder={folder} version={version} onOpen={openFile} onInsert={(x) => { uncover(); insert(x); setOnList(false) }} /></div>
+            </> : tab === 'files' ? <div class="scroll"><Files key={folder} folder={folder} active={shown && !shown.commit ? shown.path : ''} marks={marks} version={version} onOpen={openFile} onInsert={(x) => { uncover(); insert(x); setOnList(false) }} /></div>
+              : tab === 'search' ? <SearchPane folder={folder} text={query} onText={setQuery} onOpen={openFile} />
               : <div class="scroll"><ChangeList data={changes} active={shown?.mode === 'diff' && !shown.commit ? shown.path : ''} onOpen={openChange} /></div>}
           </aside>
           <div class="work"><div class={`panes ${full ? 'full' : ''}`} ref={panes}>
@@ -515,14 +640,16 @@ function App() {
           </div>
         </div>
       )}
-      {dialog === 'find' && <Finder commands={commands} onClose={() => closed('find')} />}
+      {finder && <Finder key={finder} kind={finder} items={finders[finder]} commands={actions} folder={folder} onFile={openFile} onText={(x) => { setQuery(x); showSearch() }} onClose={() => closed(finder)} />}
+      {dialog === 'keys' && <ShortcutList shortcuts={shortcuts.current.filter((x) => x.label)} onClose={() => closed('keys')} />}
       {dialog === 'settings' && <Dialog label="設定" onClose={() => closed('settings')}>
         <div class="top"><h2>設定</h2><button class="icon" aria-label="閉じる" title="閉じる" onClick={() => setDialog(null)}><Icon name="x" /></button></div>
         {!phone && <><h3>表示の大きさ</h3><div class="size"><button class="sub" aria-label="小さくする" onClick={() => zoom('out')}>−</button><output>{Math.round(scale * 100)}%</output><button class="sub" aria-label="大きくする" onClick={() => zoom('in')}>＋</button><button class="sub" disabled={scale === 1} onClick={() => zoom('reset')}>元に戻す</button></div>
           <p class="lead">Ctrlを押しながら、＋、−、スクロールでも変えられます。</p></>}
         <h3>配色</h3><div class="pals">{(Object.keys(PALETTES) as Palette[]).map((x) => (
         <button key={x} aria-pressed={x === palette} onClick={() => hub.setSettings({ palette: x }).catch(fail)}><i class="sw" style={{ background: `linear-gradient(90deg,${PALETTES[x].colors[0]} 50%,${PALETTES[x].colors[1]} 50%)` }} />{PALETTES[x].label}</button>
-      ))}</div></Dialog>}
+      ))}</div>
+        {!phone && <><h3>キー操作</h3><button class="sub" onClick={() => setDialog('keys')}>キー操作の一覧を見る</button></>}</Dialog>}
       {dialog === 'phone' && <Dialog label="スマホ連携" onClose={() => closed('phone')}><PhoneSettings onError={fail} /></Dialog>}
       {dialog === 'delete' && current && <Dialog label="作業を消す" onClose={() => closed('delete')}><h2>「{current.title}」を消しますか？</h2>
         <p class="lead">会話と、貼り付けた画像をOrioから消します。元には戻せません。作ったファイルと、{SERVICES[current.service].label}側に残る記録は消えません。</p>

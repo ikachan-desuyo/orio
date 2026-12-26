@@ -82,6 +82,7 @@ const shellApi: ShellApi = {
     fs.writeFileSync(viewFile(), JSON.stringify({ zoom }))
     return zoom
   },
+  fullScreen() { window?.setFullScreen(!window.isFullScreen()) },
   termStart: (folder, cols, rows) => {
     if (!hub.state().settings.recent.includes(folder)) throw new Error('開いていないフォルダーです。')
     return terminals.start(folder, cols, rows)

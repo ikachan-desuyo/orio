@@ -6,14 +6,12 @@ import {
   type Question, type QuestionItem, type ServiceId, type Session, type SessionMeta, type Settings, type ToolItem,
 } from '../shared.ts'
 import type { Adapter, Sink, Stage } from './adapter.ts'
-import { changes, commit, diff, history, locate, readFile } from './files.ts'
+import { allFiles, changes, commit, diff, HIDDEN, history, locate, readFile, search } from './files.ts'
 import { Store } from './store.ts'
 import { findTool } from './tools.ts'
 
 type NewItem<T> = T extends Item ? Omit<T, 'id' | 'at'> : never
 interface Running { abort: AbortController; answers: Map<string, (value: any) => void>; finished: Promise<void> }
-
-const HIDDEN = new Set(['.git', 'node_modules', '__pycache__', '.venv'])
 
 /** アプリの中心。会話の進行をまとめ、画面には出来事として知らせる。Electronには依存しない */
 export class Hub implements HubApi {
@@ -78,6 +76,8 @@ export class Hub implements HubApi {
   forgetFolder(folder: string) { this.#updateSettings({ recent: this.#store.settings.recent.filter((x) => x !== folder) }) }
 
   #known(folder: string) { if (!this.#store.settings.recent.includes(folder)) throw new Error('開いていないフォルダーです。') }
+  async allFiles(folder: string) { this.#known(folder); return allFiles(folder) }
+  async search(folder: string, text: string) { this.#known(folder); return search(folder, text) }
   async readFile(folder: string, relative: string) { this.#known(folder); return readFile(folder, relative) }
   async changes(folder: string) { this.#known(folder); return changes(folder) }
   async diff(folder: string, relative: string, from?: string, hash?: string) { this.#known(folder); return diff(folder, relative, from, hash) }
@@ -88,7 +88,7 @@ export class Hub implements HubApi {
     this.#known(folder)
     const entries = await fs.promises.readdir(await locate(folder, relative), { withFileTypes: true })
     return entries.filter((x) => !HIDDEN.has(x.name))
-      .map((x) => ({ name: x.name, path: path.join(relative, x.name), dir: x.isDirectory() }))
+      .map((x) => ({ name: x.name, path: path.join(relative, x.name).replaceAll('\\', '/'), dir: x.isDirectory() }))
       .sort((a, b) => Number(b.dir) - Number(a.dir) || a.name.localeCompare(b.name, 'ja', { numeric: true }))
   }
 
@@ -281,6 +281,6 @@ export class Hub implements HubApi {
 
 /** 画面から呼んでよいものの一覧。ここに無い名前は受け付けない */
 export const HUB_METHODS = [
-  'state', 'openFolder', 'forgetFolder', 'listFiles', 'readFile', 'changes', 'diff', 'history', 'commit', 'setSettings', 'createSession', 'getSession', 'setMode', 'rename',
+  'state', 'openFolder', 'forgetFolder', 'listFiles', 'allFiles', 'search', 'readFile', 'changes', 'diff', 'history', 'commit', 'setSettings', 'createSession', 'getSession', 'setMode', 'rename',
   'deleteSession', 'send', 'approvePlan', 'resolveApproval', 'answerQuestion', 'stop', 'image',
 ] as const satisfies readonly (keyof HubApi)[]

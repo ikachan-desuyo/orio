@@ -1,9 +1,9 @@
 import { HighlightStyle, LanguageDescription, syntaxHighlighting } from '@codemirror/language'
 import { languages } from '@codemirror/language-data'
-import { MergeView, unifiedMergeView } from '@codemirror/merge'
-import { highlightSelectionMatches, search, searchKeymap } from '@codemirror/search'
+import { goToNextChunk, goToPreviousChunk, MergeView, unifiedMergeView } from '@codemirror/merge'
+import { findNext, findPrevious, gotoLine, highlightSelectionMatches, openSearchPanel, search, searchKeymap } from '@codemirror/search'
 import { Compartment, EditorState } from '@codemirror/state'
-import { EditorView, keymap, lineNumbers } from '@codemirror/view'
+import { EditorView, keymap, lineNumbers, type Command } from '@codemirror/view'
 import { tags as t } from '@lezer/highlight'
 
 const colors = syntaxHighlighting(HighlightStyle.define([
@@ -37,22 +37,37 @@ const look = EditorView.theme({
   '.cm-collapsedLines': { background: 'var(--soft)', color: 'var(--mute)', padding: '4px 12px' },
 }, { dark: true })
 
-export interface Shower { scroller: HTMLElement; destroy(): void }
+const move = (end: boolean, select: boolean): Command => (view) => {
+  const head = end ? view.state.doc.length : 0
+  view.dispatch({ selection: { anchor: select ? view.state.selection.main.anchor : head, head }, scrollIntoView: true })
+  return true
+}
+// 画面の外の行はまだ作られていないので、全体に関わる操作は自分で受け取る
+const whole = [
+  { key: 'Mod-a', run: ((view) => { view.dispatch({ selection: { anchor: 0, head: view.state.doc.length } }); return true }) as Command },
+  { key: 'Mod-Home', run: move(false, false), shift: move(false, true) }, { key: 'Mod-End', run: move(true, false), shift: move(true, true) },
+]
+let wrapping = false
+
+export type ViewerCommand = 'find' | 'findNext' | 'findPrevious' | 'line' | 'next' | 'previous' | 'wrap'
+export interface Shower { run(command: ViewerCommand): void; scroller: HTMLElement; destroy(): void }
 
 /** 見るだけの表示。before があれば差分として見せ、split なら左右に並べる */
 export function show(parent: HTMLElement, name: string, text: string, before: string | null, split: boolean, line: number, scroll: number): Shower {
-  const language = new Compartment()
+  const language = new Compartment(), wrap = new Compartment()
   const common = (label: string) => [
-    lineNumbers(), look, colors, search({ top: true }), highlightSelectionMatches(), keymap.of(searchKeymap),
+    lineNumbers(), look, colors, search({ top: true }), highlightSelectionMatches(), keymap.of([...whole, ...searchKeymap]),
     EditorState.readOnly.of(true), EditorView.contentAttributes.of({ 'aria-label': label }), language.of([]),
-    EditorState.phrases.of({ Find: '検索', next: '次', previous: '前', all: 'すべて', 'match case': '大文字小文字を区別', regexp: '正規表現', 'by word': '単語単位', close: '閉じる', '$ unchanged lines': '変わっていない $ 行' }),
-    ...(before === null ? [] : [EditorView.lineWrapping]),
+    EditorState.phrases.of({ Find: '検索', next: '次', previous: '前', all: 'すべて', 'match case': '大文字小文字を区別', regexp: '正規表現', 'by word': '単語単位', close: '閉じる', 'Go to line': '移る行の番号', go: '移る', '$ unchanged lines': '変わっていない $ 行' }),
+    wrap.of(before !== null || wrapping ? EditorView.lineWrapping : []),
   ]
   const collapseUnchanged = { margin: 3, minSize: 6 }
-  let views: EditorView[], result: Shower
+  // 標準のままだと、変更の多いファイルで残り全部が1つの変更になる。細かく調べ、長くかかるときは打ち切る
+  const diffConfig = { scanLimit: 5000, timeout: 500 }
+  let views: EditorView[], result: Omit<Shower, 'run'>
   if (before !== null && split) {
     const merge = new MergeView({
-      parent, collapseUnchanged,
+      parent, collapseUnchanged, diffConfig,
       a: { doc: before, extensions: common(`${name}（変更前）`) }, b: { doc: text, extensions: common(`${name}（変更後）`) },
     })
     views = [merge.a, merge.b]
@@ -60,7 +75,7 @@ export function show(parent: HTMLElement, name: string, text: string, before: st
   } else {
     const view = new EditorView({
       parent,
-      state: EditorState.create({ doc: text, extensions: [...common(name), ...(before === null ? [] : [unifiedMergeView({ original: before, mergeControls: false, collapseUnchanged })])] }),
+      state: EditorState.create({ doc: text, extensions: [...common(name), ...(before === null ? [] : [unifiedMergeView({ original: before, mergeControls: false, collapseUnchanged, diffConfig })])] }),
     })
     views = [view]
     result = { scroller: view.scrollDOM, destroy: () => view.destroy() }
@@ -71,5 +86,17 @@ export function show(parent: HTMLElement, name: string, text: string, before: st
     const at = view.state.doc.line(Math.min(line, view.state.doc.lines)).from
     view.dispatch({ selection: { anchor: at }, effects: EditorView.scrollIntoView(at, { y: 'center' }) })
   } else if (scroll) requestAnimationFrame(() => { result.scroller.scrollTop = scroll })
-  return result
+  const run = (command: ViewerCommand) => {
+    // 左右に並べているときは、最後に触った方。触っていなければ変更後の方
+    const view = views.find((x) => x.dom.contains(document.activeElement)) ?? views.at(-1)!
+    if (command === 'wrap') {
+      if (before !== null) return
+      wrapping = !wrapping
+      view.dispatch({ effects: wrap.reconfigure(wrapping ? EditorView.lineWrapping : []) })
+      return
+    }
+    if (command === 'next' || command === 'previous') view.focus()
+    ;({ find: openSearchPanel, findNext, findPrevious, line: gotoLine, next: goToNextChunk, previous: goToPreviousChunk } as const)[command](view)
+  }
+  return { ...result, run }
 }

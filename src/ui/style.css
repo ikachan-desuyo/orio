@@ -19,14 +19,20 @@ svg.i{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.7;stro
 .app{height:100%;display:grid;grid-template-rows:44px minmax(0,1fr)}
 .bar{display:grid;grid-template-columns:1fr minmax(0,440px) 1fr;align-items:center;gap:12px;padding:0 calc(100vw - env(titlebar-area-x,0px) - env(titlebar-area-width,calc(100vw - 134px)) + 12px) 0 12px;background:var(--pane);border-bottom:1px solid var(--line);-webkit-app-region:drag}
 .bar button{-webkit-app-region:no-drag}
-.brand{display:flex;align-items:center;gap:10px;white-space:nowrap}
+.brand{display:flex;align-items:center;gap:9px;white-space:nowrap}
 .brand img{width:24px;height:24px}
+.wordmark{position:relative;display:inline-block;padding-bottom:.13em;color:var(--ink);font:650 17px/1 "Segoe UI Variable Text","Segoe UI","Yu Gothic UI",sans-serif;letter-spacing:.01em}
+.wordmark.large{font-size:44px}
+.wordmark .wi{position:relative}
+.wordmark .wi::after{content:"";position:absolute;left:50%;top:.06em;width:.17em;height:.17em;border-radius:50%;background:var(--ac);transform:translateX(-50%)}
+.wordmark::after{content:"";position:absolute;left:.03em;right:.1em;bottom:.035em;height:max(2px,.045em);border-radius:2px;background:var(--f)}
+.wordmark::before{content:"";position:absolute;right:0;bottom:0;width:.13em;height:.13em;border-radius:50%;background:var(--k)}
 .cmd{height:30px;padding:0 12px;border-radius:7px;background:var(--bg);border:1px solid var(--line);color:var(--mute);text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .cmd:hover{border-color:var(--mute)}
 .body{display:grid;grid-template-columns:64px 250px minmax(0,1fr);grid-template-rows:minmax(0,1fr)}
 .body.start{grid-template-columns:minmax(0,1fr)}
 .rail{background:var(--deep);display:flex;flex-direction:column;padding-top:6px}
-.rail button{height:60px;font-size:13px;color:var(--mute);display:grid;place-items:center;align-content:center;gap:2px}
+.rail{overflow:hidden auto;scrollbar-width:none}.rail button{flex:0 1 60px;min-height:46px;font-size:13px;color:var(--mute);display:grid;place-items:center;align-content:center;gap:2px}
 .rail button:hover{color:var(--ink)}
 .rail button[aria-pressed=true]{color:var(--ink);background:#ffffff1c;font-weight:700}
 .rail .end{margin-top:auto}
@@ -46,11 +52,16 @@ svg.i{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.7;stro
 .th{display:inline-block;width:16px;height:4px;border-radius:2px;flex:none}
 .new{margin:8px 8px 0;min-height:36px;border-radius:8px;border:1px solid var(--line);display:flex;align-items:center;justify-content:center;gap:6px}
 .new:hover{background:var(--soft)}
-.file{display:flex;align-items:center;width:100%;min-height:28px;border-radius:6px;white-space:nowrap}
-.file:hover{background:var(--soft)}
-.file>button:first-child{flex:1;text-align:left;overflow:hidden;text-overflow:ellipsis;min-height:28px;padding-right:6px}
-.file .tw{display:inline-block;width:16px;color:var(--mute)}
-.file .put{display:none;font-size:12px;color:var(--mute);padding:0 8px;min-height:28px}
+.file{--state:#e2c08d;display:flex;align-items:center;width:100%;height:28px;padding-right:6px;border-radius:5px;white-space:nowrap}
+.file.added{--state:#8fd3a3}.file.renamed{--state:#6fb3d9}
+.file:hover{background:color-mix(in srgb,var(--soft) 55%,transparent)}.file.on{background:var(--soft)}
+.file>button:first-child{flex:1;display:flex;align-items:center;height:100%;padding-left:2px;text-align:left}
+.file .guide{flex:none;align-self:stretch;width:16px;border-left:1px solid var(--line);margin-left:8px;margin-right:-8px}
+.file .tw{flex:none;width:16px;height:16px;color:var(--mute)}.file .tw svg.i{display:block;width:12px;height:12px;margin:2px;stroke-width:2.4}.file [aria-expanded=true] .tw svg{transform:rotate(90deg)}
+.file .kind{margin-right:6px}.file .kind svg.i{margin-top:1px}.file .name{overflow:hidden;text-overflow:ellipsis}
+.file:is(.added,.changed,.renamed) .name,.file .letter{color:var(--state)}.file .letter{flex:none;width:14px;text-align:center;font-size:13px}
+.file .dot{flex:none;width:6px;height:6px;margin:0 4px;border-radius:50%;background:var(--state);opacity:.75}
+.file .put{display:none;font-size:12px;color:var(--mute);padding:0 8px;height:100%}
 .file:hover .put,.file .put:focus-visible{display:block}.file .put:hover{color:var(--ink)}
 .empty{color:var(--mute);padding:14px 10px}
 
@@ -116,7 +127,10 @@ svg.i{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.7;stro
 
 .hello{overflow:auto;display:grid;place-items:center;padding:40px 24px}
 .hello>div{width:min(560px,100%)}
-.hello img{width:84px}.hello h1{font-size:28px;margin:14px 0 4px}.hello .go{margin:22px 0 8px;min-height:44px;padding:0 22px}
+.hello img{width:84px}.hello h1{font-size:28px;margin:14px 0 4px}
+.hello-brand{display:flex;align-items:center;gap:18px;margin-bottom:22px}
+.hello-brand img{width:62px;height:62px}
+.hello-brand+.lead,.hello-brand+h1{margin-top:0}.hello .go{margin:22px 0 8px;min-height:44px;padding:0 22px}
 .hello h2{font-size:13px;color:var(--mute);margin:26px 0 6px}
 .recent{display:flex;align-items:center;border-radius:8px}.recent:hover{background:var(--soft)}
 .recent>button:first-child{flex:1;text-align:left;padding:8px 10px}.recent small{display:block;color:var(--mute);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -146,9 +160,15 @@ dialog.find{margin-top:7px;padding:8px;width:min(560px,calc(100vw - 40px))}
 .seg{display:flex;border:1px solid var(--line);border-radius:8px;overflow:hidden;flex:none}.seg button{padding:3px 11px;font-size:13px;color:var(--mute)}.seg button[aria-pressed=true]{background:var(--soft);color:var(--ink);font-weight:700}
 .change{--state:#e2c08d;display:flex;align-items:center;gap:7px;width:100%;min-height:28px;padding-right:8px;border-radius:5px;text-align:left;white-space:nowrap}.change:hover{background:color-mix(in srgb,var(--soft) 55%,transparent)}.change[aria-pressed=true]{background:var(--soft)}
 .change.added{--state:#8fd3a3}.change.deleted{--state:#f0a099}.change.renamed{--state:#6fb3d9}.change.deleted .name{text-decoration:line-through}
-.kind{flex:none;width:20px;height:18px;font:700 12px/18px Consolas,monospace;text-align:center}.kind svg.i{width:16px;height:16px;color:var(--mute);vertical-align:top}
+.kind{flex:none;width:20px;height:18px;font:700 12px/18px Consolas,monospace;text-align:center}.kind svg.i{width:16px;height:16px;color:var(--mark,var(--mute));vertical-align:top}.kind.dir{--mark:var(--f)}
 .change .name{flex:0 1 auto;overflow:hidden;text-overflow:ellipsis}.change .place{flex:1 1 0;overflow:hidden;text-overflow:ellipsis;color:var(--mute);font-size:12px}.change .letter{flex:none;width:14px;text-align:center;color:var(--state);font-size:13px}
 .changes{display:flex;align-items:center;justify-content:space-between;font-size:13px;padding:2px 6px 6px 8px}.num{min-width:20px;padding:0 6px;border-radius:10px;background:#2b7fa8;color:#fff;font-size:11px;line-height:20px;font-weight:700;text-align:center}
+.body.nolist{grid-template-columns:64px minmax(0,1fr)}.nolist>.list{display:none}
+.find-all{margin:8px 8px 0;background:var(--bg);border:1px solid var(--line);border-radius:7px;padding:6px 10px}.hits{color:var(--mute);font-size:12px;padding:0 6px 6px}
+.list details{margin-bottom:4px}.list summary{cursor:pointer;display:flex;gap:7px;align-items:baseline;white-space:nowrap;border-radius:5px;padding:2px 6px}.list summary:hover,.hit:hover{background:var(--soft)}.list summary b{font-weight:500}.list summary span{color:var(--mute);font-size:12px;overflow:hidden;text-overflow:ellipsis}
+.hit{display:block;width:100%;text-align:left;padding:2px 6px 2px 10px;border-radius:5px;font:12px/1.7 Consolas,"Yu Gothic UI",monospace;white-space:pre;overflow:hidden;text-overflow:ellipsis}.hit small{color:var(--mute);margin-right:8px}.hit mark{background:color-mix(in srgb,var(--ac) 40%,transparent);color:inherit;border-radius:2px}.phone .hit{padding-block:9px}
+dialog.keys{width:min(860px,calc(100vw - 40px));max-height:88vh;overflow:auto}.keys section{break-inside:avoid}.keys dl{margin:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(360px,1fr));gap:2px 24px}.keys dl>div{display:flex;align-items:center;gap:10px;min-height:30px}.keys dt{flex:1}.keys dd{margin:0;display:flex;gap:5px}
+kbd{font:12px Consolas,monospace;border:1px solid var(--line);background:var(--bg);border-radius:5px;padding:2px 7px;white-space:nowrap}
 .rail button{position:relative}.rail .num{position:absolute;top:4px;left:calc(50% + 4px);min-width:18px;padding:0 5px;line-height:18px}
 .sides{display:grid;grid-template-columns:1fr 1fr;border-bottom:1px solid var(--line);color:var(--mute);font-size:12px}.sides span{padding:4px 12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.sides span+span,.cm-mergeViewEditor+.cm-mergeViewEditor{border-left:1px solid var(--line)}.cm-mergeView{height:100%}
 .under{height:100%}.panes.full>.main,.panes.full>.grip{display:none}.panes.full>.side{flex:1}
@@ -180,10 +200,10 @@ button.commit:hover,.commit[aria-expanded=true]{background:var(--soft)}
 
 .app.phone{height:100dvh;grid-template-rows:minmax(0,1fr);padding:env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left)}
 .phone textarea,.phone input{font-size:16px}.phone .icon{width:44px;height:44px}.phone .chip,.phone .seg button{min-height:40px}.phone .send{width:46px;height:42px}.phone .go,.phone .sub{min-height:46px}.phone .file>button{min-height:42px}
-.phone .file .put{display:block;min-height:42px}.phone .shot .x{width:30px;height:30px}
+.phone .file{height:42px}.phone .file .put{display:block}.phone .shot .x{width:30px;height:30px}
 .narrow .body{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr)}
 .narrow .see-list{grid-template-rows:minmax(0,1fr) auto}
-.narrow .rail{flex-direction:row;order:2;padding:0 0 env(safe-area-inset-bottom);border-top:1px solid var(--line)}.narrow .rail button{flex:1;height:58px}
+.narrow .rail{flex-direction:row;order:2;padding:0 0 env(safe-area-inset-bottom);border-top:1px solid var(--line)}.narrow .rail button{flex:1;height:58px;font-size:12px}
 .narrow .list{border:0}.narrow .task{padding:11px 12px}.narrow .new{min-height:46px}
 .narrow .see-list .work,.narrow .see-main>.rail,.narrow .see-main>.list,.narrow .see-view>.rail,.narrow .see-view>.list,.narrow .see-view .main{display:none}
 .narrow .see-view .side{flex:1}.narrow .see-main .side{display:none}

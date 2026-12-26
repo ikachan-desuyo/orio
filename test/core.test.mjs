@@ -195,6 +195,9 @@ test('ファイル一覧はフォルダーの外を見せない', async () => {
   hub.openFolder(folder.toUpperCase())
   assert.equal(hub.state().settings.recent[0], folder)
   assert.deepEqual((await hub.listFiles(folder, '')).map((x) => x.name), ['sub', 'a.txt'])
+  // 変更の一覧と同じ区切りでないと、変わったファイルの印が付かない
+  fs.writeFileSync(path.join(folder, 'sub', 'b.txt'), '')
+  assert.deepEqual((await hub.listFiles(folder, 'sub')).map((x) => x.path), ['sub/b.txt'])
   await assert.rejects(hub.listFiles(folder, '..'), /外は/)
 })
 
@@ -366,6 +369,31 @@ test('履歴: ブランチ、合流、改名、最初のコミット、フォル
   for (const bad of ['--output=x', 'HEAD', '']) await assert.rejects(hub.commit(folder, bad), /正しくありません/)
   git('checkout', '-qf', '--detach', 'v1')
   assert.deepEqual((await hub.history(folder, 10)).commits.at(-1).refs.map((x) => x.name), ['HEAD', 'v1'])
+})
+
+test('ファイル名の一覧と、文字の検索', async () => {
+  const { hub, folder, root } = setup('search')
+  const { execFileSync } = await import('node:child_process')
+  await assert.rejects(hub.search(folder, 'x'), /開いていない/)
+  await assert.rejects(hub.allFiles(folder), /開いていない/)
+  hub.openFolder(folder)
+  const write = (name, text) => { fs.mkdirSync(path.dirname(path.join(folder, name)), { recursive: true }); fs.writeFileSync(path.join(folder, name), text) }
+  write('a.txt', 'なし\r\n  Hello 世界\r\nhello hello'); write('src/日本 語.ts', `${'x'.repeat(300)}HELLO`); write('node_modules/m.js', 'hello'); write('out/x.txt', 'hello'); write('bin', Buffer.from([0, 104])); write('.gitignore', 'out/\nnode_modules/\n')
+  fs.writeFileSync(path.join(root, '外.txt'), 'hello'); fs.symlinkSync(root, path.join(folder, 'link'), 'junction')
+  assert.deepEqual((await hub.allFiles(folder)).sort(), ['.gitignore', 'a.txt', 'bin', 'out/x.txt', 'src/日本 語.ts'].sort())
+  execFileSync('git', ['init', '-q'], { cwd: folder })
+  const names = await hub.allFiles(folder)
+  assert.ok(names.includes('src/日本 語.ts') && !names.includes('out/x.txt') && !names.some((x) => x.startsWith('node_modules')))
+  const { hits, note } = await hub.search(folder, 'hello')
+  assert.equal(note, '')
+  assert.deepEqual(hits.filter((x) => x.path === 'a.txt'), [{ path: 'a.txt', line: 2, text: 'Hello 世界', at: 0 }, { path: 'a.txt', line: 3, text: 'hello hello', at: 0 }])
+  const long = hits.find((x) => x.path === 'src/日本 語.ts')
+  assert.equal(long.text.slice(long.at, long.at + 5), 'HELLO')
+  assert.ok(hits.every((x) => !x.path.includes('外')))
+  assert.deepEqual((await hub.search(folder, '.*')).hits, [])
+  assert.deepEqual((await hub.search(folder, '  ')).hits, [])
+  write('many.txt', 'zz\n'.repeat(600))
+  assert.deepEqual([(await hub.search(folder, 'ZZ')).hits.length, /500件/.test((await hub.search(folder, 'zz')).note)], [500, true])
 })
 
 test('スマホ: 登録、断るべき呼び出し、知らせ、登録の取り消し', async () => {
