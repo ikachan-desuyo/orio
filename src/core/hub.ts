@@ -3,9 +3,9 @@ import fs from 'node:fs'
 import path from 'node:path'
 import {
   DRAW_NUMBERS, DRAW_PRESETS, drawNumberError, type DrawEngine, type DrawNumber, type DrawRequest, type DrawSettings, type DrawSize, SERVICES, VIEWS, type ShowRequest, type ApprovalItem, type AttentionKind,type FileEntry, type GitAction, type HubApi, type HubEvent, type ImageInput, type Item, type Message, type Mode, type ModelInfo, type PlanItem,
-  type Links, type ModelChoice, pickService, type Question, type QuestionItem, type Sender, type ServiceId, type ServiceLimits, type Session, type SessionMeta, type Settings, type ToolItem, type TrustSettings, type Work,
+  type Links, type ModelChoice, pickService, type Question, type QuestionItem, type Sender, type ServiceId, type ServiceLimits, type Session, type SessionMeta, type Settings, type ThoughtItem, type ToolItem, type TrustSettings, type Work,
 } from '../shared.ts'
-import type { Adapter, Sink, Stage } from './adapter.ts'
+import { clip, type Adapter, type Sink, type Stage } from './adapter.ts'
 import { DESK, Desk, IMAGE_SETTINGS } from './desk.ts'
 import { DRAW_DEFAULTS, ENGINES, Painter } from './draw.ts'
 import { allFiles, changes, commit, createFile, diff, gitDir, HIDDEN, history, locate, readFile, renameFile, saveNew, search, writeFile } from './files.ts'
@@ -81,12 +81,12 @@ export class Hub implements HubApi {
       if (meta.status === 'idle') continue
       let items: Item[]
       // 1つの履歴が開けなくても、アプリは起動できるようにする
-      try { items = this.#store.items(meta.id) } catch { Object.assign(meta, { status: 'idle', activity: '' }); continue }
+      try { items = this.#store.items(meta.id) } catch { Object.assign(meta, { status: 'idle', activity: '', runningSince: 0 }); continue }
       const plan = items.findLast((x) => x.type === 'plan')
       const planWaits = plan?.type === 'plan' && plan.status === 'waiting'
       this.#closeOpenItems(meta.id, false)
       if (!planWaits) items.push({ id: crypto.randomUUID(), at: Date.now(), type: 'notice', level: 'info', text: 'アプリが閉じられたため、ここで止まりました。続けて話しかけると再開できます。' })
-      Object.assign(meta, { status: planWaits ? 'waiting' : 'idle', activity: '' })
+      Object.assign(meta, { status: planWaits ? 'waiting' : 'idle', activity: '', runningSince: 0 })
       this.#store.saveNow(meta.id)
     }
     if (planned && this.#store.sessions.has(planned.by)) try { this.#put(planned.by, { type: 'notice', level: 'info', text: 'Orioを再起動しました。続けて話しかけられます。' }) } catch { /* 履歴が開けなくても起動する */ }
@@ -465,7 +465,7 @@ export class Hub implements HubApi {
 
   #put<T extends Item>(id: string, item: NewItem<T>, key: string = crypto.randomUUID()): T {
     const full = { ...item, id: key, at: Date.now() } as unknown as T
-    if (full.type === 'tool') {
+    if (full.type === 'tool' || full.type === 'thought') {
       if (full.status === 'running') full.startedAt = full.at
       else full.endedAt = full.at
     }
@@ -484,6 +484,11 @@ export class Hub implements HubApi {
       if ((item.type === 'approval' || item.type === 'question' || (plans && item.type === 'plan')) && item.status === 'waiting') item.status = 'closed'
       else if (item.type === 'tool' && item.status === 'running') {
         item.status = 'failed'
+        item.endedAt = Date.now()
+      }
+      // 考えている途中で終わったものは、そこまでの時間で閉じる
+      else if (item.type === 'thought' && item.status === 'running') {
+        item.status = 'done'
         item.endedAt = Date.now()
       }
       else continue
@@ -930,7 +935,7 @@ export class Hub implements HubApi {
   #start(id: string, stage: Stage, text: string, images: string[]) {
     const running: Running = { stage, abort: new AbortController(), answers: new Map(), finished: Promise.resolve() }
     this.#running.set(id, running)
-    this.#patch(id, { status: 'running', activity: '始めています', updatedAt: Date.now() })
+    this.#patch(id, { status: 'running', activity: '始めています', runningSince: Date.now(), updatedAt: Date.now() })
     running.finished = this.#run(id, running, stage, text, images)
   }
 
@@ -962,7 +967,7 @@ export class Hub implements HubApi {
     else if (plan !== null) this.#put(id, { type: 'plan', text: plan || '（計画の本文を受け取れませんでした。もう一度頼んでください）', status: 'waiting' })
     const aborted = running.abort.signal.aborted
     const waits = plan !== null && !error && !aborted
-    this.#patch(id, { status: waits ? 'waiting' : 'idle', activity: waits ? '計画の確認待ち' : '', updatedAt: Date.now() })
+    this.#patch(id, { status: waits ? 'waiting' : 'idle', activity: waits ? '計画の確認待ち' : '', runningSince: 0, updatedAt: Date.now() })
     this.#store.saveNow(id)
     // 再起動を頼んだタスクをユーザーが止めたら、再起動もやめる
     if (aborted && this.#restart?.by === id) this.#dropRestart('再起動の予約も取り消しました。')
@@ -1004,13 +1009,43 @@ export class Hub implements HubApi {
       if (alive() && !running.answers.size) this.#patch(id, { status: 'running', activity: '続けています' })
       return answer
     }
+    /** 今考えている途中のもの。返答や道具に移ったら閉じる */
+    let thinking: ThoughtItem | null = null
+    const endThought = () => {
+      const item = thinking
+      thinking = null
+      if (item?.status !== 'running') return
+      item.status = 'done'
+      item.endedAt ??= Date.now()
+      this.#changed(id, item)
+    }
     return {
       ref: (ref) => { if (this.#store.get(id).ref !== ref) this.#patch(id, { ref }) },
       text: (key, text) => {
         if (!alive()) return
+        if (text) endThought()
         const item = find(key)
         if (item?.type === 'text') { item.text = text; this.#changed(id, item) }
         else if (text) this.#put(id, { type: 'text', text }, `${turn}:${key}`)
+      },
+      thought: (key, text, done) => {
+        if (!alive()) return
+        const item = find(`thought:${key}`)
+        if (item?.type === 'thought') {
+          // 閉じたあとに届いた仕上がりの全文も、中身だけは反映する
+          const next = clip(text)
+          if (next !== item.text) { item.text = next; this.#changed(id, item) }
+          if (done && item === thinking) endThought()
+          return
+        }
+        endThought()
+        // 終わりの知らせだけ届いたものは、かかった時間が分からないので時刻を付けない
+        const made = this.#put<ThoughtItem>(id, { type: 'thought', text: clip(text), status: done ? 'done' : 'running' }, `${turn}:thought:${key}`)
+        if (done) delete made.endedAt
+        else {
+          thinking = made
+          if (this.#store.get(id).status === 'running') this.#patch(id, { activity: '考えています' })
+        }
       },
       removeText: (key) => {
         const item = find(key)
@@ -1030,12 +1065,16 @@ export class Hub implements HubApi {
             item.endedAt ??= Date.now()
           }
           this.#changed(id, item)
-        } else if (patch.title && alive()) this.#put<ToolItem>(id, { type: 'tool', title: '', detail: '', output: '', status: 'running', ...patch }, `${turn}:${key}`)
+        } else if (patch.title && alive()) {
+          endThought()
+          this.#put<ToolItem>(id, { type: 'tool', title: '', detail: '', output: '', status: 'running', ...patch }, `${turn}:${key}`)
+        }
       },
       activity: (activity) => { if (alive() && this.#store.get(id).status === 'running') this.#patch(id, { activity: activity.slice(0, 80) }) },
       notice: (text) => { if (text && alive()) this.#put(id, { type: 'notice', level: 'info', text }) },
       approve: async (request) => {
         if (!alive()) return 'no'
+        endThought()
         const item = this.#put<ApprovalItem>(id, { type: 'approval', status: 'waiting', ...request })
         return (await wait(item, '許可を待っています')) ?? 'no'
       },
@@ -1044,6 +1083,7 @@ export class Hub implements HubApi {
       },
       question: async (questions: Question[]) => {
         if (!alive()) return null
+        endThought()
         const item = this.#put<QuestionItem>(id, { type: 'question', status: 'waiting', questions, answers: {} })
         return wait(item, '質問への答えを待っています')
       },

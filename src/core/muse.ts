@@ -147,7 +147,7 @@ export class MuseAdapter implements Adapter {
     let session = '', turn = '', talking = false, last = ''
     /** 作業場所を動かすコマンドを許可したあとは、コマンドを自動では許可しない */
     let moved = false
-    const texts = new Map<string, string>(), kinds = new Map<string, string>(), tools = new Map<string, Json>()
+    const texts = new Map<string, string>(), kinds = new Map<string, string>(), tools = new Map<string, Json>(), thoughts = new Map<string, string>()
     let finish: ((x: Json) => void) | null = null
     const finished = new Map<string, Json>()
 
@@ -165,7 +165,12 @@ export class MuseAdapter implements Adapter {
         last = x.itemId
         const text = (texts.get(x.itemId) ?? '').trimStart()
         sink.text(x.itemId, plan ? stripMark(text).text : text)
-      } else if (x.kind === 'reasoning') sink.activity('考えています')
+      } else if (x.kind === 'reasoning') {
+        // 中身の形が公開されていないので、文字の項目が届いたときだけ見せる
+        const text = typeof x.text === 'string' ? x.text : typeof x.summary === 'string' ? x.summary : null
+        if (text !== null) thoughts.set(x.itemId, text)
+        sink.thought(x.itemId, (thoughts.get(x.itemId) ?? '').trimStart(), /complete|done|fail|cancel/i.test(String(x.status ?? '')))
+      }
       else if (x.kind === 'toolCall' || x.kind === 'userShell') {
         const patch = toolPatch(x)
         tools.set(x.itemId, { output: patch.output })
@@ -181,6 +186,9 @@ export class MuseAdapter implements Adapter {
         last = x.itemId
         const text = texts.get(x.itemId)!.trimStart()
         sink.text(x.itemId, plan ? stripMark(text).text : text)
+      } else if (kind === 'reasoning' && (!x.field || x.field === 'text' || x.field === 'summary')) {
+        thoughts.set(x.itemId, (thoughts.get(x.itemId) ?? '') + String(x.delta ?? ''))
+        sink.thought(x.itemId, thoughts.get(x.itemId)!.trimStart())
       } else if ((kind === 'toolCall' || kind === 'userShell') && x.field === 'output') {
         const known = tools.get(x.itemId) ?? {}
         known.output = clip(String(known.output ?? '') + String(x.delta ?? ''))

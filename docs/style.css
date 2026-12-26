@@ -590,8 +590,8 @@ svg.i {
 
 .win-body {
   display: grid;
-  grid-template-columns: 64px 252px minmax(0, 1fr);
-  min-height: 604px;
+  grid-template-columns: 64px 250px minmax(0, 1fr);
+  min-height: 664px;
 }
 
 /* 左アイコンバー */
@@ -874,33 +874,85 @@ svg.i {
 }
 
 /* --- 作業タブ --- */
-.work-group-title {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 4px 6px 6px;
-  font-size: 12.5px;
-  font-weight: 700;
+.work-group {
+  margin-bottom: 6px;
 }
 
-.work-group-title small {
+.work-group-head {
+  display: flex;
+  align-items: center;
+  border-radius: 6px;
+}
+
+.work-group-head:hover {
+  background: color-mix(in srgb, var(--soft) 50%, transparent);
+}
+
+.work-group-toggle {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 30px;
+  padding: 0 5px;
+  text-align: left;
+  font-size: 12.5px;
+  overflow: hidden;
+}
+
+.work-group-toggle b {
+  flex: 1;
+  font-weight: 700;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.work-group-toggle .chev {
+  width: 11px !important;
+  height: 11px !important;
   color: var(--mute);
-  font-weight: 400;
+  stroke-width: 2.3;
+  transition: transform 0.14s ease;
+}
+
+.work-group-toggle[aria-expanded="true"] .chev {
+  transform: rotate(90deg);
+}
+
+.group-icon-btn {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  display: grid;
+  place-items: center;
+  color: var(--mute);
+  flex: none;
+}
+
+.group-icon-btn svg.i {
+  width: 14px;
+  height: 14px;
 }
 
 .task-list {
-  margin-left: 8px;
-  padding-left: 6px;
-  border-left: 1px solid var(--line);
   display: grid;
-  gap: 3px;
+  gap: 1px;
+  margin-top: 2px;
+}
+
+.task-row {
+  position: relative;
+  margin-left: 11px;
+  padding-left: 5px;
+  border-left: 1px solid var(--line);
 }
 
 .task-btn {
   display: block;
   width: 100%;
   text-align: left;
-  padding: 7px 9px;
+  padding: 6px 26px 6px 8px;
   border-radius: 7px;
   transition: background-color 0.14s ease;
 }
@@ -916,12 +968,13 @@ svg.i {
 .task-btn-top {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
 }
 
 .task-btn b {
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 500;
+  line-height: 1.35;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -932,10 +985,40 @@ svg.i {
   font-weight: 700;
 }
 
+.task-pin {
+  position: absolute;
+  top: 5px;
+  right: 4px;
+  width: 22px;
+  height: 22px;
+  border-radius: 5px;
+  display: grid;
+  place-items: center;
+  color: var(--mute);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.14s ease;
+}
+
+.task-pin svg.i {
+  width: 13px;
+  height: 13px;
+}
+
+.task-row:hover .task-pin,
+.task-row.pinned .task-pin {
+  opacity: 1;
+}
+
+.task-row.pinned .task-pin {
+  color: var(--ac);
+}
+
 .lead-tag {
-  font-size: 10.5px;
+  font-size: 10px;
   font-weight: 700;
-  padding: 1px 5px;
+  padding: 0 5px;
+  line-height: 1.55;
   border-radius: 4px;
   background: var(--ac);
   color: var(--on);
@@ -945,16 +1028,19 @@ svg.i {
 .task-sub {
   display: flex;
   align-items: center;
-  gap: 6px;
-  margin-top: 3px;
-  font-size: 11.5px;
+  gap: 5px;
+  margin-top: 2px;
+  font-size: 11px;
+  line-height: 1.3;
   color: var(--mute);
+  white-space: nowrap;
+  overflow: hidden;
 }
 
 .th {
   display: inline-block;
-  width: 14px;
-  height: 4px;
+  width: 13px;
+  height: 3.5px;
   border-radius: 2px;
   flex: none;
 }
@@ -968,10 +1054,15 @@ svg.i {
   color: var(--ok);
 }
 
-/* 利用枠残量ミニパネル */
+/* 利用枠残量ミニパネル（実物どおりサイドバー下部ドック） */
+.quota-dock {
+  flex: none;
+  padding: 8px;
+  border-top: 1px solid var(--line);
+}
+
 .quota-box {
-  margin-top: 14px;
-  padding: 10px;
+  padding: 9px 10px;
   border-radius: 9px;
   border: 1px solid var(--line);
   background: var(--bg);
@@ -1977,8 +2068,8 @@ svg.i {
 
 .mobile-layout {
   display: grid;
-  grid-template-columns: minmax(0, 410px) minmax(0, 1fr);
-  gap: 36px 44px;
+  grid-template-columns: minmax(0, 352px) minmax(0, 1fr);
+  gap: 32px 44px;
   align-items: start;
 }
 
@@ -1986,94 +2077,103 @@ svg.i {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 16px;
+  gap: 14px;
 }
 
+/* 実物スマホ（390×844 / 約 1:2.16）準拠のスリムな縦長フレーム */
 .mobile-device {
   position: relative;
-  width: min(372px, 100%);
-  border-radius: 36px;
-  border: 2px solid color-mix(in oklab, var(--line) 85%, var(--ink) 15%);
-  background: color-mix(in oklab, var(--deep) 55%, #0e0e0f);
-  padding: 12px;
+  width: min(322px, 100%);
+  border-radius: 38px;
+  border: 2px solid color-mix(in oklab, var(--line) 78%, var(--ink) 22%);
+  background: color-mix(in oklab, var(--deep) 45%, #0c0c0d);
+  padding: 9px;
   box-shadow:
-    0 28px 68px rgba(0, 0, 0, 0.5),
-    0 0 0 1px rgba(255, 255, 255, 0.05) inset;
-}
-
-.mobile-notch {
-  width: 96px;
-  height: 16px;
-  border-radius: 999px;
-  background: color-mix(in oklab, var(--bg) 60%, #050506);
-  margin: 0 auto 8px;
-  border: 1px solid rgba(255, 255, 255, 0.06);
+    0 28px 66px rgba(0, 0, 0, 0.52),
+    0 0 0 1px rgba(255, 255, 255, 0.06) inset;
 }
 
 .mobile-screen {
-  border-radius: 26px;
+  position: relative;
+  border-radius: 30px;
   border: 1px solid var(--line);
   background: var(--bg);
   overflow: hidden;
   display: flex;
   flex-direction: column;
-  gap: 9px;
-  padding: 10px 12px 0;
-  min-height: 552px;
+  height: 646px;
+  font-size: 12px;
+  line-height: 1.5;
 }
 
 .phone-status {
-  display: flex;
-  justify-content: space-between;
+  position: relative;
+  z-index: 6;
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
   align-items: center;
-  font-size: 11.5px;
+  height: 26px;
+  padding: 4px 14px 0;
+  font-size: 10.5px;
+  font-weight: 600;
   color: var(--mute);
-  padding: 0 2px;
+  background: var(--bg);
+  flex: none;
+}
+
+.phone-island {
+  width: 68px;
+  height: 14px;
+  border-radius: 999px;
+  background: #060607;
+  border: 1px solid rgba(255, 255, 255, 0.06);
 }
 
 .phone-conn {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  justify-content: flex-end;
+  gap: 4px;
 }
 
 .phone-conn .ok-dot,
 .ok-dot-inline {
   display: inline-block;
-  width: 7px;
-  height: 7px;
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
   background: var(--ok);
   flex: none;
 }
 
-.phone-push {
-  width: 100%;
+/* 一瞬トップに浮かぶ OS プッシュ通知バナー（常駐しない） */
+.phone-os-push {
+  position: absolute;
+  top: 28px;
+  left: 8px;
+  right: 8px;
+  z-index: 30;
   text-align: left;
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 9px 11px;
-  border-radius: 13px;
-  background: var(--pane);
-  border: 1px solid color-mix(in oklab, var(--ac) 48%, var(--line));
-  font-size: 12px;
-  transition: border-color 0.16s ease, background-color 0.16s ease;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 14px;
+  background: color-mix(in oklab, var(--pane) 94%, #000);
+  border: 1px solid color-mix(in oklab, var(--ac) 56%, var(--line));
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.56);
+  font-size: 11.5px;
+  animation: os-push-in 0.24s ease;
 }
 
-.phone-push:hover {
-  background: color-mix(in oklab, var(--soft) 55%, var(--pane));
-  border-color: var(--ac);
+.phone-os-push.done-push {
+  border-color: color-mix(in oklab, var(--ok) 65%, var(--line));
 }
 
-.phone-push.done-push {
-  border-color: color-mix(in oklab, var(--ok) 58%, var(--line));
-}
-
-.phone-push img {
-  width: 26px;
-  height: 26px;
-  border-radius: 7px;
+.phone-os-push img {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
   flex: none;
 }
 
@@ -2082,40 +2182,64 @@ svg.i {
   min-width: 0;
 }
 
-.phone-push strong {
+.phone-push-text strong {
   display: block;
-  font-size: 12px;
-  line-height: 1.3;
+  font-size: 11.5px;
+  line-height: 1.25;
 }
 
-.phone-push small {
+.phone-push-text small {
   display: block;
   color: var(--mute);
-  font-size: 11px;
-  line-height: 1.4;
+  font-size: 10.5px;
+  line-height: 1.35;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .phone-push-time {
-  font-size: 10.5px;
+  font-size: 10px;
   color: var(--mute);
   white-space: nowrap;
 }
 
+@keyframes os-push-in {
+  from {
+    opacity: 0;
+    transform: translateY(-10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .phone-os-push { animation: none; }
+}
+
+/* 実物 .waitbar 準拠の浮かぶピル型許可待ちバー */
 .phone-waitbar {
-  width: 100%;
-  display: flex;
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  top: 72px;
+  z-index: 8;
+  display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 8px;
-  min-height: 36px;
-  padding: 0 14px;
+  gap: 6px;
+  min-height: 30px;
+  padding: 0 12px;
   border-radius: 999px;
   background: var(--ac);
   color: var(--on);
-  font-size: 12.5px;
+  font-size: 11.5px;
   font-weight: 700;
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.28);
-  transition: filter 0.15s ease;
+  white-space: nowrap;
+  box-shadow: 0 5px 18px rgba(0, 0, 0, 0.44);
+  transition: filter 0.14s ease;
 }
 
 .phone-waitbar:hover {
@@ -2123,6 +2247,8 @@ svg.i {
 }
 
 .phone-waitbar .dot {
+  width: 6.5px;
+  height: 6.5px;
   background: var(--on);
 }
 
@@ -2130,60 +2256,732 @@ svg.i {
   font-weight: 500;
   opacity: 0.85;
   text-decoration: underline;
-  margin-left: 2px;
 }
 
-.mobile-viewport {
+/* 画面ビュー共通（会話画面／作業一覧画面） */
+.mobile-screen-view {
   flex: 1;
+  min-height: 0;
   display: flex;
   flex-direction: column;
-  min-height: 0;
 }
 
-.mobile-view {
+/* === 1. 会話画面（実物 .narrow .see-main 準拠） === */
+.mobile-chat-head {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 40px;
+  padding: 0 6px 0 4px;
+  border-bottom: 1px solid var(--line);
+  background: var(--bg);
+  flex: none;
+}
+
+.mobile-chat-title {
   flex: 1;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.25;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 0 4px;
+}
+
+.mobile-head-btn {
+  width: 30px;
+  height: 30px;
+  border-radius: 7px;
+  display: grid;
+  place-items: center;
+  color: var(--mute);
+  flex: none;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.mobile-head-btn svg.i {
+  width: 16px;
+  height: 16px;
+}
+
+.mobile-head-btn:not(.static):hover {
+  background: var(--soft);
+  color: var(--ink);
+}
+
+.mobile-head-btn.static {
+  opacity: 0.72;
+  cursor: default;
+}
+
+.mobile-chat-feed {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 10px 10px 12px;
   display: flex;
   flex-direction: column;
   gap: 9px;
+  scrollbar-width: thin;
 }
 
-.mobile-view-head {
+.mobile-screen.has-waitbar .mobile-chat-feed {
+  padding-top: 42px;
+}
+
+.m-msg-me {
+  align-self: flex-end;
+  max-width: 90%;
+  padding: 7px 10px;
+  border-radius: 11px 11px 2px 11px;
+  background: var(--soft);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+.m-msg-relay {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--pane);
+  padding: 6px 9px;
+  font-size: 11.5px;
+}
+
+.m-msg-relay summary {
+  cursor: pointer;
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  padding: 2px 2px 4px;
-  border-bottom: 1px solid var(--line);
-  font-size: 13px;
+  gap: 6px;
+  color: var(--mute);
+  list-style: none;
 }
 
-.mobile-view-head small {
+.m-msg-relay summary::-webkit-details-marker {
+  display: none;
+}
+
+.m-msg-relay summary b {
+  color: var(--ac);
+  font-weight: 600;
+  font-size: 11.5px;
+}
+
+.m-relay-tag {
+  margin-left: auto;
+  font-size: 10px;
+  color: var(--mute);
+}
+
+.m-msg-relay p {
+  margin-top: 5px;
+  padding-top: 5px;
+  border-top: 1px solid var(--line);
+  color: var(--ink);
+  font-size: 11.5px;
+  line-height: 1.48;
+}
+
+.m-msg-relay code,
+.m-msg-ai code {
+  font: 11px/1.4 var(--font-mono);
+  background: var(--soft);
+  padding: 0 4px;
+  border-radius: 3px;
+}
+
+.m-cmd-group {
   color: var(--mute);
   font-size: 11.5px;
 }
 
-.approval-card {
-  border: 1px solid var(--ac);
-  border-radius: 11px;
-  padding: 12px;
+.m-cmd-group summary {
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 4px;
+  border-radius: 5px;
+  list-style: none;
+}
+
+.m-cmd-group summary::-webkit-details-marker {
+  display: none;
+}
+
+.m-cmd-group summary b {
+  color: var(--ink);
+  font-weight: 600;
+  font-size: 11.5px;
+}
+
+.m-cmd-group summary .tool-time {
+  margin-left: auto;
+  font-size: 10.5px;
+}
+
+.m-cmd-group[open] > summary .chev {
+  transform: rotate(90deg);
+}
+
+.m-cmd-items {
+  margin: 3px 0 1px 9px;
+  padding-left: 8px;
+  border-left: 1px solid var(--line);
+  display: grid;
+  gap: 3px;
+}
+
+.m-cmd-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 10.5px;
+}
+
+.m-cmd-item code {
+  flex: 1;
+  font-family: var(--font-mono);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink);
+}
+
+.m-cmd-item .tool-time {
+  font-size: 10px;
+}
+
+.m-msg-ai {
+  display: grid;
+  gap: 6px;
+  font-size: 12px;
+  line-height: 1.52;
+}
+
+.m-pulse-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--mute);
+}
+
+.m-pulse-line .dot {
+  width: 6.5px;
+  height: 6.5px;
+}
+
+/* 会話画面下部入力欄（下部ナビバーなし） */
+.mobile-composer {
+  margin: 0 8px 6px;
+  padding: 7px 8px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
   background: var(--pane);
   display: grid;
+  gap: 6px;
+  flex: none;
+}
+
+.mobile-composer-input {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font-size: 12px;
+  line-height: 1.4;
+  padding: 1px 2px;
+  outline: none;
+}
+
+.mobile-composer-input::placeholder {
+  color: var(--mute);
+}
+
+.mobile-composer-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.m-comp-icon {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  display: grid;
+  place-items: center;
+  color: var(--mute);
+  flex: none;
+}
+
+.m-comp-icon svg.i {
+  width: 14px;
+  height: 14px;
+}
+
+.m-comp-chip {
+  display: inline-flex;
+  align-items: center;
+  min-height: 22px;
+  padding: 0 6px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  color: var(--mute);
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+
+.m-comp-chip.active,
+.m-comp-chip[aria-pressed="true"] {
+  border-color: var(--ac);
+  background: var(--soft);
+  color: var(--ink);
+  font-weight: 700;
+}
+
+.m-comp-sep {
+  flex: 1;
+}
+
+.m-comp-send {
+  width: 26px;
+  height: 24px;
+  border-radius: 6px;
+  background: var(--ac);
+  color: var(--on);
+  display: grid;
+  place-items: center;
+  flex: none;
+}
+
+.m-comp-send svg.i {
+  width: 13px;
+  height: 13px;
+}
+
+.m-comp-send:hover {
+  filter: brightness(1.06);
+}
+
+/* === 2. 作業一覧画面（実物 .narrow .see-list 準拠） === */
+.mobile-list-view {
+  background: var(--pane);
+}
+
+.mobile-where {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 40px;
+  padding: 0 6px 0 12px;
+  border-bottom: 1px solid var(--line);
+  font-size: 13px;
+  flex: none;
+}
+
+.mobile-where b {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mobile-where-btn {
+  width: 30px;
+  height: 30px;
+  border-radius: 7px;
+  display: grid;
+  place-items: center;
+  color: var(--mute);
+  flex: none;
+}
+
+.mobile-where-btn svg.i {
+  width: 16px;
+  height: 16px;
+}
+
+.mobile-where-btn:hover {
+  background: var(--soft);
+  color: var(--ink);
+}
+
+.mobile-new-wrap {
+  padding: 8px 8px 0;
+  flex: none;
+}
+
+.mobile-screen.has-waitbar .mobile-new-wrap {
+  padding-top: 40px;
+}
+
+.mobile-new-btn {
+  min-height: 34px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--ink);
+  background: color-mix(in oklab, var(--bg) 35%, transparent);
+}
+
+.mobile-new-btn svg.i {
+  width: 14px;
+  height: 14px;
+}
+
+.mobile-list-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 8px;
+}
+
+.m-work-group {
+  display: grid;
+  gap: 2px;
+}
+
+.m-group-head {
+  display: flex;
+  align-items: center;
+  border-radius: 6px;
+}
+
+.m-group-head:hover {
+  background: color-mix(in srgb, var(--soft) 50%, transparent);
+}
+
+.m-group-toggle {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 30px;
+  padding: 0 4px;
+  text-align: left;
+  font-size: 12.5px;
+  overflow: hidden;
+}
+
+.m-group-toggle b {
+  flex: 1;
+  font-weight: 700;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.m-group-toggle .chev {
+  width: 11px !important;
+  height: 11px !important;
+  color: var(--mute);
+  stroke-width: 2.3;
+  transition: transform 0.14s ease;
+}
+
+.m-group-toggle[aria-expanded="true"] .chev {
+  transform: rotate(90deg);
+}
+
+.m-group-icon {
+  width: 24px;
+  height: 24px;
+  display: grid;
+  place-items: center;
+  color: var(--mute);
+  flex: none;
+}
+
+.m-group-icon svg.i {
+  width: 14px;
+  height: 14px;
+}
+
+.m-task-list {
+  display: grid;
+  gap: 1px;
+}
+
+/* 実物 .taskrow 準拠：左縦線付きのスリムな行＋ピン止め */
+.m-task-row {
+  position: relative;
+  margin-left: 10px;
+  padding-left: 5px;
+  border-left: 1px solid var(--line);
+}
+
+.m-task-btn {
+  display: block;
+  width: 100%;
+  text-align: left;
+  padding: 7px 28px 7px 8px;
+  border-radius: 7px;
+  transition: background-color 0.14s ease;
+}
+
+.m-task-btn:hover {
+  background: color-mix(in srgb, var(--soft) 55%, transparent);
+}
+
+.m-task-btn[aria-pressed="true"] {
+  background: var(--soft);
+}
+
+.m-task-top {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.m-task-btn b {
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.35;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+}
+
+.m-task-btn[aria-pressed="true"] b {
+  font-weight: 700;
+}
+
+.m-task-sub {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--mute);
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.m-pin-btn {
+  position: absolute;
+  top: 6px;
+  right: 3px;
+  width: 24px;
+  height: 24px;
+  border-radius: 5px;
+  display: grid;
+  place-items: center;
+  color: var(--mute);
+  opacity: 0.72;
+  transition: color 0.14s ease, background-color 0.14s ease, opacity 0.14s ease;
+}
+
+.m-pin-btn svg.i {
+  width: 13px;
+  height: 13px;
+}
+
+.m-pin-btn:hover {
+  background: var(--soft);
+  color: var(--ink);
+  opacity: 1;
+}
+
+.m-task-row.pinned .m-pin-btn {
+  color: var(--ac);
+  opacity: 1;
+}
+
+/* 実物スマホ版下部ナビバー（一覧画面のみ・8項目横1列） */
+.phone-nav {
+  display: grid;
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+  border-top: 1px solid var(--line);
+  background: var(--deep);
+  padding: 3px 2px 4px;
+  flex: none;
+}
+
+.phone-nav-btn {
+  position: relative;
+  display: grid;
+  place-items: center;
+  align-content: center;
+  gap: 2px;
+  min-height: 44px;
+  font-size: 8.5px;
+  line-height: 1.1;
+  letter-spacing: -0.03em;
+  white-space: nowrap;
+  color: var(--mute);
+  border-radius: 6px;
+  transition: color 0.14s ease, background-color 0.14s ease;
+}
+
+.phone-nav-btn svg.i {
+  width: 14px;
+  height: 14px;
+}
+
+.phone-nav-btn.static {
+  opacity: 0.72;
+  cursor: default;
+}
+
+.phone-nav-btn:not(.static):hover {
+  color: var(--ink);
+}
+
+.phone-nav-btn[aria-pressed="true"] {
+  color: var(--ink);
+  background: rgba(255, 255, 255, 0.12);
+  font-weight: 700;
+}
+
+.phone-nav-btn[aria-pressed="true"] svg.i {
+  color: var(--ac);
+}
+
+.phone-nav-badge {
+  position: absolute;
+  top: 4px;
+  left: calc(50% + 3px);
+  min-width: 13px;
+  height: 13px;
+  padding: 0 3px;
+  border-radius: 999px;
+  background: #2b7fa8;
+  color: #fff;
+  font-style: normal;
+  font-size: 8.5px;
+  line-height: 13px;
+  font-weight: 700;
+  text-align: center;
+}
+
+/* === 3. 実物どおりのダイアログ（モーダル）重ね表示 === */
+.mobile-modal-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  background: rgba(0, 0, 0, 0.62);
+  display: grid;
+  place-items: center;
+  padding: 34px 10px 18px;
+}
+
+.mobile-dialog {
+  width: 100%;
+  max-height: 100%;
+  overflow-y: auto;
+  background: var(--pane);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 12px;
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.6);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.mobile-dialog-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   gap: 8px;
+}
+
+.mobile-dialog-top h4 {
+  font-size: 13.5px;
+  font-weight: 700;
+  line-height: 1.3;
+}
+
+.mobile-dialog-close {
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  display: grid;
+  place-items: center;
+  color: var(--mute);
+  flex: none;
+}
+
+.mobile-dialog-close svg.i {
+  width: 15px;
+  height: 15px;
+}
+
+.mobile-dialog-close:hover {
+  background: var(--soft);
+  color: var(--ink);
+}
+
+.mobile-dialog-body {
+  display: grid;
+  gap: 9px;
+}
+
+.mobile-dialog-note {
+  font-size: 11px;
+  color: var(--mute);
+  line-height: 1.5;
+}
+
+.approval-card {
+  border: 1px solid var(--ac);
+  border-radius: 10px;
+  padding: 10px;
+  background: var(--bg);
+  display: grid;
+  gap: 7px;
 }
 
 .approval-card.resolved {
   border-color: var(--line);
 }
 
-.approval-card h4 {
-  font-size: 13.5px;
-  line-height: 1.4;
+.approval-from {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+}
+
+.approval-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: none;
+}
+
+.approval-from b {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.approval-from small {
+  color: var(--mute);
+  font-size: 11px;
+  flex: none;
+}
+
+.approval-card h5 {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.35;
 }
 
 .approval-cmd {
-  font: 12px/1.5 var(--font-mono);
-  padding: 8px 10px;
-  border-radius: 7px;
-  background: var(--bg);
+  font: 11.5px/1.45 var(--font-mono);
+  padding: 7px 8px;
+  border-radius: 6px;
+  background: var(--pane);
   border: 1px solid var(--line);
   overflow-x: auto;
 }
@@ -2191,16 +2989,16 @@ svg.i {
 .approval-acts {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 5px;
   margin-top: 2px;
 }
 
 .btn-go,
 .btn-sub {
-  min-height: 34px;
-  padding: 0 12px;
-  border-radius: 8px;
-  font-size: 12px;
+  min-height: 32px;
+  padding: 0 10px;
+  border-radius: 7px;
+  font-size: 11.5px;
 }
 
 .btn-go {
@@ -2222,137 +3020,49 @@ svg.i {
   background: var(--soft);
 }
 
-.mobile-safe-note {
-  padding: 8px 10px;
-  border-radius: 8px;
-  border: 1px solid var(--line);
-  background: color-mix(in oklab, var(--pane) 75%, var(--bg));
-  font-size: 11.5px;
-  color: var(--mute);
-  line-height: 1.55;
-}
-
-.mobile-safe-note strong {
-  color: var(--ink);
-}
-
-/* スマホモック：タスク一覧 */
-.mobile-where {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 2px 2px 6px;
-  border-bottom: 1px solid var(--line);
-  font-size: 13px;
-}
-
-.mobile-where-btn {
-  width: 28px;
-  height: 28px;
-  border-radius: 7px;
-  display: grid;
-  place-items: center;
-  color: var(--mute);
-}
-
-.mobile-where-btn svg.i {
-  width: 16px;
-  height: 16px;
-}
-
-.mobile-where-btn:hover {
-  background: var(--soft);
-  color: var(--ink);
-}
-
-.mobile-task-list {
-  display: grid;
-  gap: 5px;
-}
-
-.mobile-task-card {
-  width: 100%;
-  text-align: left;
-  padding: 8px 10px;
-  border-radius: 9px;
-  border: 1px solid var(--line);
-  background: var(--pane);
-  transition: background-color 0.14s ease, border-color 0.14s ease;
-}
-
-.mobile-task-card:hover {
-  background: color-mix(in oklab, var(--soft) 50%, var(--pane));
-}
-
-.mobile-task-card[aria-pressed="true"] {
-  border-color: var(--ac);
-  background: var(--soft);
-}
-
-.mobile-task-card b {
-  font-size: 12.5px;
-  font-weight: 600;
-}
-
-.mobile-task-preview {
-  margin-top: auto;
-  padding: 9px 10px;
-  border-radius: 9px;
-  border: 1px solid var(--line);
-  background: color-mix(in oklab, var(--pane) 80%, var(--bg));
-  font-size: 11.5px;
-}
-
-.mobile-task-preview b {
-  display: block;
-  font-size: 12px;
-  margin-bottom: 3px;
-}
-
-.mobile-task-preview p {
-  color: var(--mute);
-  line-height: 1.5;
-}
-
-/* スマホモック：フォルダー選択・新規作成 */
+/* モーダル：フォルダー選択 */
 .mobile-folder-path {
   display: flex;
   align-items: center;
   gap: 6px;
-  font: 12px var(--font-mono);
+  font: 11.5px var(--font-mono);
   color: var(--mute);
-  padding: 2px 4px;
 }
 
 .mobile-folder-path svg.i {
-  width: 15px;
-  height: 15px;
+  width: 14px;
+  height: 14px;
   color: var(--f);
 }
 
 .mobile-folder-list {
   display: grid;
-  gap: 4px;
-  max-height: 164px;
-  overflow: auto;
+  gap: 3px;
+  max-height: 170px;
+  overflow-y: auto;
+  border-block: 1px solid var(--line);
+  padding: 5px 0;
 }
 
 .mobile-folder-row {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
   width: 100%;
-  padding: 8px 9px;
-  border-radius: 8px;
-  border: 1px solid var(--line);
-  background: var(--pane);
-  font-size: 12.5px;
+  padding: 7px 8px;
+  border-radius: 7px;
+  background: transparent;
+  font-size: 12px;
   text-align: left;
 }
 
+.mobile-folder-row:hover {
+  background: color-mix(in srgb, var(--soft) 50%, transparent);
+}
+
 .mobile-folder-row svg.i {
-  width: 15px;
-  height: 15px;
+  width: 14px;
+  height: 14px;
   color: var(--f);
 }
 
@@ -2362,24 +3072,23 @@ svg.i {
 }
 
 .mobile-folder-row[aria-pressed="true"] {
-  border-color: var(--ac);
   background: var(--soft);
-  font-weight: 600;
+  font-weight: 700;
 }
 
 .mobile-new-folder {
   display: flex;
-  gap: 6px;
+  gap: 5px;
 }
 
 .mobile-new-folder input {
   flex: 1;
-  min-height: 34px;
-  padding: 0 9px;
-  border-radius: 8px;
+  min-height: 32px;
+  padding: 0 8px;
+  border-radius: 7px;
   border: 1px solid var(--ac);
-  background: var(--pane);
-  font-size: 12px;
+  background: var(--bg);
+  font-size: 11.5px;
 }
 
 .mobile-folder-acts {
@@ -2389,13 +3098,13 @@ svg.i {
 }
 
 .mobile-folder-acts button {
-  min-height: 34px;
-  padding: 0 8px;
-  font-size: 11.5px;
+  min-height: 32px;
+  padding: 0 6px;
+  font-size: 11px;
 }
 
 .mobile-folder-note {
-  font-size: 11.5px;
+  font-size: 11px;
   color: var(--ac);
   font-family: var(--font-mono);
   overflow: hidden;
@@ -2403,44 +3112,38 @@ svg.i {
   white-space: nowrap;
 }
 
-/* スマホ下部ナビバー */
-.phone-nav {
-  display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  border-top: 1px solid var(--line);
-  margin: auto -12px 0;
-  padding: 4px 2px 6px;
-  background: var(--deep);
-}
-
-.phone-nav-btn {
-  display: grid;
-  place-items: center;
-  gap: 2px;
-  min-height: 46px;
-  font-size: 10.5px;
-  color: var(--mute);
-  border-radius: 8px;
-  transition: color 0.14s ease, background-color 0.14s ease;
-}
-
-.phone-nav-btn svg.i {
-  width: 17px;
-  height: 17px;
-}
-
-.phone-nav-btn:hover {
-  color: var(--ink);
-}
-
-.phone-nav-btn[aria-selected="true"] {
-  color: var(--ink);
-  background: rgba(255, 255, 255, 0.1);
+/* モーダル：設定（通知設定） */
+.m-settings-sec {
+  font-size: 11.5px;
   font-weight: 700;
+  color: var(--ink);
+  padding-top: 2px;
 }
 
-.phone-nav-btn[aria-selected="true"] svg.i {
-  color: var(--ac);
+.mobile-dialog .toggle-list {
+  margin-top: 0;
+  gap: 6px;
+  font-size: 11.5px;
+}
+
+.mobile-dialog .toggle-row {
+  padding: 7px 9px;
+}
+
+.m-notify-preview-btn {
+  width: 100%;
+  min-height: 30px;
+  font-size: 11.5px;
+}
+
+/* ホームインジケーター */
+.phone-home-bar {
+  width: 94px;
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.22);
+  margin: 4px auto 6px;
+  flex: none;
 }
 
 .mobile-palette-sync {
@@ -2465,21 +3168,21 @@ svg.i {
   height: 12px;
 }
 
-/* 右側：外出先からできることリスト */
+/* 右側：外出先からできることリスト（5カード） */
 .mobile-points {
   display: grid;
-  gap: 12px;
+  gap: 10px;
 }
 
 .mobile-point {
   width: 100%;
   text-align: left;
-  padding: 16px 18px;
+  padding: 13px 16px;
   border-radius: 12px;
   border: 1px solid var(--line);
   background: var(--pane);
   display: grid;
-  gap: 7px;
+  gap: 5px;
   transition: border-color 0.16s ease, background-color 0.16s ease;
 }
 
@@ -2500,8 +3203,8 @@ svg.i {
 }
 
 .mobile-point-icon {
-  width: 30px;
-  height: 30px;
+  width: 28px;
+  height: 28px;
   border-radius: 8px;
   background: var(--bg);
   border: 1px solid var(--line);
@@ -2512,42 +3215,42 @@ svg.i {
 }
 
 .mobile-point-icon svg.i {
-  width: 16px;
-  height: 16px;
+  width: 15px;
+  height: 15px;
 }
 
 .mobile-point h3 {
-  font-size: 15.5px;
+  font-size: 14.5px;
   line-height: 1.35;
 }
 
 .mobile-point p {
-  font-size: 13.5px;
+  font-size: 13px;
   color: var(--mute);
-  line-height: 1.7;
+  line-height: 1.65;
 }
 
 .mobile-trust-box {
-  padding: 16px 18px;
+  padding: 14px 16px;
   border-radius: 12px;
   border: 1px solid var(--line);
   border-left: 3px solid var(--ok);
   background: color-mix(in oklab, var(--pane) 85%, var(--bg));
   display: grid;
-  gap: 6px;
+  gap: 5px;
 }
 
 .mobile-trust-title {
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 14px;
+  font-size: 13.5px;
 }
 
 .mobile-trust-box p {
-  font-size: 13px;
+  font-size: 12.5px;
   color: var(--mute);
-  line-height: 1.7;
+  line-height: 1.65;
 }
 
 .mockup-caption {
@@ -2900,7 +3603,7 @@ svg.i {
   .win-side {
     border-right: 0;
     border-bottom: 1px solid var(--line);
-    max-height: 300px;
+    max-height: 380px;
   }
   .diff-cols {
     display: none;

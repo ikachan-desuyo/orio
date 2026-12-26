@@ -44,7 +44,13 @@ async function answer(text) {
     const { outcome } = await new Promise((resolve) => { answers.set(id, resolve); write({ id, method: 'session/request_permission', params: { sessionId: session, toolCall: call, options: [{ optionId: 'allow', kind: 'allow_once' }, { optionId: 'deny', kind: 'reject_once' }] } }) })
     tell({ sessionUpdate: 'tool_call_update', ...call, status: outcome.optionId === 'allow' ? 'completed' : 'failed' })
     say(outcome.optionId)
-  } else if (text.includes('終わらない')) return tell({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: '…' } })
+  } else if (text.includes('思考して')) {
+    for (const x of ['まず', 'a.txt を', '読む']) tell({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: x } })
+    tell({ sessionUpdate: 'tool_call', toolCallId: 'r', name: 'read_file', kind: 'read', status: 'completed', title: 'File a.txt', ...file('a.txt') })
+    tell({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: '次に答える' } })
+    say('答え')
+  } else if (text.includes('考えたまま')) tell({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: '途中' } })
+  else if (text.includes('終わらない')) return tell({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: '…' } })
   else say('はい')
   end()
 }

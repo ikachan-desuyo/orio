@@ -5,7 +5,7 @@ import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } fro
 import { resolveMarkdownImage } from '../file-images.mts'
 import { resolveMarkdownLink } from '../file-links.mts'
 import { SERVICES, type SessionMeta, type UserItem } from '../shared.ts'
-import type { ApprovalItem, Item, PlanItem, QuestionItem, ToolItem } from '../shared.ts'
+import type { ApprovalItem, Item, PlanItem, QuestionItem, ThoughtItem, ToolItem } from '../shared.ts'
 import { hub, phone } from './api.ts'
 import { finishedToolTime, formatElapsed, toolStart } from './tool-time.mts'
 
@@ -148,6 +148,37 @@ function Tool({ item, grouped = false }: { item: ToolItem; grouped?: boolean }) 
   )
 }
 
+/** 考えていた時間と、AIが送ってきた思考の中身。返答とは分けて、畳んでおく */
+function Thought({ item }: { item: ThoughtItem }) {
+  const elapsed = finishedToolTime(item)
+  return (
+    <details class="tool thought">
+      <summary>
+        <Icon name="next" />
+        <b>考えています</b>
+        {item.status === 'running' && <RunningToolTime start={toolStart(item)} />}
+        {elapsed !== null && <span class="tool-time" lang="en">{formatElapsed(elapsed)}</span>}
+      </summary>
+      {item.text
+        ? <pre class="thought-text">{item.text}</pre>
+        : <p>{item.status === 'running' ? '考えている内容はまだ届いていません。' : '思考の内容はこのAIからは表示されません。'}</p>}
+    </details>
+  )
+}
+
+/** 今の依頼を始めてからの時間。動いている間だけ時計を進める */
+export function TurnTime({ since }: { since?: number }) {
+  const [now, setNow] = useState(Date.now)
+  useEffect(() => {
+    if (!since) return
+    setNow(Date.now())
+    const timer = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(timer)
+  }, [since])
+  if (!since) return null
+  return <span class="tool-time running" lang="en">Running {formatElapsed(Math.max(0, now - since))}</span>
+}
+
 function CommandGroup({ items }: { items: ToolItem[] }) {
   let running = 0, failed = 0, declined = 0
   let firstStart: number | null = null, longest: number | null = null
@@ -288,7 +319,7 @@ export function ConversationItems({ items, ...props }: Omit<ItemViewProps, 'item
       rows.push(item)
     }
   }
-  return <ToolClock active={items.some((item) => item.type === 'tool' && item.status === 'running')}>{rows.map((row) => Array.isArray(row)
+  return <ToolClock active={items.some((item) => (item.type === 'tool' || item.type === 'thought') && item.status === 'running')}>{rows.map((row) => Array.isArray(row)
     ? <CommandGroup key={row[0].id} items={row} />
     : <ItemView key={row.id} item={row} {...props} />)}</ToolClock>
 }
@@ -299,6 +330,7 @@ function ItemView({ item, session, busy, act, onRevise, onPass, onOpen, ...markd
       return <div class="me">{item.images.length > 0 && <div class="shots">{item.images.map((x) => <StoredImage key={x} session={session} name={x} onOpen={markdown.onImage} />)}</div>}{item.text}</div>
     case 'text': return <div class="said"><Markdown text={item.text} {...markdown} />{onPass && <button class="pass" title="この返答を、ほかのタスクに渡して意見や作業を頼む" onClick={() => onPass(item.text)}><Icon name="pass" />ほかのタスクに渡す</button>}</div>
     case 'tool': return <Tool item={item} />
+    case 'thought': return <Thought item={item} />
     case 'plan': return <Plan item={item} busy={busy} act={act} onRevise={onRevise} {...markdown} />
     case 'approval': return <Approval item={item} act={act} />
     case 'question': return <Ask item={item} act={act} />

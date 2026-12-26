@@ -128,6 +128,9 @@ export class Store {
         if (item?.type === 'tool' && item.status === 'running') {
           item.status = 'failed'
           interrupted = true
+        } else if (item?.type === 'thought' && item.status === 'running') {
+          item.status = 'done'
+          interrupted = true
         }
       }
       if (interrupted) this.save(id)

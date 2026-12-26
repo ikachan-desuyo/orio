@@ -1,11 +1,14 @@
-import type { ToolItem } from '../shared.ts'
+import type { ThoughtItem, ToolItem } from '../shared.ts'
 
-export function toolStart(item: ToolItem): number | null {
+/** 時間を測るもの。道具の実行と、考えている時間 */
+type Timed = Pick<ToolItem | ThoughtItem, 'at' | 'status' | 'startedAt' | 'endedAt'>
+
+export function toolStart(item: Timed): number | null {
   const start = item.startedAt ?? (item.status === 'running' ? item.at : undefined)
   return typeof start === 'number' && Number.isFinite(start) && start >= 0 ? start : null
 }
 
-export function finishedToolTime(item: ToolItem): number | null {
+export function finishedToolTime(item: Timed): number | null {
   const start = toolStart(item)
   const end = item.endedAt
   if (item.status === 'running' || start === null || end === undefined || !Number.isFinite(end) || end < start) return null

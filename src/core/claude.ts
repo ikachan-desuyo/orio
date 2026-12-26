@@ -151,6 +151,8 @@ export class ClaudeAdapter implements Adapter {
     signal.addEventListener('abort', stop)
 
     const live = new Map<number, { key: string; text: string }>()
+    /** 考えている途中のまとまり。中身を見せない設定のモデルでは、届く文字が空のまま */
+    const thinking = new Map<number, { key: string; text: string }>()
     let message = ''
     // 返答の後もバックグラウンドの処理が残っていれば、閉じずに待つ。
     // 閉じると Claude Code ごと止まり、処理の完了を受けて続きを返す機会がなくなるため
@@ -193,9 +195,19 @@ export class ClaudeAdapter implements Adapter {
         if (event.type === 'stream_event' && !event.parent_tool_use_id) {
           clearTimeout(quiet)
           const e = event.event
-          if (e.type === 'message_start') { message = e.message.id; live.clear() }
+          if (e.type === 'message_start') { message = e.message.id; live.clear(); thinking.clear() }
           else if (e.type === 'content_block_start' && e.content_block.type === 'text') live.set(e.index, { key: `${message}:${e.index}`, text: '' })
-          else if (e.type === 'content_block_start' && e.content_block.type === 'thinking') sink.activity('考えています')
+          else if (e.type === 'content_block_start' && (e.content_block.type === 'thinking' || e.content_block.type === 'redacted_thinking')) {
+            const block = { key: `${message}:${e.index}`, text: typeof e.content_block.thinking === 'string' ? e.content_block.thinking : '' }
+            thinking.set(e.index, block)
+            sink.thought(block.key, block.text)
+          } else if (e.type === 'content_block_delta' && e.delta.type === 'thinking_delta') {
+            const block = thinking.get(e.index)
+            if (block) sink.thought(block.key, (block.text += e.delta.thinking ?? ''))
+          } else if (e.type === 'content_block_stop' && thinking.has(e.index)) {
+            const block = thinking.get(e.index)!
+            sink.thought(block.key, block.text, true)
+          }
           else if (e.type === 'content_block_delta' && e.delta.type === 'text_delta') {
             const block = live.get(e.index)
             if (block) sink.text(block.key, (block.text += e.delta.text))

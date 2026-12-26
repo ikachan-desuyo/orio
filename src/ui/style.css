@@ -103,6 +103,11 @@ svg.i{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.7;stro
 .command-group details[open] > summary > .i,.command-group[open] > summary > .i{transform:rotate(90deg)}
 .command-group > summary > span{white-space:nowrap;font-size:12px}
 .command-items{margin:2px 0 0 11px;padding-left:8px;border-left:1px solid var(--line)}
+.thought > summary{align-items:center;min-height:28px}.thought summary::-webkit-details-marker{display:none}
+.thought > summary > .i{flex:none;width:14px;height:14px;align-self:center}.thought[open] > summary > .i{transform:rotate(90deg)}
+.thought > p{margin:6px 0 0 22px}
+.thought-text{margin:6px 0 0 22px;padding:8px 10px;border-left:2px solid var(--line);color:var(--mute);font:13px/1.6 "Yu Gothic UI",sans-serif;white-space:pre-wrap;overflow-wrap:anywhere;max-height:420px;overflow:auto}
+.phone .thought > summary{min-height:42px}
 .command-items summary{align-items:center;min-height:28px}
 .phone .command-group summary{min-height:42px}
 .bad{color:#f0a099}

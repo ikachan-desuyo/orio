@@ -49,6 +49,17 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
     if (text.includes('落ちて')) process.exit(3)
     if (text.includes('待って')) return
     if (text.includes('images')) return say(`[[ANSWER]]\n${params.input.filter((x) => x.type === 'localImage').length}枚`)
+    if (text.includes('思考して')) {
+      const note = (method, params) => out({ method, params: { threadId: 't1', turnId: 'u1', ...params } })
+      note('item/started', { item: { type: 'reasoning', id: 'r1', summary: [], content: [] } })
+      for (const [summaryIndex, delta] of [[0, '**計画**'], [0, 'を立てる'], [1, '確かめる']]) note('item/reasoning/summaryTextDelta', { itemId: 'r1', delta, summaryIndex })
+      note('item/reasoning/textDelta', { itemId: 'r1', delta: '生の思考', contentIndex: 0 })
+      note('item/completed', { item: { type: 'reasoning', id: 'r1', summary: ['**計画**を立てる', '確かめる'], content: [] } })
+      // 要約の無い思考は、中身なしで時間だけ測る
+      note('item/started', { item: { type: 'reasoning', id: 'r2', summary: [], content: [] } })
+      note('item/completed', { item: { type: 'reasoning', id: 'r2', summary: [], content: [] } })
+      return say(text.includes('段階です') ? '[[PLAN]]\n計画の本文' : '答え')
+    }
     if (text.includes('段階です')) return say(text.includes('変えて') ? '[[PLAN]]\n計画の本文' : text.includes('印なし') ? 'ふつうの文' : '[[ANSWER]]\n答え')
     if (text.includes('書ける場所')) return say(JSON.stringify(params.sandboxPolicy.writableRoots ?? null))
     if (text.includes('変更を確認')) {

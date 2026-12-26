@@ -110,8 +110,11 @@ export class GeminiAdapter implements Adapter {
     let moved = false
     const texts = new Map<string, string>(), calls = new Map<string, Json>()
     const cancel = () => { if (session) write({ method: 'session/cancel', params: { sessionId: session } }) }
+    /** 考えている途中の中身。返答や道具に移ったら、次の思考は別のまとまりにする */
+    let thought: { key: string; text: string } | null = null, thoughts = 0
 
     const tool = (update: Json) => {
+      thought = null
       const call = { ...calls.get(update.toolCallId), ...update }
       calls.set(update.toolCallId, call)
       if (call.name === 'ask_question') { asked = true; return }
@@ -138,12 +141,17 @@ export class GeminiAdapter implements Adapter {
       // 続きから始めるときに、前の会話が送り直されることがある
       if (!talking) return
       if (x.sessionUpdate === 'agent_message_chunk' && x.content?.type === 'text') {
+        thought = null
         const key = x.messageId ?? 'other'
         texts.set(key, (texts.get(key) ?? '') + x.content.text)
         last = key
         const text = texts.get(key)!.trimStart()
         sink.text(key, stage === 'plan' ? stripMark(text).text : text)
-      } else if (x.sessionUpdate === 'agent_thought_chunk') sink.activity('考えています')
+      } else if (x.sessionUpdate === 'agent_thought_chunk') {
+        thought ??= { key: `t${++thoughts}`, text: '' }
+        if (x.content?.type === 'text' && typeof x.content.text === 'string') thought.text += x.content.text
+        sink.thought(thought.key, thought.text.trimStart())
+      }
       else if (x.sessionUpdate === 'tool_call' || x.sessionUpdate === 'tool_call_update') tool(x)
       else if (x.sessionUpdate === 'plan') { const step = x.entries?.find((e: Json) => e.status === 'in_progress'); if (step) sink.activity(step.content) }
     }

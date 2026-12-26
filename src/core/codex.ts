@@ -25,7 +25,14 @@ export interface Host {
   /** 1回の依頼で使った量 */
   spent(run: Run, model: string, tokens: Tokens): Promise<void>
 }
-interface Active { spent: Tokens; run: Run; turn: string; texts: Map<string, string>; last: string; outputs: Map<string, string>; files: Map<string, Json[]>; done(error?: Error): void }
+interface Active { spent: Tokens; run: Run; turn: string; texts: Map<string, string>; last: string; outputs: Map<string, string>; files: Map<string, Json[]>
+  /** 考えている途中の中身。要約（summary）と、モデルによっては生の思考（content）が、段落ごとに届く */
+  thoughts: Map<string, { summary: string[]; content: string[] }>
+  done(error?: Error): void
+}
+
+/** 要約があれば要約を、無ければ届いた思考をそのまま見せる */
+const thoughtText = (x: { summary: string[]; content: string[] }) => (x.summary.some((s) => s.trim()) ? x.summary : x.content).map((s) => s.trim()).filter(Boolean).join('\n\n')
 
 /** Codexは実行するコマンドをシェルごと1行にして渡す。読みやすいように、中身のスクリプトだけを取り出す */
 export function readableCommand(command: string): string {
@@ -221,7 +228,7 @@ export class CodexAdapter implements Adapter {
     if (auto) this.#reviewed.add(thread); else this.#reviewed.delete(thread)
     const finished = Promise.withResolvers<void>()
     const active: Active = {
-      spent: { input: 0, cached: 0, output: 0 }, run, turn: '', texts: new Map(), last: '', outputs: new Map(), files: new Map(),
+      spent: { input: 0, cached: 0, output: 0 }, run, turn: '', texts: new Map(), last: '', outputs: new Map(), files: new Map(), thoughts: new Map(),
       done: (error) => (error ? finished.reject(error) : finished.resolve()),
     }
     finished.promise.catch(() => {})
@@ -275,6 +282,16 @@ export class CodexAdapter implements Adapter {
     switch (method) {
       case 'turn/started': active.turn = params.turn.id; break
       case 'item/agentMessage/delta': say(params.itemId, (active.texts.get(params.itemId) ?? '') + params.delta); break
+      case 'item/reasoning/summaryTextDelta':
+      case 'item/reasoning/textDelta': {
+        const known = active.thoughts.get(params.itemId) ?? { summary: [], content: [] }
+        active.thoughts.set(params.itemId, known)
+        const [parts, at] = method === 'item/reasoning/textDelta' ? [known.content, params.contentIndex] : [known.summary, params.summaryIndex]
+        const index = Number.isInteger(at) && at >= 0 ? at : Math.max(0, parts.length - 1)
+        parts[index] = (parts[index] ?? '') + String(params.delta ?? '')
+        sink.thought(params.itemId, thoughtText(known))
+        break
+      }
       case 'item/commandExecution/outputDelta': {
         const output = clip((active.outputs.get(params.itemId) ?? '') + params.delta)
         active.outputs.set(params.itemId, output)
@@ -307,7 +324,15 @@ export class CodexAdapter implements Adapter {
       sink.tool(item.id, { title, detail, status, ...(output === undefined ? {} : { output: clip(output) }) })
     switch (item.type) {
       case 'agentMessage': if (item.text) say(item.id, item.text); break
-      case 'reasoning': if (!finished) sink.activity('考えています'); break
+      case 'reasoning': {
+        const known = active.thoughts.get(item.id) ?? { summary: [], content: [] }
+        // 終わりの知らせには、仕上がった全文が入っている
+        if (Array.isArray(item.summary) && item.summary.length) known.summary = item.summary.map(String)
+        if (Array.isArray(item.content) && item.content.length) known.content = item.content.map(String)
+        active.thoughts.set(item.id, known)
+        sink.thought(item.id, thoughtText(known), finished)
+        break
+      }
       case 'commandExecution': tool('コマンドを実行', readableCommand(item.command), item.aggregatedOutput ?? undefined); break
       case 'fileChange': {
         active.files.set(item.id, item.changes)

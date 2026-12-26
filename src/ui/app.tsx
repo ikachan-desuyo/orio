@@ -13,7 +13,7 @@ import { keyName, ShortcutList, type Shortcut } from './keys.tsx'
 import { Form, Menu, type Field, type FormSpec, type MenuAt, type MenuItem, type OpenMenu } from './menu.tsx'
 import { LinksDialog } from './links.tsx'
 import { LimitsCard, LimitsDialog, ModelPicker, type QuotaReading } from './models.tsx'
-import { ConversationItems, Dialog, Icon, type Act } from './parts.tsx'
+import { ConversationItems, Dialog, Icon, TurnTime, type Act } from './parts.tsx'
 import { Pairing, PhoneSettings, PushSettings } from './phone.tsx'
 import { register } from './push.ts'
 import { WaitingBar, WaitingList } from './waiting.tsx'
@@ -860,8 +860,9 @@ function App() {
             <button aria-pressed={on('changes')} onClick={() => showTab('changes')}><Icon name="changes" />変更{!!changes?.files.length && <span class="num" aria-label={`${changes.files.length}個`}>{changes.files.length > 99 ? '99+' : changes.files.length}</span>}</button>
             <button aria-pressed={graph} onClick={toggleGraph}><Icon name="history" />履歴</button>
             <button aria-pressed={on('draw')} onClick={() => showTab('draw')}><Icon name="image" />画像</button>
-            <button class="end" title="すべてのAIの利用枠の残り" onClick={() => setDialog('limits')}><Icon name="gauge" />残量</button>
-            {!phone && <><button title="Ctrl+J" aria-pressed={termOpen} onClick={toggleTerm}><Icon name="term" /><small>ターミナル</small></button>
+            {/* PCは「作業」タブ左下の残量カードから見られる。スマホにはカードがないので、ここに置く */}
+            {phone && <button class="end" title="すべてのAIの利用枠の残り" onClick={() => setDialog('limits')}><Icon name="gauge" />残量</button>}
+            {!phone && <><button class="end" title="Ctrl+J" aria-pressed={termOpen} onClick={toggleTerm}><Icon name="term" /><small>ターミナル</small></button>
               <button onClick={() => setDialog('phone')}><Icon name="phone" />スマホ</button></>}
             <button onClick={() => setDialog('settings')}><Icon name="settings" />設定</button>
           </nav>
@@ -910,7 +911,7 @@ function App() {
                       else setToast('このタスクは、もうありません。')
                     }}
                     onPass={usable.length ? (text) => passOn(current, text) : undefined} />
-                  {current.status === 'running' && <p class="now" role="status"><i class="dot" />{current.activity}</p>}
+                  {current.status === 'running' && <p class="now" role="status"><i class="dot" />{current.activity}<TurnTime since={current.runningSince} /></p>}
                   {current.status === 'idle' && (() => { const busy = mine.filter((x) => x.askers.some((a) => a.id === current.id) || x.inbox.some((m) => m.ask && m.from.id === current.id)); return busy.length > 0 && <p class="now" role="status"><i class="dot" />{busy.map((x) => `「${x.title}」`).join('')}の返事を待っています</p> })()}
                 </div>
               ) : <div class="blank"><b>何をしますか？</b><p>{work ? `「${work.title}」に、新しいタスクを足します。使うAIは、タスクごとに選べます。` : `${base(folder)} の中で作業します。画像は貼り付けて渡せます。`}</p>{!work && free.length > 0 && <button class="sub" onClick={makeTeam}>チームで始める</button>}{!work && free.length > 0 && <small>まとめ役と、{free.map((x) => x.label).join('、')}のタスクを用意します。</small>}</div>}

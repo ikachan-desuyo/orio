@@ -65,7 +65,18 @@ export interface QuestionItem extends Base {
   status: 'waiting' | 'answered' | 'closed'
 }
 export interface NoticeItem extends Base { type: 'notice'; text: string; level: 'info' | 'error' }
-export type Item = UserItem | TextItem | ToolItem | PlanItem | ApprovalItem | QuestionItem | NoticeItem
+/**
+ * AIが考えている間の記録。返答（TextItem）とは別のもので、計画やほかのタスクへの返事には使わない。
+ * text は AI が中身を送らないモデルでは空のまま
+ */
+export interface ThoughtItem extends Base {
+  type: 'thought'; text: string
+  status: 'running' | 'done'
+  startedAt?: number
+  /** 考え終わった時刻。終わりを確認できないまま途切れた場合は無い */
+  endedAt?: number
+}
+export type Item = UserItem | TextItem | ToolItem | ThoughtItem | PlanItem | ApprovalItem | QuestionItem | NoticeItem
 
 export type Status = 'idle' | 'running' | 'waiting'
 /** 作業。中に、AIとの会話であるタスクをいくつも持てる */
@@ -82,6 +93,8 @@ export interface SessionMeta {
   createdAt: number; updatedAt: number
   status: Status
   activity: string
+  /** 今の依頼を始めた時刻。動いていなければ 0 か無い */
+  runningSince?: number
   /** ほかのタスクをまとめる役 */
   lead: boolean
   /** 使うモデルと、考える深さ。空ならサービスの標準 */

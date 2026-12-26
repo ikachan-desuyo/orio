@@ -13,6 +13,11 @@ export interface Sink {
   text(key: string, text: string): void
   removeText(key: string): void
   tool(key: string, patch: Partial<Pick<ToolItem, 'title' | 'detail' | 'output' | 'status'>>): void
+  /**
+   * 考えている間の中身。text はその思考のここまでの全文で、中身が届かないときは空でよい（時間だけ測る）。
+   * done で終わりを知らせる。知らせなくても、返答・道具・ターンの終わりで閉じる
+   */
+  thought(key: string, text: string, done?: boolean): void
   activity(text: string): void
   notice(text: string): void
   approve(request: ApprovalRequest): Promise<'once' | 'session' | 'no'>
