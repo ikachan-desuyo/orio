@@ -1,6 +1,7 @@
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import type { DrawEngine, DrawRequest, DrawSettings, DrawState } from '../shared.ts'
 
@@ -14,7 +15,15 @@ export const DRAW_DEFAULTS: DrawSettings = {
   engine: 'comfy', model: '', steps: 28, cfg: 6,
   quality: 'masterpiece, best quality, very aesthetic, absurdres',
   negative: 'nsfw, worst quality, low quality, lowres, bad anatomy, bad hands, extra fingers, missing fingers, text, watermark, signature',
-  workflow: '', comfyFolder: 'C:\\AI\\ComfyUI_windows_portable', webuiLauncher: 'C:\\work\\voice_bridge_work\\launchers\\Start SD WebUI.ps1',
+  workflow: '', comfyFolder: '', webuiFolder: '',
+}
+/** 設定が空のときに探す名前と、そろっているはずのファイル */
+const NAMES: Record<DrawEngine, string[]> = { comfy: ['ComfyUI_windows_portable', 'ComfyUI_windows_portable_nvidia/ComfyUI_windows_portable'], webui: ['stable-diffusion-webui'] }
+const PARTS: Record<DrawEngine, string[]> = { comfy: ['python_embeded/python.exe', 'ComfyUI/main.py'], webui: ['venv/Scripts/python.exe', 'launch.py'] }
+/** よく置かれる場所 */
+function usualPlaces(): string[] {
+  const home = os.homedir()
+  return [...['C', 'D', 'E', 'F'].flatMap((x) => [`${x}:\\AI`, `${x}:\\`]), home, ...['AI', 'Desktop', 'Documents', 'Downloads'].map((x) => path.join(home, x))]
 }
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
@@ -44,21 +53,31 @@ export class Painter {
   #closed = false
   changed: (busy: string) => void = () => {}
 
-  constructor(private root: string, private urls: Record<DrawEngine, string> = { comfy: 'http://127.0.0.1:8188', webui: 'http://127.0.0.1:7860' }) {}
+  constructor(private root: string, private urls: Record<DrawEngine, string> = { comfy: 'http://127.0.0.1:8188', webui: 'http://127.0.0.1:7860' }, private places: string[] = usualPlaces()) {}
 
-  #models(settings: DrawSettings) { return path.join(settings.comfyFolder, 'ComfyUI', 'models') }
-  #found(engine: DrawEngine, settings: DrawSettings) {
-    return engine === 'comfy' ? fs.existsSync(path.join(settings.comfyFolder, 'python_embeded', 'python.exe')) && fs.existsSync(path.join(settings.comfyFolder, 'ComfyUI', 'main.py')) : fs.existsSync(settings.webuiLauncher)
+  /** ソフトのフォルダー。使える状態のものがなければ空 */
+  #folder(engine: DrawEngine, settings: DrawSettings): string {
+    const chosen = engine === 'comfy' ? settings.comfyFolder : settings.webuiFolder
+    const all = chosen ? [chosen] : this.places.flatMap((x) => NAMES[engine].map((name) => path.join(x, name)))
+    return all.find((x) => path.isAbsolute(x) && PARTS[engine].every((part) => fs.existsSync(path.join(x, part)))) ?? ''
+  }
+  /** モデルの置き場。WebUIでは、ComfyUIの置き場も一緒に使う */
+  #models(engine: DrawEngine, settings: DrawSettings, kind: 'checkpoints' | 'loras'): string[] {
+    const comfy = this.#folder('comfy', settings), webui = engine === 'webui' ? this.#folder('webui', settings) : ''
+    const shared = comfy && path.join(comfy, 'ComfyUI', 'models', kind)
+    // WebUIのLoRAの置き場は1つしか選べない
+    if (kind === 'loras') return [shared || (webui && path.join(webui, 'models', 'Lora'))].filter(Boolean)
+    return [shared, webui && path.join(webui, 'models', 'Stable-diffusion')].filter(Boolean)
   }
   /** どちらかを使えるか。AIに道具を見せるかどうかに使う */
-  ready(settings: DrawSettings) { return this.#found(settings.engine, settings) }
+  ready(settings: DrawSettings) { return !!this.#folder(settings.engine, settings) }
 
   async state(settings: DrawSettings): Promise<DrawState> {
     const engines = await Promise.all((Object.keys(ENGINES) as DrawEngine[]).map(async (id) => ({
-      id, label: ENGINES[id], found: this.#found(id, settings), running: await this.#running(id), ours: this.#alive(id),
+      id, label: ENGINES[id], folder: this.#folder(id, settings), running: await this.#running(id), ours: this.#alive(id),
     })))
-    const models = this.#models(settings)
-    return { engines, models: list(path.join(models, 'checkpoints')), loras: list(path.join(models, 'loras')).map((x) => x.replace(/\.[^.]+$/, '')), busy: this.#busy }
+    const all = (kind: 'checkpoints' | 'loras') => [...new Set(this.#models(settings.engine, settings, kind).flatMap(list))]
+    return { engines, models: all('checkpoints'), loras: all('loras').map((x) => x.replace(/\.[^.]+$/, '')), busy: this.#busy }
   }
 
   #say(text: string) { this.#busy = text; this.changed(this.#busy) }
@@ -85,18 +104,18 @@ export class Painter {
   async #start(id: DrawEngine, settings: DrawSettings) {
     if (await this.#running(id)) return
     if (!this.#alive(id)) {
-      if (!this.#found(id, settings)) throw new Error(`${ENGINES[id]}が見つかりません。「画像」の設定で場所を確かめてください。`)
+      const folder = this.#folder(id, settings)
+      if (!folder) throw new Error(`${ENGINES[id]}が見つかりません。「画像」の設定で、フォルダーを確かめてください。${id === 'webui' ? '入れたばかりなら、先に webui-user.bat で一度起動して、準備を済ませてください。' : ''}`)
       this.#say(`${ENGINES[id]}を起動しています`)
       const env = { ...process.env }
       for (const x of ['PYTHONPATH', 'PYTHONHOME', 'VIRTUAL_ENV', 'ELECTRON_RUN_AS_NODE']) delete env[x]
       fs.mkdirSync(this.root, { recursive: true })
       const log = fs.openSync(this.#log(id), 'w')
-      const python = path.join(settings.comfyFolder, 'python_embeded', 'python.exe')
-      const [file, args, cwd] = id === 'comfy'
-        ? [python, ['-s', path.join(settings.comfyFolder, 'ComfyUI', 'main.py'), '--windows-standalone-build', '--listen', '127.0.0.1', '--port', new URL(this.urls.comfy).port, '--disable-auto-launch'], settings.comfyFolder]
-        : ['powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', settings.webuiLauncher], path.dirname(settings.webuiLauncher)]
-      if (id === 'webui') env.COMMANDLINE_ARGS = `${env.COMMANDLINE_ARGS ?? ''} --medvram-sdxl`.trim()
-      const child = spawn(file, args, { cwd, env, stdio: ['ignore', log, log], windowsHide: true })
+      const port = new URL(this.urls[id]).port
+      const args = id === 'comfy'
+        ? ['-s', path.join(folder, 'ComfyUI', 'main.py'), '--windows-standalone-build', '--listen', '127.0.0.1', '--port', port, '--disable-auto-launch']
+        : ['-u', 'launch.py', '--api', '--server-name', '127.0.0.1', '--port', port, '--opt-sdp-attention', '--medvram-sdxl', '--no-download-sd-model', ...this.#webuiModels(settings)]
+      const child = spawn(path.join(folder, PARTS[id][0]!), args, { cwd: folder, env, stdio: ['ignore', log, log], windowsHide: true })
       fs.closeSync(log)
       child.on('error', () => {})
       child.on('exit', () => { if (this.#children.get(id) === child) this.#children.delete(id); this.changed(this.#busy) })
@@ -109,6 +128,18 @@ export class Painter {
       if (!this.#alive(id)) throw new Error(`${ENGINES[id]}を起動できませんでした。記録: ${this.#log(id)}`)
     }
     throw new Error(`${ENGINES[id]}の起動が終わりませんでした。記録: ${this.#log(id)}`)
+  }
+
+  /** WebUIに、ComfyUIのモデルの置き場と、最初に読み込むモデルを伝える */
+  #webuiModels(settings: DrawSettings): string[] {
+    const comfy = this.#folder('comfy', settings), args: string[] = []
+    for (const [option, kind] of [['--ckpt-dir', 'checkpoints'], ['--vae-dir', 'vae'], ['--lora-dir', 'loras']] as const) {
+      const folder = path.join(comfy, 'ComfyUI', 'models', kind)
+      if (comfy && fs.existsSync(folder)) args.push(option, folder)
+    }
+    const files = this.#models('webui', settings, 'checkpoints').flatMap((x) => list(x).map((name) => ({ name, file: path.join(x, name) })))
+    const first = files.find((x) => x.name === settings.model) ?? files[0]
+    return first ? [...args, '--ckpt', first.file] : args
   }
 
   /** 1枚ずつ順番に作る。返すのはPNG */
@@ -139,7 +170,7 @@ export class Painter {
 
   async #comfy(request: DrawRequest, settings: DrawSettings, seed: number): Promise<Buffer> {
     const [width, height] = SIZES[request.size]
-    const known = list(path.join(this.#models(settings), 'checkpoints')), folder = path.join(this.#models(settings), 'loras')
+    const known = this.#models('comfy', settings, 'checkpoints').flatMap(list), added = this.#models('comfy', settings, 'loras').flatMap(list)
     const { text, loras } = takeLoras(request.prompt)
     const values: Json = { prompt: join(settings.quality, text), negative: join(settings.negative, request.negative ?? ''), seed, width, height }
     let flow: Json
@@ -160,7 +191,7 @@ export class Painter {
         9: { class_type: 'PreviewImage', inputs: { images: ['8', 0] } },
       }
       for (const [i, x] of loras.entries()) {
-        const file = list(folder).find((f) => f.replace(/\.[^.]+$/, '') === x.name)
+        const file = added.find((f) => f.replace(/\.[^.]+$/, '') === x.name)
         if (!file) throw new Error(`LoRA「${x.name}」がありません。`)
         flow[100 + i] = { class_type: 'LoraLoader', inputs: { lora_name: file, strength_model: x.weight, strength_clip: x.weight, model: from, clip } }
         from = [String(100 + i), 0]

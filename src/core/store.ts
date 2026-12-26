@@ -2,7 +2,7 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { DRAW_DEFAULTS } from './draw.ts'
-import type { Item, Session, SessionMeta, Settings, Work } from '../shared.ts'
+import type { DrawSettings, Item, Session, SessionMeta, Settings, Work } from '../shared.ts'
 
 const DEFAULTS: Settings = { palette: 'shinryoku', service: 'claude', mode: 'plan', recent: [], models: {}, draw: DRAW_DEFAULTS }
 const EXTENSIONS: Record<string, string> = { 'image/png': '.png', 'image/jpeg': '.jpg', 'image/gif': '.gif', 'image/webp': '.webp' }
@@ -31,7 +31,13 @@ export class Store {
   constructor(private root: string) {
     fs.mkdirSync(path.join(root, 'sessions'), { recursive: true })
     this.settings = { ...DEFAULTS, ...readJson(path.join(root, 'settings.json')) }
-    this.settings.draw = { ...DRAW_DEFAULTS, ...this.settings.draw }
+    const draw: Partial<DrawSettings> & { webuiLauncher?: string } = { ...this.settings.draw }
+    // 前の版は、ソフトの場所を決め打ちで保存していた
+    if (draw.webuiLauncher !== undefined) {
+      delete draw.webuiLauncher
+      if (draw.comfyFolder === 'C:\\AI\\ComfyUI_windows_portable') draw.comfyFolder = ''
+    }
+    this.settings.draw = { ...DRAW_DEFAULTS, ...draw }
     if (this.settings.models.gemini) splitLevel(this.settings.models.gemini)
     for (const id of fs.readdirSync(path.join(root, 'sessions'))) {
       const meta: SessionMeta | null = readJson(path.join(root, 'sessions', id, 'meta.json'))

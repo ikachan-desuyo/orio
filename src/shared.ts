@@ -94,10 +94,10 @@ export interface DrawSettings {
   /** いつも付ける言葉と、いつも避ける言葉 */
   quality: string; negative: string
   /** 自分のワークフロー（ComfyUIの Export (API)）。空なら標準のもの */
-  workflow: string; comfyFolder: string; webuiLauncher: string
+  workflow: string; /** ソフトのフォルダー。空なら自動で探す */ comfyFolder: string; webuiFolder: string
 }
 export interface DrawRequest { prompt: string; negative?: string; size: DrawSize; model?: string; seed?: number }
-export interface DrawState { engines: { id: DrawEngine; label: string; found: boolean; running: boolean; ours: boolean }[]; models: string[]; loras: string[]; /** 今していること。空なら何もしていない */ busy: string }
+export interface DrawState { engines: { id: DrawEngine; label: string; /** 見つかった場所。空なら使えない */ folder: string; running: boolean; ours: boolean }[]; models: string[]; loras: string[]; /** 今していること。空なら何もしていない */ busy: string }
 export type ModelChoice = { model: string; effort: string }
 export interface Session extends SessionMeta { items: Item[] }
 

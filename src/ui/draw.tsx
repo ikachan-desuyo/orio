@@ -56,10 +56,10 @@ export function DrawPane({ folder, settings, form, busy, made, active, onForm, o
       <div class="drawrow">
         <select class="chip" aria-label="枚数" value={form.count} onChange={(e) => onForm({ ...form, count: Number(e.currentTarget.value) })}>{[1, 2, 4, 8].map((x) => <option key={x} value={x}>{x}枚</option>)}</select>
         {waiting || busy ? <button class="sub" onClick={() => hub.cancelDraw().catch(onError)}>中止</button>
-          : <button class="go" disabled={!form.prompt.trim() || !engine?.found} title="Ctrl+Enter" onClick={go}>作る</button>}
+          : <button class="go" disabled={!form.prompt.trim() || !engine?.folder} title="Ctrl+Enter" onClick={go}>作る</button>}
       </div>
       {(busy || waiting > 0) && <p class="now" role="status"><i class="dot" />{busy || '順番を待っています'}{waiting > 1 && `（あと${waiting}枚）`}</p>}
-      <div class="drawstate"><span>{!engine ? '調べています' : !engine.found ? `${engine.label}が見つかりません` : `${engine.label}: ${engine.running ? '起動中' : busy ? '準備中' : '停止中（作るときに起動します）'}`}</span>
+      <div class="drawstate"><span>{!engine ? '調べています' : !engine.folder ? `${engine.label}が見つかりません` : `${engine.label}: ${engine.running ? '起動中' : busy ? '準備中' : '停止中（作るときに起動します）'}`}</span>
         {!phone && state?.engines.some((x) => x.ours) && !busy && <button class="link" title="Orioが起動したものを止めて、GPUのメモリーを空けます" onClick={() => hub.quitDraw().then(() => hub.drawState()).then(setState).catch(onError)}>止める</button>}
         {!phone && <button class="icon" title="画像の設定" aria-label="画像の設定" onClick={() => onSettings(state)}><Icon name="settings" /></button>}</div>
       <div class="thumbs">{images.map((x) => <Thumb key={x} folder={folder} path={x} active={active === x} onOpen={onOpen} onInsert={onInsert} />)}</div>

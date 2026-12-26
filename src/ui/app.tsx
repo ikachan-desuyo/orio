@@ -1,7 +1,7 @@
 import { render } from 'preact'
 import type { ComponentType } from 'preact'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks'
-import { SERVICES, type AppState, type DrawState, type FileEntry, type Mode, type Palette, type ServiceId, type Session, type SessionMeta, type Work, type ChangedFile, type Changes } from '../shared.ts'
+import { SERVICES, type AppState, type DrawEngine, type DrawState, type FileEntry, type Mode, type Palette, type ServiceId, type Session, type SessionMeta, type Work, type ChangedFile, type Changes } from '../shared.ts'
 import { bridge, hub, phone, shell } from './api.ts'
 import { DRAW_FORM, DrawPane, type DrawForm } from './draw.tsx'
 import { hasDraft, moveDrafts } from './drafts.ts'
@@ -469,6 +469,7 @@ function App() {
   })
   const drawSettings = (state: DrawState | null) => {
     const x = app.settings.draw
+    const place = (id: DrawEngine) => { const at = state?.engines.find((e) => e.id === id)?.folder; return at ? `今は ${at}` : '今は見つかっていません' }
     setForm({
       title: '画像の設定', fields: [
         { id: 'engine', type: 'select', label: '使うソフト', value: x.engine, options: [['comfy', 'ComfyUI'], ['webui', 'SD WebUI']] },
@@ -478,8 +479,8 @@ function App() {
         { id: 'quality', type: 'text', label: 'いつも付ける言葉', value: x.quality, optional: true },
         { id: 'negative', type: 'text', label: 'いつも避ける言葉', value: x.negative, optional: true },
         { id: 'workflow', type: 'text', label: '自分のワークフロー（ComfyUIの Export (API) の場所。空なら標準）', value: x.workflow, optional: true },
-        { id: 'comfyFolder', type: 'text', label: 'ComfyUIのフォルダー', value: x.comfyFolder, optional: true },
-        { id: 'webuiLauncher', type: 'text', label: 'SD WebUIの起動スクリプト（.ps1）', value: x.webuiLauncher, optional: true },
+        { id: 'comfyFolder', type: 'text', label: `ComfyUIのフォルダー（空なら自動で探します。${place('comfy')}）`, value: x.comfyFolder, optional: true },
+        { id: 'webuiFolder', type: 'text', label: `SD WebUIのフォルダー（空なら自動で探します。${place('webui')}）`, value: x.webuiFolder, optional: true },
       ], go: '保存', run: (v) => hub.setDraw({ ...v, steps: Number(v.steps), cfg: Number(v.cfg) }),
     })
   }

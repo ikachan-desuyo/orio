@@ -21,7 +21,7 @@ function setup(name, claudeQuery, painter) {
       codex: new CodexAdapter(() => ({ file: process.execPath, args: [path.resolve('test/fake-codex.mjs')] }), 300),
       claude: new ClaudeAdapter(async () => claudeQuery, () => 'claude.exe'),
       gemini: new GeminiAdapter(() => ({ file: process.execPath, args: [path.resolve('test/fake-gemini.mjs')] }), 300),
-    }, () => 'x', painter ?? new Painter(path.join(root, 'draw'), { comfy: 'http://127.0.0.1:9', webui: 'http://127.0.0.1:9' }))
+    }, () => 'x', painter ?? new Painter(path.join(root, 'draw'), { comfy: 'http://127.0.0.1:9', webui: 'http://127.0.0.1:9' }, []))
     hubs.push(hub)
     return hub
   }
@@ -825,13 +825,13 @@ test('画像: ComfyUIとSD WebUIで作って保存し、AIからは許可を得�
   })
   await new Promise((r) => server.listen(0, '127.0.0.1', r))
   const url = `http://127.0.0.1:${server.address().port}`
-  const { hub, folder, root } = setup('draw', null, new Painter(path.join(temp, 'draw', 'log'), { comfy: url, webui: url }))
-  const models = path.join(root, 'comfy', 'ComfyUI', 'models')
+  const { hub, folder, root } = setup('draw', null, new Painter(path.join(temp, 'draw', 'log'), { comfy: url, webui: url }, [path.join(temp, 'draw', 'AI')]))
+  const models = path.join(temp, 'draw', 'AI', 'ComfyUI_windows_portable', 'ComfyUI', 'models')
   for (const x of ['checkpoints/m1.safetensors', 'checkpoints/m2.safetensors', 'loras/flat.safetensors', '../main.py', '../../python_embeded/python.exe']) { fs.mkdirSync(path.dirname(path.join(models, x)), { recursive: true }); fs.writeFileSync(path.join(models, x), '') }
   hub.openFolder(folder)
-  hub.setDraw({ comfyFolder: path.join(root, 'comfy'), quality: 'good', negative: 'bad' })
+  hub.setDraw({ quality: 'good', negative: 'bad' })
   const state = await hub.drawState()
-  assert.deepEqual([state.models, state.loras, state.engines[0].found, state.engines[0].running, state.engines[0].ours], [['m1.safetensors', 'm2.safetensors'], ['flat'], true, true, false])
+  assert.deepEqual([state.models, state.loras, state.engines[0].folder.endsWith('ComfyUI_windows_portable'), state.engines[0].running, state.engines[0].ours], [['m1.safetensors', 'm2.safetensors'], ['flat'], true, true, false])
 
   const made = await hub.draw(folder, { prompt: 'lake, <lora:flat:0.5>', size: 'landscape', seed: 7 })
   assert.match(made.path, /^generated_images\/\d{8}-\d{6}\.png$/)
@@ -843,6 +843,16 @@ test('画像: ComfyUIとSD WebUIで作って保存し、AIからは許可を得�
   await assert.rejects(hub.draw(folder, { prompt: '', size: 'square' }), /書いて/)
   assert.throws(() => hub.draw(root, { prompt: 'x', size: 'square' }), /開いていない/)
   assert.throws(() => hub.setDraw({ other: 1 }), /正しくありません/)
+
+  // 場所を指定したら、そこだけを見る。前の版が保存した決め打ちの場所は使わない
+  hub.setDraw({ comfyFolder: path.join(root, 'none') })
+  assert.deepEqual((await hub.drawState()).engines.map((x) => x.folder), ['', ''])
+  hub.setDraw({ comfyFolder: '' })
+  const old = path.join(temp, 'draw-old')
+  fs.mkdirSync(old, { recursive: true })
+  fs.writeFileSync(path.join(old, 'settings.json'), JSON.stringify({ draw: { steps: 30, comfyFolder: 'C:\\AI\\ComfyUI_windows_portable', webuiLauncher: 'x.ps1' } }))
+  const moved = new Hub(old, {}).state().settings.draw
+  assert.deepEqual([moved.steps, moved.comfyFolder, moved.webuiFolder, 'webuiLauncher' in moved], [30, '', '', false])
 
   slow = true
   const late = hub.draw(folder, { prompt: 'x', size: 'square' })
