@@ -1,0 +1,316 @@
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { after, test } from 'node:test'
+import { childEnv, ClaudeAdapter, CodexAdapter, commandRisk, Hub, isInside, PhoneServer, readableCommand, stripMark } from '../dist/core.mjs'
+
+const temp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'orio-test-')))
+const hubs = []
+after(() => { for (const hub of hubs) hub.close(); fs.rmSync(temp, { recursive: true, force: true }) })
+const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
+
+function setup(name, claudeQuery) {
+  const root = path.join(temp, name)
+  const folder = path.join(root, 'work')
+  fs.mkdirSync(folder, { recursive: true })
+  const make = () => {
+    const hub = new Hub(path.join(root, 'data'), {
+      codex: new CodexAdapter(() => ({ file: process.execPath, args: [path.resolve('test/fake-codex.mjs')] })),
+      claude: new ClaudeAdapter(async () => claudeQuery, () => 'claude.exe'),
+    }, () => 'x')
+    hubs.push(hub)
+    return hub
+  }
+  return { hub: make(), make, folder, root }
+}
+async function until(check) {
+  for (let i = 0; i < 300; i++) { const value = check(); if (value) return value; await new Promise((r) => setTimeout(r, 20)) }
+  throw new Error('時間切れ')
+}
+const settled = (hub, id) => until(() => hub.busy === 0 && hub.getSession(id))
+const kinds = (session) => session.items.map((x) => x.type).join()
+
+test('フォルダーの内外を見分ける', () => {
+  assert.ok(isInside('C:\\work\\a', 'b\\c.txt'))
+  assert.ok(isInside('C:\\work\\a', '..name.txt'))
+  assert.ok(!isInside('C:\\work\\a', '..\\b'))
+  assert.ok(!isInside('C:\\work\\a', 'C:\\work\\ab'))
+  assert.ok(!isInside('C:\\work\\a', 'D:\\x'))
+})
+
+test('コマンドの注意点を見つける', () => {
+  const at = (command) => commandRisk('C:\\work\\a', command)
+  assert.deepEqual(at('npm test'), { outside: [], destructive: false })
+  assert.deepEqual(at('curl https://example.com/a/b'), { outside: [], destructive: false })
+  assert.deepEqual(at('type C:\\work\\a\\x.txt').outside, [])
+  assert.deepEqual(at('type C:\\work\\b\\x.txt').outside, ['C:\\work\\b\\x.txt'])
+  assert.deepEqual(at('cat "C:/Program Files/x y.txt"').outside, ['C:/Program Files/x y.txt'])
+  assert.deepEqual(at('cat /c/work/b/x').outside, ['c:/work/b/x'])
+  assert.deepEqual(at('cat ../b/x').outside, ['../b/x'])
+  assert.deepEqual(at('cat ~/x').outside, ['~/x'])
+  assert.equal(at('"C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "ls"').outside.length, 0)
+  for (const x of ['rm -rf dist', 'Remove-Item x', 'cd a && del x', 'git reset --hard', 'git push --force', "python -c \"import os; os.unlink('x')\"", "powershell -Command 'rd x'"]) assert.ok(at(x).destructive, x)
+  for (const x of ['git status', 'npm run format', 'echo model', 'git push']) assert.ok(!at(x).destructive, x)
+})
+
+test('APIキーを渡さない', () => {
+  process.env.ANTHROPIC_API_KEY = 'x'; process.env.OPENAI_API_KEY = 'x'
+  const env = childEnv()
+  assert.ok(!('ANTHROPIC_API_KEY' in env) && !('OPENAI_API_KEY' in env) && Object.keys(env).length > 5)
+})
+
+test('印は途中まで届いた形でも見せない', () => {
+  assert.equal(stripMark('[[PL').text, '')
+  assert.deepEqual(stripMark('[[PLAN]]\nあ'), { kind: 'plan', text: 'あ' })
+  assert.equal(stripMark('[x] 済み').text, '[x] 済み')
+})
+
+test('Codex: 答え・計画・了承・印なし', async () => {
+  const { hub, folder } = setup('codex-plan')
+  const { id } = hub.createSession(folder, 'codex', 'plan')
+  await hub.send(id, '教えて')
+  let session = await settled(hub, id)
+  assert.equal(kinds(session), 'user,text')
+  assert.equal(session.items[1].text, '答え')
+  assert.equal(session.title, '教えて')
+  await hub.send(id, '変えて')
+  session = await settled(hub, id)
+  assert.equal(kinds(session), 'user,text,user,plan')
+  assert.equal(session.status, 'waiting')
+  assert.equal(session.items[3].text, '計画の本文')
+  hub.approvePlan(id, session.items[3].id)
+  assert.throws(() => hub.approvePlan(id, session.items[3].id), /終わって/)
+  session = await settled(hub, id)
+  assert.equal(session.items.at(-1).text, '実行しました readOnly,readOnly,workspaceWrite')
+  await hub.send(id, '印なし')
+  session = await settled(hub, id)
+  assert.equal(session.items.at(-1).type, 'plan')
+  await hub.send(id, '変えて（直して）')
+  session = await settled(hub, id)
+  assert.equal(session.items.filter((x) => x.type === 'plan' && x.status === 'waiting').length, 1)
+})
+
+test('Codex: 許可の確認、停止、異常終了からの復帰', async () => {
+  const { hub, folder } = setup('codex-ask')
+  const { id } = hub.createSession(folder, 'codex', 'ask')
+  for (const [answer, expected] of [['no', 'decline'], ['once', 'accept'], ['session', 'acceptForSession']]) {
+    await hub.send(id, '確認して')
+    const item = await until(() => hub.getSession(id).items.find((x) => x.type === 'approval' && x.status === 'waiting'))
+    assert.deepEqual(item.risk, { outside: ['C:\\other\\x.txt'], destructive: true })
+    assert.equal(hub.getSession(id).status, 'waiting')
+    hub.resolveApproval(id, item.id, answer)
+    assert.equal((await settled(hub, id)).items.at(-1).text, `判断 ${expected}`)
+  }
+  await hub.send(id, '待って')
+  await assert.rejects(hub.send(id, '二重'), /作業中/)
+  await new Promise((r) => setTimeout(r, 100))
+  await hub.stop(id)
+  assert.equal(hub.getSession(id).items.at(-1).text, '止めました。')
+  assert.equal(hub.getSession(id).status, 'idle')
+  await hub.send(id, '落ちて')
+  let session = await settled(hub, id)
+  assert.equal(session.items.at(-1).level, 'error')
+  await hub.send(id, 'もう一度')
+  session = await settled(hub, id)
+  assert.match(session.items.at(-1).text, /^実行しました/)
+})
+
+test('画像: 保存、受け渡し、履歴と一緒に削除', async () => {
+  const { hub, folder, root } = setup('image')
+  const { id } = hub.createSession(folder, 'codex', 'plan')
+  await hub.send(id, 'images', [{ mime: 'image/png', data: PNG }, { mime: 'image/png', data: PNG }])
+  const session = await settled(hub, id)
+  assert.equal(session.items[1].text, '2枚')
+  assert.equal(await hub.image(id, session.items[0].images[0]), `data:image/png;base64,${PNG}`)
+  await assert.rejects(hub.image(id, '..\\meta.json'), /正しくありません/)
+  await assert.rejects(hub.send(id, 'x', [{ mime: 'image/svg+xml', data: PNG }]), /使えません/)
+  await hub.deleteSession(id)
+  assert.equal(fs.readdirSync(path.join(root, 'data', 'sessions')).length, 0)
+  assert.throws(() => hub.getSession(id), /見つかりません/)
+})
+
+test('再起動: 履歴と計画の確認待ちは残り、途中の作業は止まった扱いになる', async () => {
+  const { hub, make, folder } = setup('restart')
+  const plan = hub.createSession(folder, 'codex', 'plan')
+  await hub.send(plan.id, '変えて')
+  await settled(hub, plan.id)
+  const busy = hub.createSession(folder, 'codex', 'ask')
+  await hub.send(busy.id, '確認して')
+  await until(() => hub.getSession(busy.id).items.find((x) => x.type === 'approval'))
+  hub.close()
+  const next = make()
+  assert.equal(next.getSession(plan.id).status, 'waiting')
+  assert.equal(next.getSession(busy.id).status, 'idle')
+  assert.equal(next.getSession(busy.id).items.find((x) => x.type === 'approval').status, 'closed')
+  next.approvePlan(plan.id, next.getSession(plan.id).items.at(-1).id)
+  assert.match((await settled(next, plan.id)).items.at(-1).text, /^実行しました/)
+  assert.deepEqual(next.state().settings.recent, [folder])
+})
+
+test('ファイル一覧はフォルダーの外を見せない', async () => {
+  const { hub, folder } = setup('files')
+  fs.mkdirSync(path.join(folder, 'sub')); fs.writeFileSync(path.join(folder, 'a.txt'), ''); fs.mkdirSync(path.join(folder, '.git'))
+  await assert.rejects(hub.listFiles(folder, ''), /開いていない/)
+  hub.openFolder(folder.toUpperCase())
+  assert.equal(hub.state().settings.recent[0], folder)
+  assert.deepEqual((await hub.listFiles(folder, '')).map((x) => x.name), ['sub', 'a.txt'])
+  await assert.rejects(hub.listFiles(folder, '..'), /外は/)
+})
+
+// ---------------------------------------------------------------- Claude
+
+function fakeClaude(script) {
+  const calls = []
+  const query = ({ prompt, options }) => {
+    calls.push(options)
+    const run = (async function* () {
+      const first = (await prompt[Symbol.asyncIterator]().next()).value
+      yield { type: 'system', subtype: 'init', session_id: 's1' }
+      yield* script(first, options)
+    })()
+    return Object.assign(run, { interrupt: async () => {}, close() {} })
+  }
+  return { query, calls }
+}
+const signal = { signal: new AbortController().signal, toolUseID: 'x', requestId: 'x' }
+
+test('Claude: 逐次表示を二重に出さず、計画で区切って続きから実行する', async () => {
+  const { query, calls } = fakeClaude(async function* (first, options) {
+    if (options.permissionMode === 'plan') {
+      yield { type: 'stream_event', event: { type: 'message_start', message: { id: 'm' } } }
+      yield { type: 'stream_event', event: { type: 'content_block_start', index: 0, content_block: { type: 'text' } } }
+      yield { type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: '調べました' } } }
+      yield { type: 'assistant', uuid: 'a', message: { content: [{ type: 'text', text: '調べました' }] } }
+      assert.equal((await options.canUseTool('Write', { file_path: 'a.txt' }, signal)).behavior, 'deny')
+      const result = await options.canUseTool('ExitPlanMode', { plan: '# 計画' }, signal)
+      assert.ok(result.interrupt)
+      yield { type: 'result', is_error: true, errors: ['中断'] }
+    } else yield { type: 'result', is_error: false }
+  })
+  const { hub, folder } = setup('claude-plan', query)
+  const { id } = hub.createSession(folder, 'claude', 'plan')
+  await hub.send(id, 'やって')
+  let session = await settled(hub, id)
+  assert.equal(kinds(session), 'user,text,plan')
+  hub.approvePlan(id, session.items[2].id)
+  session = await settled(hub, id)
+  assert.equal(session.status, 'idle')
+  assert.equal(calls[1].resume, 's1')
+  assert.equal(calls[1].permissionMode, 'acceptEdits')
+})
+
+test('Claude: 質問、フォルダーの外への書き込みの許可、会話中だけの許可、画像', async () => {
+  const seen = []
+  const { query } = fakeClaude(async function* (first, options) {
+    seen.push(first.message.content.map((x) => x.type).join())
+    seen.push(await options.canUseTool('AskUserQuestion', { questions: [{ question: '色は？', header: '色', options: [{ label: '赤' }, { label: '青' }] }] }, signal))
+    seen.push(await options.canUseTool('Write', { file_path: 'D:\\x.txt', content: 'x' }, { ...signal, suggestions: [{ type: 'setMode', mode: 'acceptEdits', destination: 'userSettings' }] }))
+    yield { type: 'result', is_error: false }
+  })
+  const { hub, folder } = setup('claude-ask', query)
+  const { id } = hub.createSession(folder, 'claude', 'ask')
+  await hub.send(id, 'やって', [{ mime: 'image/png', data: PNG }])
+  const waiting = (type) => until(() => hub.getSession(id).items.find((x) => x.type === type && x.status === 'waiting'))
+  hub.answerQuestion(id, (await waiting('question')).id, { '色は？': ['青'] })
+  const approval = await waiting('approval')
+  assert.deepEqual(approval.risk.outside, ['D:\\x.txt'])
+  hub.resolveApproval(id, approval.id, 'session')
+  await settled(hub, id)
+  assert.equal(seen[0], 'image,text')
+  assert.deepEqual(seen[1].updatedInput.answers, { '色は？': '青' })
+  assert.equal(seen[2].updatedPermissions[0].destination, 'session')
+})
+
+test('Codexのコマンドは中身だけを見せ、分からない形は元のまま見せる', () => {
+  const ps = '"C:\\\\WINDOWS\\\\System32\\\\WindowsPowerShell\\\\v1.0\\\\powershell.exe" -Command '
+  assert.equal(readableCommand(`${ps}'$a = '"'x'\n"'$b'`), "$a = 'x'\n$b")
+  assert.equal(readableCommand(`${ps}"Get-Content \\"a b\\""`), 'Get-Content "a b"')
+  assert.equal(readableCommand(`${ps}'a' b`), `${ps}'a' b`)
+  assert.equal(readableCommand('git status'), 'git status')
+})
+
+// ---------------------------------------------------------------- 段階2
+
+test('ファイルと差分: Gitの変更、文字コード、フォルダーの外', async () => {
+  const { hub, folder, root } = setup('git')
+  const { execFileSync } = await import('node:child_process')
+  const git = (...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'core.autocrlf=false', ...args], { cwd: root, stdio: 'pipe' })
+  hub.openFolder(folder)
+  assert.match((await hub.changes(folder)).note, /Gitで管理されていない/)
+  for (const [name, text] of [['変更.txt', 'a\nb\n'], ['消す.txt', 'x\n'], ['旧.txt', '同じ中身の長い文章です\n'.repeat(5)]]) fs.writeFileSync(path.join(folder, name), text)
+  fs.writeFileSync(path.join(root, '外.txt'), 'x')
+  git('init', '-q'); git('add', 'work', '外.txt'); git('commit', '-qm', 'x')
+  fs.writeFileSync(path.join(folder, '変更.txt'), 'a\r\nc\r\n')
+  fs.rmSync(path.join(folder, '消す.txt'))
+  git('mv', 'work/旧.txt', 'work/新.txt')
+  fs.mkdirSync(path.join(folder, 'sub')); fs.writeFileSync(path.join(folder, 'sub', '追加 1.txt'), 'n')
+  fs.writeFileSync(path.join(root, '外.txt'), 'y')
+  const list = Object.fromEntries((await hub.changes(folder)).files.map((x) => [x.path, x]))
+  assert.deepEqual(Object.keys(list).sort(), ['sub/追加 1.txt', '変更.txt', '新.txt', '消す.txt'].sort())
+  assert.deepEqual([list['変更.txt'].state, list['消す.txt'].state, list['新.txt'].state, list['新.txt'].from, list['sub/追加 1.txt'].state], ['changed', 'deleted', 'renamed', '旧.txt', 'added'])
+  assert.deepEqual(await hub.diff(folder, '変更.txt'), { before: 'a\nb\n', after: 'a\nc\n', note: '' })
+  assert.deepEqual(await hub.diff(folder, '消す.txt'), { before: 'x\n', after: '', note: '' })
+  assert.match((await hub.diff(folder, '新.txt', '旧.txt')).note, /変わっていません/)
+  await assert.rejects(hub.diff(folder, '../外.txt'), /外は/)
+  await assert.rejects(hub.readFile(folder, '../外.txt'), /外は/)
+  fs.symlinkSync(root, path.join(folder, 'link'), 'junction')
+  await assert.rejects(hub.readFile(folder, 'link/外.txt'), /外は/)
+  fs.writeFileSync(path.join(folder, 'sjis.txt'), Buffer.from([0x93, 0xfa, 0x96, 0x7b]))
+  assert.deepEqual(await hub.readFile(folder, 'sjis.txt'), { kind: 'text', text: '日本' })
+  fs.writeFileSync(path.join(folder, 'bin'), Buffer.from([1, 0, 2]))
+  assert.equal((await hub.readFile(folder, 'bin')).kind, 'none')
+  fs.writeFileSync(path.join(folder, 'a.png'), Buffer.from(PNG, 'base64'))
+  assert.equal((await hub.readFile(folder, 'a.png')).url, `data:image/png;base64,${PNG}`)
+})
+
+test('スマホ: 登録、断るべき呼び出し、知らせ、登録の取り消し', async () => {
+  const { hub, folder, root } = setup('phone')
+  hub.openFolder(folder)
+  const server = new PhoneServer(path.join(root, 'data'), hub, path.resolve('dist/ui'), 18771)
+  server.publicOrigin = 'https://pc.example.ts.net:8443'
+  await server.start()
+  try {
+    const at = 'http://127.0.0.1:18771'
+    const post = (url, body, headers = {}) => fetch(at + url, { method: 'POST', headers: { 'X-Orio': '1', ...headers }, body: JSON.stringify(body) })
+    assert.equal((await fetch(at + '/')).status, 200)
+    assert.equal((await fetch(at + '/../phone.json')).status, 404)
+    assert.equal((await fetch(at + '/api/events')).status, 401)
+    assert.equal((await post('/api/call', { method: 'state', args: [] })).status, 401)
+    assert.equal((await post('/api/pair', { code: 'X' })).status, 403)
+    // 5回間違えると、正しい番号も使えなくなる
+    let { code } = server.startPairing()
+    for (let i = 0; i < 5; i++) assert.equal((await post('/api/pair', { code: 'WRONG' })).status, 403)
+    assert.equal((await post('/api/pair', { code })).status, 403)
+    ;({ code } = server.startPairing())
+    const paired = await post('/api/pair', { code: code.toLowerCase(), name: 'iPhone' })
+    const set = paired.headers.get('set-cookie')
+    assert.match(set, /^orio_device=.*HttpOnly; Secure; SameSite=Strict$/)
+    assert.equal((await post('/api/pair', { code })).status, 403)
+    const Cookie = set.split(';')[0]
+    assert.ok(!fs.readFileSync(path.join(root, 'data', 'phone.json'), 'utf8').includes(Cookie.split('=')[1]))
+    const call = async (method, ...args) => (await post('/api/call', { method, args }, { Cookie })).json()
+    assert.equal((await call('state')).value.settings.recent[0], folder)
+    assert.equal((await post('/api/call', { method: 'state', args: [] }, { Cookie, 'X-Orio': '' })).status, 403)
+    assert.equal((await post('/api/call', { method: 'state', args: [] }, { Cookie, Origin: 'https://pc.example.ts.net' })).status, 403)
+    assert.equal((await post('/api/call', { method: 'state', args: [] }, { Cookie, Origin: server.publicOrigin })).status, 200)
+    for (const method of ['close', 'forgetFolder', 'constructor', 'listen']) assert.equal((await call(method)).ok, false, method)
+    assert.match((await call('openFolder', root)).error, /最近開いた/)
+    assert.match((await call('createSession', root, 'codex', 'ask')).error, /最近開いた/)
+    assert.equal(hub.state().settings.recent.length, 1)
+
+    const stream = await fetch(at + '/api/events', { headers: { Cookie } })
+    let received = ''
+    const reading = (async () => { for await (const x of stream.body.pipeThrough(new TextDecoderStream())) received += x })().catch(() => {})
+    const { value: meta } = await call('createSession', folder, 'codex', 'plan')
+    assert.equal((await call('send', meta.id, '変えて', [{ mime: 'image/png', data: PNG }])).ok, true)
+    const plan = (await settled(hub, meta.id)).items.at(-1)
+    await until(() => received.includes('計画の本文') && received.includes('"waiting"'))
+    assert.equal((await call('approvePlan', meta.id, plan.id)).ok, true)
+    assert.match((await settled(hub, meta.id)).items.at(-1).text, /^実行しました/)
+
+    server.forget(server.devices[0].id)
+    await reading
+    assert.equal((await post('/api/call', { method: 'state', args: [] }, { Cookie })).status, 401)
+  } finally { await server.stop() }
+})

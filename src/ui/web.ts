@@ -1,0 +1,54 @@
+import type { Bridge, Reply } from '../bridge.ts'
+import type { HubEvent } from '../shared.ts'
+
+/** スマホ用の窓口。PC版の preload と同じ形を、HTTPで用意する */
+export const web: Bridge & { state(listener: (state: 'ok' | 'lost' | 'unpaired') => void): void; pair(code: string): Promise<void> } = (() => {
+  const events = new Set<(event: HubEvent) => void>()
+  const states = new Set<(state: 'ok' | 'lost' | 'unpaired') => void>()
+  let source: EventSource | null = null
+  let refused = false
+  const tell = (state: 'ok' | 'lost' | 'unpaired') => { for (const x of states) x(state) }
+  const post = (path: string, body: unknown) => fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Orio': '1' }, body: JSON.stringify(body) })
+
+  function connect() {
+    source?.close()
+    if (refused) return
+    const stream = (source = new EventSource('/api/events'))
+    // つながり直したときは、切れていた間の分を画面側で読み直す
+    stream.onopen = () => tell('ok')
+    stream.onmessage = (message) => { const event = JSON.parse(message.data); for (const x of events) x(event) }
+    stream.onerror = () => {
+      if (refused) return
+      tell('lost')
+      if (stream.readyState !== EventSource.CLOSED) return
+      // 登録を消されたのか、PCが止まっているだけなのかを確かめる
+      void call('state', [])
+      setTimeout(() => { if (source === stream) connect() }, 3000)
+    }
+  }
+  async function call(method: string, args: unknown[]): Promise<Reply> {
+    try {
+      const response = await post('/api/call', { method, args })
+      if (response.status === 401) { refused = true; source?.close(); tell('unpaired') }
+      return await response.json()
+    } catch { return { ok: false, error: 'PCのOrioにつながりません。' } }
+  }
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && source) connect() })
+
+  return {
+    async invoke(target, method, args): Promise<Reply> {
+      if (target === 'shell') return method === 'startFolder' || method === 'titleBar' ? { ok: true, value: null } : { ok: false, error: 'PCのOrioで操作してください。' }
+      return call(method, args)
+    },
+    onEvent(listener) { events.add(listener); if (!source) connect() },
+    onOpenFolder() {},
+    onTerminal: () => () => {},
+    pathOf: () => '',
+    state(listener) { states.add(listener) },
+    async pair(code) {
+      const name = /iPhone|iPad|Android/.exec(navigator.userAgent)?.[0] ?? 'ブラウザー'
+      const reply = await (await post('/api/pair', { code, name })).json()
+      if (!reply.ok) throw new Error(reply.error)
+    },
+  }
+})()

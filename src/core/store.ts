@@ -1,0 +1,105 @@
+import crypto from 'node:crypto'
+import fs from 'node:fs'
+import path from 'node:path'
+import type { Item, Session, SessionMeta, Settings } from '../shared.ts'
+
+const DEFAULTS: Settings = { palette: 'shinryoku', service: 'claude', mode: 'plan', recent: [] }
+const EXTENSIONS: Record<string, string> = { 'image/png': '.png', 'image/jpeg': '.jpg', 'image/gif': '.gif', 'image/webp': '.webp' }
+
+function writeJson(file: string, value: unknown) {
+  // 書きかけで止まっても、前の内容が残るようにする
+  fs.writeFileSync(`${file}.tmp`, JSON.stringify(value))
+  fs.renameSync(`${file}.tmp`, file)
+}
+const readJson = (file: string): any => { try { return JSON.parse(fs.readFileSync(file, 'utf8')) } catch { return null } }
+
+/** 履歴の置き場。1つの会話が1つのフォルダーで、貼った画像も同じ場所に入る */
+export class Store {
+  readonly sessions = new Map<string, SessionMeta>()
+  settings: Settings
+  #items = new Map<string, Item[]>()
+  #timers = new Map<string, NodeJS.Timeout>()
+
+  constructor(private root: string) {
+    fs.mkdirSync(path.join(root, 'sessions'), { recursive: true })
+    this.settings = { ...DEFAULTS, ...readJson(path.join(root, 'settings.json')) }
+    for (const id of fs.readdirSync(path.join(root, 'sessions'))) {
+      const meta: SessionMeta | null = readJson(path.join(root, 'sessions', id, 'meta.json'))
+      if (meta?.id === id) this.sessions.set(id, meta)
+    }
+  }
+
+  #dir(id: string) {
+    if (!/^[0-9a-f-]{36}$/.test(id)) throw new Error('会話の番号が正しくありません。')
+    return path.join(this.root, 'sessions', id)
+  }
+
+  saveSettings() { writeJson(path.join(this.root, 'settings.json'), this.settings) }
+
+  add(meta: SessionMeta) {
+    fs.mkdirSync(this.#dir(meta.id), { recursive: true })
+    this.sessions.set(meta.id, meta)
+    this.#items.set(meta.id, [])
+    this.saveNow(meta.id)
+  }
+
+  get(id: string): SessionMeta {
+    const meta = this.sessions.get(id)
+    if (!meta) throw new Error('この会話は見つかりません。')
+    return meta
+  }
+
+  items(id: string): Item[] {
+    this.get(id)
+    let items = this.#items.get(id)
+    if (!items) this.#items.set(id, (items = (readJson(path.join(this.#dir(id), 'items.json')) as Item[] | null) ?? []))
+    return items
+  }
+
+  full(id: string): Session { return { ...this.get(id), items: this.items(id) } }
+
+  /** 文字が届くたびに書かず、少しまとめて保存する */
+  save(id: string) {
+    if (!this.#timers.has(id)) this.#timers.set(id, setTimeout(() => this.saveNow(id), 800))
+  }
+
+  saveNow(id: string) {
+    clearTimeout(this.#timers.get(id))
+    this.#timers.delete(id)
+    const meta = this.sessions.get(id)
+    if (!meta) return
+    if (this.#items.has(id)) writeJson(path.join(this.#dir(id), 'items.json'), this.#items.get(id))
+    writeJson(path.join(this.#dir(id), 'meta.json'), meta)
+  }
+
+  flush() { for (const id of [...this.#timers.keys()]) this.saveNow(id) }
+
+  delete(id: string) {
+    this.get(id)
+    clearTimeout(this.#timers.get(id))
+    this.#timers.delete(id)
+    fs.rmSync(this.#dir(id), { recursive: true, force: true })
+    this.sessions.delete(id)
+    this.#items.delete(id)
+  }
+
+  addImage(id: string, mime: string, data: string): string {
+    const extension = EXTENSIONS[mime]
+    if (!extension) throw new Error('この形式の画像は使えません。')
+    const folder = path.join(this.#dir(id), 'images')
+    fs.mkdirSync(folder, { recursive: true })
+    const name = crypto.randomUUID() + extension
+    fs.writeFileSync(path.join(folder, name), Buffer.from(data, 'base64'))
+    return name
+  }
+
+  imagePath(id: string, name: string): string {
+    if (!/^[0-9a-f-]{36}\.(png|jpg|gif|webp)$/.test(name)) throw new Error('画像の名前が正しくありません。')
+    return path.join(this.#dir(id), 'images', name)
+  }
+
+  async image(id: string, name: string): Promise<string> {
+    const mime = Object.entries(EXTENSIONS).find(([, extension]) => name.endsWith(extension))?.[0]
+    return `data:${mime};base64,${(await fs.promises.readFile(this.imagePath(id, name))).toString('base64')}`
+  }
+}

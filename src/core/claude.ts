@@ -1,0 +1,169 @@
+import fs from 'node:fs/promises'
+import path from 'node:path'
+import type { CanUseTool, Options, PermissionResult, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
+import type { Question, Risk } from '../shared.ts'
+import { clip, GO_AHEAD, type Adapter, type Run } from './adapter.ts'
+import { commandRisk, fileRisk } from './risk.ts'
+import { childEnv, findTool } from './tools.ts'
+
+type Json = Record<string, any>
+type Query = typeof import('@anthropic-ai/claude-agent-sdk').query
+
+const INSTRUCTIONS = '返答は、ユーザーが別の言語を求めない限り日本語で書いてください。'
+const PLAN_INSTRUCTIONS = `まず、依頼が「調べる・読む・説明する」だけで答えられるものか、状態を変える操作（ファイルの作成・変更・削除、インストール、送信など）が必要なものかを見分けてください。
+- 調べて答えるだけの依頼なら、必要なものを読んで、そのまま返答で答えてください。計画ファイルは書かず、ExitPlanMode も呼ばないでください。
+- 状態を変える操作が必要な依頼なら、先に必要なだけ調べ、計画ファイルに、何をどう変えるか、影響範囲、確認の方法、元に戻せない操作の有無を日本語で簡潔に書き、ExitPlanMode を呼んでください。計画の内容を返答で繰り返す必要はありません。
+- 決められない点があるときは、AskUserQuestion で質問してください。`
+const EDITS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit'])
+const MIME: Record<string, string> = { '.png': 'image/png', '.jpg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp' }
+
+function describe(folder: string, name: string, input: Json): { title: string; detail: string; risk: Risk } {
+  const none: Risk = { outside: [], destructive: false }
+  const file = input.file_path ?? input.notebook_path ?? input.path
+  const short = file ? path.relative(folder, path.resolve(folder, file)) || '.' : ''
+  const risk = file ? fileRisk(folder, [file]) : none
+  switch (name) {
+    case 'Bash': case 'PowerShell': return { title: 'コマンドを実行', detail: input.command ?? '', risk: commandRisk(folder, input.command ?? '') }
+    case 'Write': return { title: `${short} を書き込み`, detail: input.content ?? '', risk }
+    case 'Edit': return { title: `${short} を変更`, detail: [...String(input.old_string ?? '').split('\n').map((x) => `- ${x}`), ...String(input.new_string ?? '').split('\n').map((x) => `+ ${x}`)].join('\n'), risk }
+    case 'Read': return { title: `${short} を読む`, detail: '', risk }
+    case 'Glob': case 'Grep': return { title: 'ファイルを検索', detail: input.pattern ?? '', risk }
+    case 'WebSearch': return { title: 'ウェブを検索', detail: input.query ?? '', risk: none }
+    case 'WebFetch': return { title: 'ウェブページを読む', detail: input.url ?? '', risk: none }
+    case 'Agent': case 'Task': return { title: '別のAIに調べさせる', detail: input.description ?? '', risk: none }
+  }
+  return { title: file ? `${name}: ${short}` : name, detail: JSON.stringify(input, null, 1), risk }
+}
+
+/** 計画の段階でClaude Codeが自分用に書く下書き。計画のカードに同じ内容が出るので、作業としては見せない */
+const isPlanDraft = (input: Json) => /[\\/]\.claude[\\/]plans[\\/][^\\/]+\.md$/.test(String(input.file_path ?? ''))
+
+const plain = (content: unknown): string =>
+  typeof content === 'string' ? content
+    : Array.isArray(content) ? content.map((x: Json) => (x.type === 'text' ? x.text : x.type === 'image' ? '［画像］' : '')).join('\n') : ''
+
+/** Claude Agent SDK から、インストール済みの Claude Code を動かす */
+export class ClaudeAdapter implements Adapter {
+  #running = new Set<{ close(): void }>()
+
+  constructor(private load: () => Promise<Query> = async () => (await import('@anthropic-ai/claude-agent-sdk')).query,
+    private find = () => findTool('claude')) {}
+
+  async run(run: Run): Promise<{ plan: string | null }> {
+    const { sink, folder, signal } = run
+    const executable = this.find()
+    if (!executable) throw new Error('Claude Codeの公式ツール（claude）が見つかりません。')
+    const query = await this.load()
+    const images = await Promise.all(run.images.map(async (file) => ({
+      type: 'image' as const,
+      source: { type: 'base64' as const, media_type: MIME[path.extname(file)] as 'image/png', data: (await fs.readFile(file)).toString('base64') },
+    })))
+    signal.throwIfAborted()
+
+    let plan: string | null = null
+    const canUseTool: CanUseTool = async (name, input: Json, options): Promise<PermissionResult> => {
+      if (name === 'ExitPlanMode') {
+        // ここで区切り、了承されたら同じ会話の続きとして実行する。返事を待つ間にアプリを閉じても失われない
+        plan = String(input.plan ?? '').trim()
+        return { behavior: 'deny', message: 'ユーザーが計画を確認しています。', interrupt: true }
+      }
+      if (name === 'AskUserQuestion') {
+        const questions: Question[] = (input.questions ?? []).map((x: Json) => ({
+          id: x.question, header: x.header ?? '', question: x.question, multiple: !!x.multiSelect,
+          options: (x.options ?? []).map((o: Json) => ({ label: o.label, description: o.description ?? '' })),
+        }))
+        const answers = await sink.question(questions)
+        if (!answers) return { behavior: 'deny', message: 'ユーザーは答えませんでした。' }
+        return { behavior: 'allow', updatedInput: { ...input, answers: Object.fromEntries(Object.entries(answers).map(([id, x]) => [id, x.join(', ')])) } }
+      }
+      if (run.stage === 'plan' && EDITS.has(name)) return { behavior: 'deny', message: '今は計画の段階なので、変更はできません。' }
+      const shown = describe(folder, name, input)
+      if (options.blockedPath && !shown.risk.outside.includes(options.blockedPath)) {
+        shown.risk = { ...shown.risk, outside: [...shown.risk.outside, ...fileRisk(folder, [options.blockedPath]).outside] }
+      }
+      // 「この会話の間は許可」は、設定ファイルには書かず、この実行の中だけで効かせる
+      const remember = options.suppressAlwaysAllowRule ? [] : (options.suggestions ?? []).map((x) => ({ ...x, destination: 'session' as const }))
+      const answer = await sink.approve({ ...shown, reason: options.decisionReason ?? options.description ?? '', canRemember: remember.length > 0 })
+      if (answer === 'no') return { behavior: 'deny', message: 'ユーザーが許可しませんでした。別の方法が必要なら、理由を添えて相談してください。' }
+      return answer === 'session' ? { behavior: 'allow', updatedPermissions: remember } : { behavior: 'allow' }
+    }
+
+    // 許可の返事を送れるように、結果が出るまで入力を開いておく
+    const ended = Promise.withResolvers<void>()
+    const text = run.stage === 'execute' ? GO_AHEAD : run.text
+    async function* prompt(): AsyncGenerator<SDKUserMessage> {
+      yield { type: 'user', parent_tool_use_id: null, message: { role: 'user', content: images.length ? [...images, { type: 'text', text: text || '画像を見てください。' }] : text } }
+      await ended.promise
+    }
+    const abort = new AbortController()
+    let errors = ''
+    const options: Options = {
+      cwd: folder, pathToClaudeCodeExecutable: executable, abortController: abort, canUseTool,
+      env: childEnv({ CLAUDE_AGENT_SDK_CLIENT_APP: 'orio/0.1.0' }),
+      permissionMode: run.stage === 'plan' ? 'plan' : run.stage === 'execute' ? 'acceptEdits' : 'default',
+      includePartialMessages: true,
+      ...(run.stage === 'plan' ? { planModeInstructions: PLAN_INSTRUCTIONS } : {}),
+      systemPrompt: { type: 'preset', preset: 'claude_code', append: INSTRUCTIONS },
+      stderr: (data) => { errors = (errors + data).slice(-600) },
+      ...(run.ref ? { resume: run.ref } : {}),
+    }
+    const session = query({ prompt: prompt(), options })
+    const handle = { close: () => session.close() }
+    this.#running.add(handle)
+    // まず穏やかに中断を頼み、応じなければ止める
+    let timer: NodeJS.Timeout | undefined
+    const stop = () => { session.interrupt().catch(() => {}); timer = setTimeout(() => abort.abort(), 4000) }
+    signal.addEventListener('abort', stop)
+
+    const live = new Map<number, { key: string; text: string }>()
+    let message = ''
+    try {
+      for await (const event of session as AsyncIterable<Json>) {
+        if (event.session_id && event.type === 'system' && event.subtype === 'init') sink.ref(event.session_id)
+        if (event.type === 'stream_event' && !event.parent_tool_use_id) {
+          const e = event.event
+          if (e.type === 'message_start') { message = e.message.id; live.clear() }
+          else if (e.type === 'content_block_start' && e.content_block.type === 'text') live.set(e.index, { key: `${message}:${e.index}`, text: '' })
+          else if (e.type === 'content_block_start' && e.content_block.type === 'thinking') sink.activity('考えています')
+          else if (e.type === 'content_block_delta' && e.delta.type === 'text_delta') {
+            const block = live.get(e.index)
+            if (block) sink.text(block.key, (block.text += e.delta.text))
+          }
+        } else if (event.type === 'assistant' && !event.parent_tool_use_id) {
+          for (const block of event.message.content as Json[]) {
+            if (block.type === 'text') {
+              // 逐次表示で出し終えた文章は二重に出さない
+              if (![...live.values()].some((x) => x.text.trim() === block.text.trim())) sink.text(`${event.uuid}`, block.text)
+            } else if (block.type === 'tool_use' && !['ExitPlanMode', 'AskUserQuestion', 'TodoWrite', 'ToolSearch'].includes(block.name) && !isPlanDraft(block.input)) {
+              const { title, detail } = describe(folder, block.name, block.input)
+              sink.tool(block.id, { title, detail, status: 'running' })
+              sink.activity(title)
+            }
+          }
+        } else if (event.type === 'user' && Array.isArray(event.message?.content) && !event.parent_tool_use_id) {
+          for (const block of event.message.content as Json[]) {
+            if (block.type === 'tool_result') sink.tool(block.tool_use_id, { output: clip(plain(block.content)), status: block.is_error ? 'failed' : 'done' })
+          }
+        } else if (event.type === 'system' && event.subtype === 'compact_boundary') {
+          sink.notice('会話が長くなったため、Claudeがここまでの内容を要約しました。')
+        } else if (event.type === 'result') {
+          ended.resolve()
+          if (event.is_error && plan === null && !signal.aborted) throw new Error((event.errors?.join('\n') || event.result || 'Claude Codeの処理が失敗しました。') as string)
+          break
+        }
+      }
+    } catch (error) {
+      if (plan === null && !signal.aborted) throw errors.trim() && error instanceof Error ? new Error(`${error.message}\n${errors.trim()}`) : error
+    } finally {
+      clearTimeout(timer)
+      signal.removeEventListener('abort', stop)
+      ended.resolve()
+      session.close()
+      this.#running.delete(handle)
+    }
+    signal.throwIfAborted()
+    return { plan }
+  }
+
+  close() { for (const x of [...this.#running]) x.close() }
+}

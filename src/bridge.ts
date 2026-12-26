@@ -1,0 +1,32 @@
+import type { HubApi, HubEvent, PhoneState } from './shared.ts'
+
+/** パソコンの画面だけが使う機能。スマホには出さない */
+export interface ShellApi {
+  pickFolder(): string | null
+  openInEditor(folder: string, file?: string): void
+  openLink(url: string): void
+  titleBar(color: string, symbol: string): void
+  startFolder(): string | null
+  termStart(folder: string, cols: number, rows: number): string
+  termWrite(id: string, data: string): void
+  termResize(id: string, cols: number, rows: number): void
+  phoneState(): Promise<PhoneState>
+  phoneEnable(): Promise<void>
+  phoneDisable(): Promise<void>
+  /** 登録用の番号と、それを読み取るQRコードの画像 */
+  phonePair(): Promise<{ code: string; until: number; qr: string }>
+  phoneForget(id: string): void
+}
+
+type Async<T> = { [K in keyof T]: T[K] extends (...args: infer A) => infer R ? (...args: A) => Promise<Awaited<R>> : never }
+export type Reply = { ok: true; value: unknown } | { ok: false; error: string }
+export interface Bridge {
+  invoke(target: 'hub' | 'shell', method: string, args: unknown[]): Promise<Reply>
+  onEvent(listener: (event: HubEvent) => void): void
+  onOpenFolder(listener: (folder: string) => void): void
+  /** data が null なら終了した */
+  onTerminal(listener: (id: string, data: string | null) => void): () => void
+  pathOf(file: File): string
+}
+export type Hub = Async<HubApi>
+export type Shell = Async<ShellApi>

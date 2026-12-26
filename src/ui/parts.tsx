@@ -1,0 +1,133 @@
+import DOMPurify from 'dompurify'
+import { marked } from 'marked'
+import type { ComponentChildren } from 'preact'
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks'
+import type { ApprovalItem, Item, PlanItem, QuestionItem, ToolItem } from '../shared.ts'
+import { hub, phone } from './api.ts'
+
+const ICONS = {
+  work: 'M4 5h16v11H9l-5 4z', files: 'M3 6h6l2 2h10v11H3z', plus: 'M12 5v14M5 12h14', x: 'M6 6l12 12M18 6L6 18', up: 'M12 19V5M6 11l6-6 6 6',
+  stop: 'M7 7h10v10H7z', trash: 'M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13', code: 'M9 7l-5 5 5 5M15 7l5 5-5 5', swap: 'M4 8h14l-4-4M20 16H6l4 4',
+  palette: 'M12 3a9 9 0 1 0 0 18c2 0 2-2 1-3s0-3 2-3h3a3 3 0 0 0 3-3c0-5-4-9-9-9zM7.5 11v.01M11 7.5v.01M15.5 8.5v.01', back: 'M15 5l-7 7 7 7', changes: 'M7 4v12M3 12l4 4 4-4M17 20V8M13 12l4-4 4 4', term: 'M4 5h16v14H4zM7 9l3 3-3 3M12 15h5', phone: 'M8 3h8v18H8zM11 18h2',
+}
+export const Icon = ({ name }: { name: keyof typeof ICONS }) => <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d={ICONS[name]} /></svg>
+
+export function Markdown({ text, onLink }: { text: string; onLink(href: string): void }) {
+  const html = useMemo(() => DOMPurify.sanitize(marked.parse(text, { async: false, breaks: true, gfm: true }), { FORBID_TAGS: ['style', 'form', 'input', 'button'], FORBID_ATTR: ['style', 'id', 'class'] }), [text])
+  return <div class="md" onClick={(e) => {
+    const link = (e.target as Element).closest('a')
+    if (link) { e.preventDefault(); onLink(link.getAttribute('href') ?? '') }
+  }} dangerouslySetInnerHTML={{ __html: html }} />
+}
+
+export function Dialog({ kind, onClose, children, label }: { kind?: string; onClose(): void; children: ComponentChildren; label: string }) {
+  const ref = useRef<HTMLDialogElement>(null)
+  useEffect(() => { ref.current!.showModal() }, [])
+  return <dialog ref={ref} class={kind} aria-label={label} onClose={onClose} onClick={(e) => { if (e.target === ref.current) ref.current!.close() }}>{children}</dialog>
+}
+
+export function StoredImage({ session, name, onOpen }: { session: string; name: string; onOpen(url: string): void }) {
+  const [url, setUrl] = useState('')
+  useEffect(() => { hub.image(session, name).then(setUrl, () => setUrl('')) }, [session, name])
+  return <div class="shot"><button aria-label="画像を大きく見る" onClick={() => url && onOpen(url)}>{url && <img src={url} alt="貼り付けた画像" />}</button></div>
+}
+
+const Code = ({ text }: { text: string }) => (
+  <pre class="code">{text.split('\n').map((line, i) => <span key={i} class={/^\+(?!\+\+)/.test(line) ? 'add' : /^-(?!--)/.test(line) ? 'del' : ''}>{line}{'\n'}</span>)}</pre>
+)
+
+function Tool({ item }: { item: ToolItem }) {
+  const mark = { running: '…', done: '', failed: '失敗', declined: '不許可' }[item.status]
+  return (
+    <details class="tool">
+      <summary><b>{item.title}</b><code>{item.detail.split('\n')[0]}</code>{mark && <span class={item.status === 'running' ? '' : 'bad'}>{mark}</span>}</summary>
+      {item.detail && <Code text={item.detail} />}
+      {item.output && <Code text={item.output} />}
+      {!item.detail && !item.output && <p>表示する内容はありません。</p>}
+    </details>
+  )
+}
+
+function Plan({ item, busy, act, onRevise, onLink }: { item: PlanItem; onLink(href: string): void; busy: boolean; act: Act; onRevise(): void }) {
+  return (
+    <section class={`card ${item.status === 'waiting' ? 'open' : ''}`}>
+      <h2>計画</h2>
+      <Markdown text={item.text} onLink={onLink} />
+      {item.status === 'waiting'
+        ? <div class="acts"><button class="go" disabled={busy} onClick={() => act((id) => hub.approvePlan(id, item.id))}>進めてもらう</button><button class="sub" onClick={onRevise}>直してほしい</button></div>
+        : <p class="acts done">{item.status === 'approved' ? '了承しました' : '実行していません'}</p>}
+    </section>
+  )
+}
+
+function Approval({ item, act }: { item: ApprovalItem; act: Act }) {
+  const { outside, destructive } = item.risk
+  const [sure, setSure] = useState(false)
+  // 離れた場所からは状況が見えにくいので、フォルダーの外に触れるものも二度確かめる
+  const careful = destructive || (phone && outside.length > 0)
+  const answer = (decision: 'once' | 'session' | 'no') => act((id) => hub.resolveApproval(id, item.id, decision))
+  return (
+    <section class={`card ${item.status === 'waiting' ? 'open' : ''}`}>
+      <h2>{item.title}{item.status === 'waiting' && '：許可しますか？'}</h2>
+      {item.reason && <p class="why">{item.reason}</p>}
+      {item.detail && <Code text={item.detail} />}
+      {outside.length > 0 && <div class="warn"><b>開いているフォルダーの外に触れます</b>{outside.join('、')}</div>}
+      {destructive && <div class="warn"><b>元に戻しにくい操作です</b>消す、または上書きする操作が含まれています。</div>}
+      {item.status !== 'waiting' ? <p class="acts done">{{ approved: '許可しました', declined: '許可しませんでした', closed: '答える前に終わりました' }[item.status]}</p>
+        : (
+          <div class="acts">
+            {careful && !sure
+              ? <button class="go" onClick={() => setSure(true)}>内容を確かめて許可へ進む</button>
+              : <button class="go" onClick={() => answer('once')}>{careful ? '本当に許可する' : '許可する'}</button>}
+            {item.canRemember && !destructive && !outside.length && <button class="sub" onClick={() => answer('session')}>今回の作業中は許可</button>}
+            <button class="sub" onClick={() => answer('no')}>許可しない</button>
+          </div>
+        )}
+    </section>
+  )
+}
+
+function Ask({ item, act }: { item: QuestionItem; act: Act }) {
+  const [picked, setPicked] = useState<Record<string, string[]>>({})
+  const [free, setFree] = useState<Record<string, string>>({})
+  const answers = Object.fromEntries(item.questions.map((q) => {
+    const own = free[q.id]?.trim()
+    return [q.id, q.multiple ? [...(picked[q.id] ?? []), ...(own ? [own] : [])] : own ? [own] : (picked[q.id] ?? [])]
+  }))
+  if (item.status !== 'waiting') {
+    return <section class="card">{item.questions.map((q) => <div class="q" key={q.id}><h2>{q.question}</h2><p class="done">{item.answers[q.id]?.join('、') || '答えていません'}</p></div>)}</section>
+  }
+  return (
+    <section class="card open">
+      {item.questions.map((q) => (
+        <div class="q" key={q.id}>
+          <h2>{q.question}</h2>
+          {q.options.map((o) => {
+            const on = (picked[q.id] ?? []).includes(o.label)
+            return (
+              <button key={o.label} class="opt" aria-pressed={on} onClick={() => {
+                const before = picked[q.id] ?? []
+                setPicked({ ...picked, [q.id]: on ? before.filter((x) => x !== o.label) : q.multiple ? [...before, o.label] : [o.label] })
+              }}>{o.label}{o.description && <small>{o.description}</small>}</button>
+            )
+          })}
+          <input aria-label={`${q.question} 自分の言葉で答える`} placeholder="自分の言葉で答える" value={free[q.id] ?? ''} onInput={(e) => setFree({ ...free, [q.id]: e.currentTarget.value })} />
+        </div>
+      ))}
+      <div class="acts"><button class="go" disabled={!Object.values(answers).every((x) => x.length)} onClick={() => act((id) => hub.answerQuestion(id, item.id, answers))}>答える</button></div>
+    </section>
+  )
+}
+
+export type Act = (run: (session: string) => Promise<unknown>) => void
+export function ItemView({ item, session, busy, act, onImage, onRevise, onLink }: { item: Item; onLink(href: string): void; session: string; busy: boolean; act: Act; onImage(url: string): void; onRevise(): void }) {
+  switch (item.type) {
+    case 'user': return <div class="me">{item.images.length > 0 && <div class="shots">{item.images.map((x) => <StoredImage key={x} session={session} name={x} onOpen={onImage} />)}</div>}{item.text}</div>
+    case 'text': return <Markdown text={item.text} onLink={onLink} />
+    case 'tool': return <Tool item={item} />
+    case 'plan': return <Plan item={item} busy={busy} act={act} onRevise={onRevise} onLink={onLink} />
+    case 'approval': return <Approval item={item} act={act} />
+    case 'question': return <Ask item={item} act={act} />
+    case 'notice': return <p class={`note ${item.level}`}>{item.text}</p>
+  }
+}
