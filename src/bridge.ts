@@ -6,6 +6,8 @@ export interface ShellApi {
   openInEditor(folder: string, file?: string): void
   openLink(url: string): void
   titleBar(color: string, symbol: string): void
+  /** 画面全体の大きさを変え、変えたあとの倍率を返す。now は変えずに今の倍率だけを返す */
+  zoom(to: 'in' | 'out' | 'reset' | 'now'): number
   startFolder(): string | null
   termStart(folder: string, cols: number, rows: number): string
   termWrite(id: string, data: string): void

@@ -85,7 +85,7 @@ function App() {
   const [current, setCurrent] = useState<Session | null>(null)
   const [tab, setTab] = useState<'work' | 'files' | 'changes'>('work')
   const [drafts, setDrafts] = useState<Record<string, DraftBox>>({})
-  const [dialog, setDialog] = useState<'find' | 'colors' | 'delete' | 'phone' | null>(null)
+  const [dialog, setDialog] = useState<'find' | 'settings' | 'delete' | 'phone' | null>(null)
   const [picture, setPicture] = useState('')
   const [toast, setToast] = useState('')
   const [dropping, setDropping] = useState(false)
@@ -123,6 +123,40 @@ function App() {
     const timer = setTimeout(() => setToast(''), 6000)
     return () => clearTimeout(timer)
   }, [toast])
+
+  // ---------------------------------------------------------------- 表示の大きさ
+
+  const [scale, setScale] = useState(1)
+  const zoom = useCallback((to: 'in' | 'out' | 'reset') => { shell.zoom(to).then((x) => { setScale(x); setToast(`表示の大きさ ${Math.round(x * 100)}%`) }, fail) }, [])
+  useEffect(() => {
+    if (phone) return
+    shell.zoom('now').then(setScale, fail)
+    // ターミナルの中でも効くように、先に受け取る
+    const press = (event: KeyboardEvent) => {
+      if (!event.ctrlKey || event.altKey || event.metaKey) return
+      // 日本語配列では「+」が「;」のキーにあり、「=」は「-」のキーにある
+      const to = event.key === '0' ? 'reset' : event.key === '-' || event.key === '_' || event.code === 'Minus' ? 'out' : ['+', '=', ';'].includes(event.key) ? 'in' : null
+      if (!to) return
+      event.preventDefault()
+      event.stopPropagation()
+      zoom(to)
+    }
+    let turned = 0
+    const wheel = (event: WheelEvent) => {
+      if (!event.ctrlKey) return
+      event.preventDefault()
+      event.stopPropagation()
+      // タッチパッドでは細かく届くので、ある程度たまってから1段変える
+      if (turned * event.deltaY < 0) turned = 0
+      turned += event.deltaY
+      if (Math.abs(turned) < 50) return
+      zoom(turned < 0 ? 'in' : 'out')
+      turned = 0
+    }
+    window.addEventListener('keydown', press, true)
+    window.addEventListener('wheel', wheel, { capture: true, passive: false })
+    return () => { window.removeEventListener('keydown', press, true); window.removeEventListener('wheel', wheel, true) }
+  }, [])
 
   // ---------------------------------------------------------------- 開く
 
@@ -368,7 +402,8 @@ function App() {
     { label: 'フォルダーを開く', note: 'Ctrl+O', run: pick },
     ...(folder ? [{ label: 'ターミナル', note: 'Ctrl+J', run: toggleTerm }, { label: 'コミットの履歴', note: '', run: () => { setGraph(true); setShown(null) } }] : []),
     { label: 'スマホ連携', note: '', run: () => setDialog('phone') },
-    { label: '配色を選ぶ', note: '', run: () => setDialog('colors') },
+    { label: '表示を大きくする', note: 'Ctrl++', run: () => zoom('in') }, { label: '表示を小さくする', note: 'Ctrl+-', run: () => zoom('out') }, { label: '表示を元の大きさに戻す', note: 'Ctrl+0', run: () => zoom('reset') },
+    { label: '設定', note: '配色・表示の大きさ', run: () => setDialog('settings') },
     ...sessions.map((x) => ({ label: x.title, note: base(x.folder), run: () => { void openSession(x) } })),
     ...app.settings.recent.map((x) => ({ label: base(x), note: 'フォルダー', run: () => { void openFolder(x) } })),
   ]
@@ -401,7 +436,7 @@ function App() {
             <button aria-pressed={graph} onClick={toggleGraph}><Icon name="history" />履歴</button>
             {!phone && <><button class="end" title="Ctrl+J" aria-pressed={termOpen} onClick={toggleTerm}><Icon name="term" /><small>ターミナル</small></button>
               <button onClick={() => setDialog('phone')}><Icon name="phone" />スマホ</button></>}
-            <button onClick={() => setDialog('colors')}><Icon name="palette" />配色</button>
+            <button onClick={() => setDialog('settings')}><Icon name="settings" />設定</button>
           </nav>
           <aside class="list">
             <div class="where"><b title={folder}>{base(folder)}</b>
@@ -481,7 +516,11 @@ function App() {
         </div>
       )}
       {dialog === 'find' && <Finder commands={commands} onClose={() => closed('find')} />}
-      {dialog === 'colors' && <Dialog label="配色" onClose={() => closed('colors')}><h2>配色</h2><div class="pals">{(Object.keys(PALETTES) as Palette[]).map((x) => (
+      {dialog === 'settings' && <Dialog label="設定" onClose={() => closed('settings')}>
+        <div class="top"><h2>設定</h2><button class="icon" aria-label="閉じる" title="閉じる" onClick={() => setDialog(null)}><Icon name="x" /></button></div>
+        {!phone && <><h3>表示の大きさ</h3><div class="size"><button class="sub" aria-label="小さくする" onClick={() => zoom('out')}>−</button><output>{Math.round(scale * 100)}%</output><button class="sub" aria-label="大きくする" onClick={() => zoom('in')}>＋</button><button class="sub" disabled={scale === 1} onClick={() => zoom('reset')}>元に戻す</button></div>
+          <p class="lead">Ctrlを押しながら、＋、−、スクロールでも変えられます。</p></>}
+        <h3>配色</h3><div class="pals">{(Object.keys(PALETTES) as Palette[]).map((x) => (
         <button key={x} aria-pressed={x === palette} onClick={() => hub.setSettings({ palette: x }).catch(fail)}><i class="sw" style={{ background: `linear-gradient(90deg,${PALETTES[x].colors[0]} 50%,${PALETTES[x].colors[1]} 50%)` }} />{PALETTES[x].label}</button>
       ))}</div></Dialog>}
       {dialog === 'phone' && <Dialog label="スマホ連携" onClose={() => closed('phone')}><PhoneSettings onError={fail} /></Dialog>}

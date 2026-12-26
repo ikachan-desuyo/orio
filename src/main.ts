@@ -32,6 +32,18 @@ function findEditor(): string | null {
   return places.map((x) => path.join(x, 'Code.exe')).find((x) => fs.existsSync(x)) ?? null
 }
 
+/** 選べる表示の大きさ */
+const ZOOMS = [0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3]
+const BAR = 44
+let zoom = 1
+const viewFile = () => path.join(app.getPath('userData'), 'view.json')
+function loadZoom() {
+  try {
+    const saved = JSON.parse(fs.readFileSync(viewFile(), 'utf8')).zoom
+    if (ZOOMS.includes(saved)) zoom = saved
+  } catch { /* まだ変えたことがない */ }
+}
+
 let window: BrowserWindow | null = null
 let hub: Hub
 let phone: PhoneServer
@@ -57,7 +69,19 @@ const shellApi: ShellApi = {
   openLink(url) {
     if (/^https?:\/\//i.test(url)) void shell.openExternal(url)
   },
-  titleBar(color, symbol) { window?.setTitleBarOverlay({ color, symbolColor: symbol, height: 44 }) },
+  titleBar(color, symbol) { window?.setTitleBarOverlay({ color, symbolColor: symbol, height: Math.round(BAR * zoom) }) },
+  zoom(to) {
+    if (to === 'now') return zoom
+    const at = ZOOMS.indexOf(zoom)
+    const next = to === 'reset' ? 1 : ZOOMS[Math.min(ZOOMS.length - 1, Math.max(0, at + (to === 'in' ? 1 : -1)))]!
+    if (next === zoom) return zoom
+    zoom = next
+    window?.webContents.setZoomFactor(zoom)
+    // 窓の右上のボタンの高さも、画面の帯に合わせる
+    window?.setTitleBarOverlay({ height: Math.round(BAR * zoom) })
+    fs.writeFileSync(viewFile(), JSON.stringify({ zoom }))
+    return zoom
+  },
   termStart: (folder, cols, rows) => {
     if (!hub.state().settings.recent.includes(folder)) throw new Error('開いていないフォルダーです。')
     return terminals.start(folder, cols, rows)
@@ -127,12 +151,13 @@ function createWindow() {
   window = new BrowserWindow({
     width: 1280, height: 820, minWidth: 720, minHeight: 480, backgroundColor: '#121515', show: false,
     title: 'Orio', icon: path.join(__dirname, 'icon.png'),
-    titleBarStyle: 'hidden', titleBarOverlay: { color: '#181b1b', symbolColor: '#ececec', height: 44 },
-    webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false },
+    titleBarStyle: 'hidden', titleBarOverlay: { color: '#181b1b', symbolColor: '#ececec', height: Math.round(BAR * zoom) },
+    webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false, zoomFactor: zoom },
   })
   const page = window.webContents
   // AIの返答に含まれるリンクで、アプリの画面そのものが別のページに変わらないようにする
   page.setWindowOpenHandler(({ url }) => { shellApi.openLink(url); return { action: 'deny' } })
+  page.on('did-finish-load', () => page.setZoomFactor(zoom))
   page.on('will-navigate', (event) => event.preventDefault())
   page.session.setPermissionRequestHandler((_, permission, done) => done(permission === 'clipboard-sanitized-write'))
   // 確認用に別の保存先で動かすときは、使っている窓から入力を奪わない
@@ -207,6 +232,7 @@ if (!app.requestSingleInstanceLock({ folder: startFolder })) {
         return { ok: false, error: error instanceof Error ? error.message : String(error) }
       }
     })
+    loadZoom()
     createWindow()
   })
 }
