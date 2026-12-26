@@ -7,7 +7,7 @@ import * as webpush from 'web-push'
 import type { HubEvent, PhoneDevice, PushState } from '../shared.ts'
 import type { Hub } from './hub.ts'
 
-// Voice Bridge と同じPC名で動き、Cookieはポートが違っても共有されるので、名前を分ける
+// 同じPC名で動くほかのアプリとCookieが混ざらないように（Cookieはポートが違っても共有される）、Orio専用の名前にする
 const COOKIE = 'orio_device'
 const MAX_BODY = 60_000_000
 const PAIR_MINUTES = 10

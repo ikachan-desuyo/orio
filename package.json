@@ -2,19 +2,61 @@
   "name": "orio",
   "version": "0.1.0",
   "private": true,
-  "description": "複数のAIサービスを1つの画面で使う、自分用のWindowsアプリ",
+  "description": "複数のAIサービスを1つの画面で使うためのWindowsアプリ",
+  "author": "ikachan-desuyo",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ikachan-desuyo/orio.git"
+  },
   "main": "dist/main.cjs",
   "scripts": {
     "build": "node build.mjs",
     "check": "tsc --noEmit",
     "test": "node build.mjs && node --test --test-timeout=60000 --test-force-exit \"test/**/*.test.mjs\"",
-    "start": "node build.mjs && electron ."
+    "start": "node build.mjs && electron .",
+    "dist": "node build.mjs && electron-builder --win --x64 --publish never"
+  },
+  "build": {
+    "appId": "orio",
+    "productName": "Orio",
+    "copyright": "ikachan-desuyo",
+    "directories": { "output": "release" },
+    "files": [
+      "package.json",
+      "dist/main.cjs",
+      "dist/preload.cjs",
+      "dist/icon.png",
+      "dist/ui/**/*",
+      "!node_modules/@anthropic-ai/claude-agent-sdk-*${/*}",
+      "!node_modules/node-pty/{build,deps,src,scripts,third_party,typings}${/*}",
+      "!node_modules/node-pty/binding.gyp",
+      "!node_modules/node-pty/prebuilds/{darwin-arm64,darwin-x64,win32-arm64}${/*}",
+      "!**/*.{pdb,map}"
+    ],
+    "asarUnpack": ["node_modules/node-pty/**/*"],
+    "npmRebuild": false,
+    "win": {
+      "icon": "src/icon.png",
+      "artifactName": "Orio-${version}-win-${arch}.${ext}",
+      "target": [{ "target": "nsis", "arch": ["x64"] }, { "target": "zip", "arch": ["x64"] }]
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "installerLanguages": ["ja_JP"],
+      "language": "1041",
+      "shortcutName": "Orio",
+      "artifactName": "Orio-Setup-${version}.${ext}"
+    }
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
     "@types/qrcode": "^1.5.6",
     "@types/web-push": "^3.6.4",
     "electron": "^45.8.2",
+    "electron-builder": "^26.18.0",
     "esbuild": "^0.28.2",
     "typescript": "^7.1.2"
   },

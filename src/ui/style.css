@@ -276,8 +276,12 @@ select.chip{background:var(--pane);cursor:pointer}select.chip option{background:
 .thumb .put{position:absolute;right:4px;bottom:4px;padding:2px 8px;border-radius:5px;background:var(--pane);font-size:12px;opacity:0}.thumb:hover .put,.thumb .put:focus-visible,.phone .thumb .put{opacity:1}
 dialog.folders{width:min(560px,calc(100vw - 20px));padding:14px}.folders .at{display:flex;align-items:center;gap:6px}.folders .at b{overflow-wrap:anywhere;font-size:13px}.folders .warn{margin:8px 0}.places{height:min(46dvh,420px);overflow:auto;margin:8px 0;border-block:1px solid var(--line)}.places button{display:flex;align-items:center;gap:10px;width:100%;min-height:46px;padding:6px 8px;text-align:left}.places button:hover{background:var(--soft)}.places span{flex:1;overflow-wrap:anywhere}.places small{display:block;color:var(--mute)}.folders form input{width:100%;min-height:44px;padding:0 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg)}
 dialog:has(.form){max-height:92vh;overflow:auto}
-/* スマホで、どの画面にいても出す許可待ち */
+/* どの画面にいても出す許可待ち（スマホは浮かせ、PCは下で帯にする） */
 .waitbar{position:fixed;left:50%;transform:translateX(-50%);top:calc(6px + env(safe-area-inset-top));z-index:8;display:flex;align-items:center;gap:8px;min-height:44px;padding:0 16px;border:0;border-radius:22px;background:var(--ac);color:var(--on);font-weight:700;box-shadow:0 4px 18px #0007}.waitbar .dot{background:var(--on)}.waitbar span{font-weight:400;opacity:.85}
+/* PCでは、タイトルバーの下に一行の帯として置き、会話や一覧を隠さない */
+.app:not(.phone):has(>.waitbar){grid-template-rows:44px auto minmax(0,1fr)}
+.app:not(.phone)>.waitbar{position:static;transform:none;justify-content:center;min-height:30px;padding:0 12px;border-radius:0;box-shadow:none;font-size:13px}.app:not(.phone)>.waitbar span{text-decoration:underline}
+.app:not(.phone)>.waitbar:hover{filter:brightness(1.1)}.app:not(.phone):has(>.waitbar) .restarting{top:82px}
 dialog.waiting{width:min(560px,calc(100vw - 20px));max-height:92vh;overflow:auto;padding:14px}dialog.waiting .card{margin-top:12px}dialog.waiting .card.focus{box-shadow:0 0 0 2px var(--ac)}dialog.waiting .note{margin-top:8px}
 .card .task{display:flex;align-items:center;gap:6px;margin:0 0 6px;font-size:13px}.card .task small{color:var(--mute)}.card .task .th{width:8px;height:8px;border-radius:4px;flex:none}
 

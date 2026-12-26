@@ -5,6 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import http from 'node:http'
 import { after, test } from 'node:test'
+import { crc32 } from 'node:zlib'
 import { checkRule, childEnv, ClaudeAdapter, CodexAdapter, commandRisk, Desk, devCommand, GeminiAdapter, groupModels, Hub, isInside, isNoise, layout, loadTrust, movesFolder, Painter, PhoneServer, pickService, readableCommand, resolveTrust, searchPlaces, stripMark, takeLoras, tree, trusted, VeniceAdapter } from '../dist/core.mjs'
 
 const temp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'orio-test-')))
@@ -1286,6 +1287,8 @@ test('画像: ComfyUIとSD WebUIで作って保存し、AIからは許可を得�
   assert.equal(flow[6].inputs.text, 'good, lake'); assert.equal(flow[7].inputs.text, 'bad')
   assert.deepEqual([flow[3].inputs.seed, flow[5].inputs.width, flow[4].inputs.ckpt_name, flow[100].inputs.strength_model, flow[3].inputs.model[0]], [7, 1216, 'm1.safetensors', 0.5, '100'])
   assert.deepEqual([flow[5].inputs.height, flow[3].inputs.sampler_name, flow[3].inputs.scheduler], [832, 'euler_ancestral', 'normal'])
+  assert.deepEqual(flow[8].inputs.vae, ['4', 2])
+  assert.ok(!Object.values(flow).some((x) => x.class_type === 'VAELoader'))
   await assert.rejects(hub.draw(folder, { prompt: 'x', size: 'square', model: 'none' }), /ありません/)
   await assert.rejects(hub.draw(folder, { prompt: '', size: 'square' }), /書いて/)
   assert.throws(() => hub.draw(root, { prompt: 'x', size: 'square' }), /開いていない/)
@@ -1303,6 +1306,7 @@ test('画像: ComfyUIとSD WebUIで作って保存し、AIからは許可を得�
   const moved = oldHub.state().settings.draw
   assert.deepEqual([moved.steps, moved.comfyFolder, moved.webuiFolder, 'webuiLauncher' in moved], [30, '', '', false])
   assert.deepEqual([moved.width, moved.height, moved.seed, moved.comfySampler, moved.comfyScheduler, moved.webuiSampler], [1024, 1024, null, 'euler_ancestral', 'normal', 'Euler a'])
+  assert.deepEqual([moved.vae, moved.webuiScheduler], ['', 'Automatic'])
 
   slow = true
   const late = hub.draw(folder, { prompt: 'x', size: 'square' })
@@ -1329,7 +1333,8 @@ test('画像: ComfyUIとSD WebUIで作って保存し、AIからは許可を得�
   const web = asked.at(-1)
   assert.deepEqual([web.width, web.height, web.seed, web.steps, web.cfg_scale, web.sampler_name], [888, 1160, 0, 32, 5.25, 'Heun'])
   assert.equal(web.override_settings.sd_model_checkpoint, 'm2.safetensors')
-  assert.ok(!('scheduler' in web))
+  assert.equal(web.scheduler, 'Automatic')
+  assert.ok(!('sd_vae' in web.override_settings))
   const random = await hub.draw(folder, { prompt: 'x', model: 'm1.safetensors', seed: null })
   assert.ok(random.seed > 0)
   assert.equal(asked.at(-1).seed, random.seed)
@@ -1369,7 +1374,10 @@ test('画像: ワークフローの入力判定、API候補と代替候補、不
     switch (request.url.split('?')[0]) {
       case '/system_stats': return json({}, comfyRunning ? 200 : 503)
       case '/object_info/KSampler': return json({ KSampler: { input: { required: { sampler_name: [['euler', 'euler', 'lcm']], scheduler: [['normal', 'beta']] } } } })
+      case '/object_info/VAELoader': return json({ VAELoader: { input: { required: { vae_name: [['from-comfy.safetensors']] } } } })
       case '/sdapi/v1/samplers': return webuiCandidates ? json([{ name: 'Euler a' }, { name: 'Restart' }, {}]) : json({}, 503)
+      case '/sdapi/v1/schedulers': return webuiCandidates ? json([{ name: 'automatic', label: 'Automatic' }, { name: 'beta', label: 'Beta' }]) : json({}, 503)
+      case '/sdapi/v1/sd-vae': return json([{ model_name: 'from-webui.pt' }])
       case '/prompt': {
         let body = ''
         for await (const part of request) body += part
@@ -1385,7 +1393,8 @@ test('画像: ワークフローの入力判定、API候補と代替候補、不
   const { hub, folder, root } = setup('draw-workflow', null, new Painter(path.join(temp, 'draw-workflow', 'log'), { comfy: url, webui: url }, []))
   hub.openFolder(folder)
   const state = await hub.drawState()
-  assert.deepEqual([state.choices.comfy.samplers, state.choices.comfy.schedulers, state.choices.webui.samplers, state.choices.webui.schedulers], [['euler', 'lcm'], ['normal', 'beta'], ['Euler a', 'Restart'], []])
+  assert.deepEqual([state.choices.comfy.samplers, state.choices.comfy.schedulers, state.choices.webui.samplers, state.choices.webui.schedulers], [['euler', 'lcm'], ['normal', 'beta'], ['Euler a', 'Restart'], ['Automatic', 'Beta']])
+  assert.deepEqual([state.vaes, state.choices.webui.vaes], [['from-comfy.safetensors'], ['from-webui.pt']])
   comfyRunning = false
   webuiCandidates = false
   const fallback = await hub.drawState()
@@ -1393,6 +1402,7 @@ test('画像: ワークフローの入力判定、API候補と代替候補、不
   assert.ok(fallback.choices.comfy.samplers.includes('euler_ancestral'))
   assert.ok(fallback.choices.comfy.schedulers.includes('karras'))
   assert.ok(fallback.choices.webui.samplers.includes('DDIM'))
+  assert.ok(fallback.choices.webui.schedulers.includes('SGM Uniform'))
   comfyRunning = true
 
   const workflow = path.join(root, 'flow.json')
@@ -1411,8 +1421,12 @@ test('画像: ワークフローの入力判定、API候補と代替候補、不
   const fixed = await hub.draw(folder, { prompt: 'x', cfg: 4.5, seed: 12 })
   assert.equal(fixed.seed, null)
   assert.deepEqual(submitted[1][1].inputs, { text: 'good, x', height: 1136, cfg: 4.5, seed: 42 })
+  assert.deepEqual(readDrawMetadata(path.join(folder, fixed.path)), {
+    engine: 'comfy', model: null, vae: null, sampler_name: null, scheduler: null, seed: null, steps: null, cfg: 4.5,
+    width: null, height: 1136, prompt: 'good, x', negative: null,
+  })
 
-  for (const [patch, error] of [[{ width: 801 }, /幅.*8の倍数/], [{ height: 2056 }, /高さ/], [{ width: '800' }, /幅/], [{ height: null }, /高さ/], [{ steps: 1.5 }, /ステップ数/], [{ cfg: NaN }, /CFG/], [{ seed: 4294967296 }, /シード/], [{ size: 'large' }, /大きさ/], [{ sampler_name: 1 }, /画像の指定/]]) {
+  for (const [patch, error] of [[{ width: 801 }, /幅.*8の倍数/], [{ height: 2056 }, /高さ/], [{ width: '800' }, /幅/], [{ height: null }, /高さ/], [{ steps: 1.5 }, /ステップ数/], [{ cfg: NaN }, /CFG/], [{ seed: 4294967296 }, /シード/], [{ size: 'large' }, /大きさ/], [{ sampler_name: 1 }, /画像の指定/], [{ vae: 1 }, /画像の指定/], [{ engine: 'other' }, /対応していない/]]) {
     await assert.rejects(hub.draw(folder, { prompt: 'x', ...patch }), error)
   }
   assert.throws(() => hub.setDraw({ width: 1000, height: 1 }), /高さ/)
@@ -1423,8 +1437,133 @@ test('画像: ワークフローの入力判定、API候補と代替候補、不
   await assert.rejects(hub.draw(folder, { prompt: 'x' }), /\{prompt\}/)
   hub.setDraw({ engine: 'webui' })
   assert.equal((await hub.drawState()).workflow, null)
-  await assert.rejects(hub.draw(folder, { prompt: 'x', scheduler: 'normal' }), /ComfyUI/)
   assert.equal(submitted.length, 2)
+})
+
+/** tEXtのCRCと、元のチャンクがすべて同じ順序・バイト列で残っていることを調べる */
+function readDrawMetadata(file, expected = Buffer.from(PNG, 'base64')) {
+  const data = fs.readFileSync(file)
+  const original = [data.subarray(0, 8)], recorded = []
+  for (let at = 8; at < data.length;) {
+    const size = data.readUInt32BE(at)
+    const end = at + 8 + size
+    assert.equal(data.readUInt32BE(end), crc32(data.subarray(at + 4, end)))
+    const text = data.toString('latin1', at + 8, end)
+    if (data.toString('ascii', at + 4, at + 8) === 'tEXt' && text.startsWith('Orio\0')) recorded.push(text.slice(5))
+    else original.push(data.subarray(at, end + 4))
+    at = end + 4
+  }
+  assert.deepEqual(Buffer.concat(original), expected)
+  assert.equal(recorded.length, 1)
+  return JSON.parse(recorded[0])
+}
+
+test('画像: generate_imageの既定値、VAE、エンジン切替、表記変換、PNG記録', async (t) => {
+  const comfy = [], webui = []
+  const png = Buffer.from(PNG, 'base64')
+  const text = Buffer.from('tEXtparameters\0existing metadata', 'ascii')
+  const chunk = Buffer.alloc(text.length + 8)
+  chunk.writeUInt32BE(text.length - 4, 0)
+  text.copy(chunk, 4)
+  chunk.writeUInt32BE(crc32(text), chunk.length - 4)
+  const image = Buffer.concat([png.subarray(0, -12), chunk, png.subarray(-12)])
+  const server = await serve(t, async (request, response) => {
+    const json = (value) => { response.setHeader('content-type', 'application/json'); response.end(JSON.stringify(value)) }
+    let body = ''
+    for await (const part of request) body += part
+    switch (request.url.split('?')[0]) {
+      case '/prompt': comfy.push(JSON.parse(body).prompt); return json({ prompt_id: 'p' })
+      case '/history/p': return json({ p: { status: { completed: true }, outputs: { 9: { images: [{ filename: 'a.png', type: 'temp' }] } } } })
+      case '/view': return response.end(image)
+      case '/sdapi/v1/txt2img': {
+        const sent = JSON.parse(body)
+        webui.push(sent)
+        const { prompt, negative_prompt, width, height, cfg_scale, steps, seed, sampler_name, scheduler, override_settings } = sent
+        const info = {
+          prompt, negative_prompt, width, height, cfg_scale, steps, seed, sampler_name,
+          sd_model_name: override_settings?.sd_model_checkpoint?.replace(/\.[^.]+$/, '') ?? 'active-model',
+          sd_vae_name: override_settings?.sd_vae ?? null,
+          ...(webui.length === 1 ? { extra_generation_params: { 'Schedule type': scheduler } } : { infotexts: [`fake\nSteps: ${steps}, Schedule type: ${scheduler}`] }),
+        }
+        return json({ images: [image.toString('base64')], info: JSON.stringify(info) })
+      }
+      default: return json({})
+    }
+  })
+  const url = `http://127.0.0.1:${server.address().port}`
+  const { hub, folder, root, make } = setup('draw-tool', null, new Painter(path.join(temp, 'draw-tool', 'log'), { comfy: url, webui: url }, []))
+  const comfyFolder = path.join(root, 'ComfyUI_windows_portable'), webuiFolder = path.join(root, 'stable-diffusion-webui')
+  const vae = 'sdxl_vae_fp16_fix.safetensors', webVae = 'webvae.pt', model = 'selected.safetensors'
+  for (const file of [
+    path.join(comfyFolder, 'python_embeded/python.exe'), path.join(comfyFolder, 'ComfyUI/main.py'),
+    path.join(comfyFolder, 'ComfyUI/models/checkpoints/first.safetensors'), path.join(comfyFolder, 'ComfyUI/models/checkpoints', model),
+    path.join(comfyFolder, 'ComfyUI/models/vae', vae), path.join(webuiFolder, 'venv/Scripts/python.exe'),
+    path.join(webuiFolder, 'launch.py'), path.join(webuiFolder, 'models/VAE/nested', webVae),
+  ]) {
+    fs.mkdirSync(path.dirname(file), { recursive: true })
+    fs.writeFileSync(file, '', 'utf8')
+  }
+  hub.openFolder(folder)
+  const metadata = (file) => readDrawMetadata(path.join(folder, file), image)
+  const defaults = { comfyFolder, webuiFolder, model, vae, width: 896, height: 1152, seed: 0, cfg: 6.75, steps: 25,
+    comfySampler: '  DPM++   2m  ', comfyScheduler: ' sgm  UNIFORM ', webuiSampler: 'dpm_2_ancestral', webuiScheduler: 'kl_optimal', quality: '高品質', negative: '文字' }
+  hub.setDraw(defaults)
+  const reloaded = make()
+  assert.deepEqual(reloaded.state().settings.draw, hub.state().settings.draw)
+  const { id } = reloaded.createSession(folder, 'codex', 'ask')
+  const use = async (name, input) => {
+    await reloaded.send(id, `道具:${name} ${JSON.stringify(input)}`)
+    if (name === 'generate_image') {
+      const item = await until(() => reloaded.getSession(id).items.find((x) => x.type === 'approval' && x.status === 'waiting'))
+      reloaded.resolveApproval(id, item.id, 'once')
+    }
+    return (await settled(reloaded, id)).items.at(-1).text
+  }
+  const state = await reloaded.drawState()
+  assert.deepEqual(state.vaes, [vae])
+  assert.deepEqual(state.choices.webui.vaes, [vae, webVae])
+  assert.match(await use('image_models', {}), /VAE:\n- sdxl_vae_fp16_fix\.safetensors/)
+  assert.match(await use('image_models', { engine: 'webui' }), /VAE:\n- sdxl_vae_fp16_fix\.safetensors\n- webvae\.pt/)
+
+  const prompt = '湖 🌲', finalPrompt = `高品質, ${prompt}`
+  const result = await use('generate_image', { prompt, path: 'default.png' })
+  assert.match(result, /default\.png.*\nComfyUI.*selected\.safetensors.*sdxl_vae_fp16_fix\.safetensors.*896×1152.*dpmpp_2m \/ sgm_uniform.*Steps 25.*CFG 6.75.*シード 0/)
+  const flow = comfy[0], sample = flow[3].inputs
+  assert.deepEqual(flow[10], { class_type: 'VAELoader', inputs: { vae_name: vae } })
+  assert.deepEqual(flow[8].inputs.vae, ['10', 0])
+  assert.deepEqual([flow[4].inputs.ckpt_name, flow[5].inputs.width, flow[5].inputs.height, flow[6].inputs.text, flow[7].inputs.text], [model, 896, 1152, finalPrompt, '文字'])
+  assert.deepEqual([sample.sampler_name, sample.scheduler, sample.steps, sample.cfg, sample.seed], ['dpmpp_2m', 'sgm_uniform', 25, 6.75, 0])
+  assert.deepEqual(metadata('default.png'), {
+    engine: 'comfy', model, vae, width: 896, height: 1152, sampler_name: 'dpmpp_2m', scheduler: 'sgm_uniform', steps: 25, cfg: 6.75, seed: 0, prompt: finalPrompt, negative: '文字',
+  })
+
+  const switched = await use('generate_image', { prompt, path: 'web.png', engine: 'webui', vae: webVae, sampler_name: ' DPMpp_2m ', scheduler: '  sgm_uniform ' })
+  assert.match(switched, /SD WebUI.*selected.*webvae\.pt.*DPM\+\+ 2M \/ SGM Uniform/)
+  assert.equal(reloaded.state().settings.draw.engine, 'comfy')
+  assert.equal(reloaded.state().settings.draw.vae, vae)
+  assert.deepEqual(webui[0].override_settings, { sd_model_checkpoint: model, sd_vae_overrides_per_model_preferences: true, sd_vae: webVae })
+  assert.equal(webui[0].override_settings_restore_afterwards, true)
+  assert.deepEqual([webui[0].sampler_name, webui[0].scheduler], ['DPM++ 2M', 'SGM Uniform'])
+  assert.deepEqual(metadata('web.png'), {
+    engine: 'webui', model: 'selected', vae: webVae, width: 896, height: 1152, sampler_name: 'DPM++ 2M', scheduler: 'SGM Uniform', steps: 25, cfg: 6.75, seed: 0, prompt: finalPrompt, negative: '文字',
+  })
+
+  await use('generate_image', { prompt, path: 'web-embedded.png', engine: 'webui', vae: '' })
+  assert.ok(!('sd_vae' in webui[1].override_settings))
+  assert.deepEqual([webui[1].sampler_name, webui[1].scheduler], ['DPM2 a', 'KL Optimal'])
+  assert.equal(metadata('web-embedded.png').vae, 'embedded')
+
+  assert.match(await use('change_settings', { image: { engine: 'webui', vae: webVae, size: 'portrait', width: 880, sampler_name: 'uni_pc', scheduler: 'ddim_uniform' } }), /設定を変えました/)
+  await use('generate_image', { prompt, path: 'web-default.png' })
+  assert.deepEqual([webui[2].width, webui[2].height, webui[2].sampler_name, webui[2].scheduler, webui[2].override_settings.sd_vae], [880, 1216, 'UniPC', 'DDIM', webVae])
+  assert.equal(metadata('web-default.png').scheduler, 'DDIM')
+
+  await use('generate_image', { prompt, path: 'comfy-embedded.png', engine: 'comfy', vae: '', size: 'landscape', height: 840, sampler_name: '  dPm 2  a ', scheduler: ' KARRAS ' })
+  assert.equal(reloaded.state().settings.draw.engine, 'webui')
+  assert.deepEqual(comfy[1][8].inputs.vae, ['4', 2])
+  assert.ok(!comfy[1][10])
+  assert.deepEqual([comfy[1][5].inputs.width, comfy[1][5].inputs.height, comfy[1][3].inputs.sampler_name, comfy[1][3].inputs.scheduler], [1216, 840, 'dpm_2_ancestral', 'karras'])
+  assert.equal(metadata('comfy-embedded.png').vae, 'embedded')
 })
 
 // ---------------------------------------------------------------- 任せる範囲

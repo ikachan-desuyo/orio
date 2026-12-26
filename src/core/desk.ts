@@ -12,6 +12,19 @@ const drawNumber = (name: DrawNumber, description: string) => {
   const { min, max, step } = DRAW_NUMBERS[name]
   return { type: step === 'any' ? 'number' : 'integer', minimum: min, maximum: max, ...(step === 8 && { multipleOf: step }), description }
 }
+const drawEngine = { type: 'string', enum: ['comfy', 'webui'], description: '使うソフト。省略すると画像の設定に従う' }
+const drawSize = { type: 'string', enum: ['portrait', 'square', 'landscape'], description: '縦長 832x1216、正方形 1024x1024、横長 1216x832' }
+const drawSeed = { ...drawNumber('seed', '同じ絵を作り直すときの番号。null でランダム、省略すると既定値'), type: ['integer', 'null'] }
+const sampling = {
+  sampler_name: text('サンプラー名。ComfyUIとSD WebUIで共通する候補は、どちらの表記でも指定できる'),
+  scheduler: text('スケジューラー名。ComfyUIとSD WebUIで共通する候補は、どちらの表記でも指定できる'),
+}
+export const IMAGE_SETTINGS = {
+  engine: drawEngine, model: text('image_models で分かる名前。空なら自動'), vae: text('image_models で分かるVAE名。空ならソフトの既定VAE'),
+  size: drawSize, width: drawNumber('width', '既定の幅'), height: drawNumber('height', '既定の高さ'), seed: drawSeed,
+  steps: drawNumber('steps', 'ステップ数'), cfg: drawNumber('cfg', '指示への忠実さ'), ...sampling,
+  quality: text('いつも付ける言葉'), negative: text('いつも避ける言葉'),
+}
 const SERVICE_IDS = Object.keys(SERVICES)
 const TASK = text('list_tasks で分かるタスクの番号')
 const LIGHT = { readOnlyHint: false, destructiveHint: false, openWorldHint: false }, HEAVY = { ...LIGHT, destructiveHint: true }
@@ -25,20 +38,20 @@ const TOOLS = [
   { name: 'manage_work', title: '作業を操作する', description: '作業（タスクのまとまり）の名前を変える（rename）、中のタスクをすべて止める（stop）、中のタスクごと消す（delete）。stop と delete は、ユーザーに確認が出ます。', inputSchema: { type: 'object', properties: { work: text('list_tasks で分かる作業の番号か名前。省くと今の作業'), action: { type: 'string', enum: ['rename', 'stop', 'delete'] }, title: text('rename のときの、新しい名前') }, required: ['action'] }, annotations: HEAVY },
   { name: 'show', title: '画面に出す', description: 'ユーザーのOrioの画面で、ファイル、差分、一覧などを開きます。ユーザーがこのタスクを見ているときだけ動きます。', inputSchema: { type: 'object', properties: { view: { type: 'string', enum: [...VIEWS], description: 'file: ファイルの中身、diff: 最後のコミットからの差分、history: コミットの履歴、work/files/changes/search/images: 左の一覧、task: ほかのタスクの会話、limits: 利用枠の残り、settings: 設定、keys: キー操作の一覧、terminal: ターミナル' }, path: text('file と diff のときの、フォルダーからの場所'), line: { type: 'integer', description: 'file のときの行' }, text: text('search のときの、探す文字'), task: text('task のときの番号') }, required: ['view'] }, annotations: LIGHT },
   { name: 'change_settings', title: 'Orioの設定を変える', description: '配色、表示の大きさ、画像の設定を変えます。変えるものだけを書きます。', inputSchema: { type: 'object', properties: { palette: { type: 'string', enum: ['shinryoku', 'budou', 'miru'], description: '深緑と鳥の子、葡萄と若草、海松と桃' }, zoom: { type: 'string', enum: ['in', 'out', 'reset'], description: '表示を大きく、小さく、元に戻す。ユーザーがPCでこのタスクを見ているときだけ動く' },
-    image: { type: 'object', description: '画像を作るときの設定', properties: { engine: { type: 'string', enum: ['comfy', 'webui'] }, model: text('image_models で分かる名前'), steps: { type: 'integer' }, cfg: { type: 'number' }, quality: text('いつも付ける言葉'), negative: text('いつも避ける言葉') } } } }, annotations: LIGHT },
+    image: { type: 'object', description: '画像を作るときの設定', properties: IMAGE_SETTINGS } } }, annotations: LIGHT },
   { name: 'list_models', title: 'モデルの一覧を見る', description: 'AIごとの、使えるモデルの番号と、選べる考える深さを返します。', inputSchema: { type: 'object', properties: { service: { type: 'string', enum: SERVICE_IDS } }, required: ['service'] }, annotations: { readOnlyHint: true } },
   { name: 'restart_orio', title: 'Orioを再起動する', description: 'Orioのアプリを再起動します。ユーザーに確認が出ます。すぐには止めず、この返答と、動いているほかのタスクがすべて終わってから再起動するので、呼んだら待たずに返答を終えてください。会話は残ります。Orio自身のソースを変えたあとなら、先にビルドを済ませてください。ユーザーに頼まれたときだけ使ってください。', inputSchema: { type: 'object', properties: {} }, annotations: HEAVY },
   { name: 'usage_limits', title: '利用枠の残りを見る', description: 'すべてのAIの、利用枠の残りと残高を返します。', inputSchema: { type: 'object', properties: {} }, annotations: { readOnlyHint: true } },
 ]
 const DRAW_TOOLS = [
-  { name: 'image_models', title: '画像のモデルを見る', description: 'このPCの中で画像を作るときに使える、モデルとLoRAの一覧を返します。', inputSchema: { type: 'object', properties: {} }, annotations: { readOnlyHint: true } },
-  { name: 'generate_image', title: '画像を作る', description: 'このPCの中のStable Diffusionで画像を1枚作り、開いているフォルダーにPNGで保存して、場所を返します。画像をチャットに表示するには、返された相対パスを使って ![画像の説明](generated_images/foo.png) の形で返してください。パスの空白や丸括弧などはURLエンコードしてください。料金はかかりません。初回は起動に1〜2分かかります。モデルはイラスト向けのSDXLで、文字を描くのは苦手です。', inputSchema: { type: 'object', properties: {
+  { name: 'image_models', title: '画像のモデルを見る', description: 'このPCの中で画像を作るときに使える、モデル・VAE・LoRAの一覧を返します。', inputSchema: { type: 'object', properties: { engine: drawEngine } }, annotations: { readOnlyHint: true } },
+  { name: 'generate_image', title: '画像を作る', description: 'このPCの中のStable Diffusionで画像を1枚作り、開いているフォルダーにPNGで保存して、場所と生成条件を返します。省略した条件には画像の設定の既定値を使います。画像をチャットに表示するには、返された相対パスを使って ![画像の説明](generated_images/foo.png) の形で返してください。パスの空白や丸括弧などはURLエンコードしてください。料金はかかりません。初回は起動に1〜2分かかります。モデルはイラスト向けのSDXLで、文字を描くのは苦手です。', inputSchema: { type: 'object', properties: {
     prompt: text('描きたいもの。英語のDanbooruタグをコンマで区切って書く（例: no humans, scenery, mountain, lake, sunrise）。画質の言葉は自動で付く。LoRAは <lora:名前:強さ>'),
-    negative: text('避けたいもの。省略できる'), size: { type: 'string', enum: ['portrait', 'square', 'landscape'], description: '縦長 832x1216、正方形 1024x1024、横長 1216x832。省略すると画像の設定の既定値' },
+    engine: drawEngine, negative: text('いつも避ける言葉に追加するもの'), size: drawSize,
     width: drawNumber('width', '幅。size や既定の幅を上書きする'), height: drawNumber('height', '高さ。size や既定の高さを上書きする'),
     path: text('保存する場所。フォルダーからの相対で、.png で終える。省略すると generated_images の中'), model: text('image_models で分かるモデルの名前。省略できる'),
-    seed: { ...drawNumber('seed', '同じ絵を作り直すときの番号。null でランダム、省略すると既定値'), type: ['integer', 'null'] },
-    steps: drawNumber('steps', 'ステップ数'), cfg: drawNumber('cfg', '指示への忠実さ'), sampler_name: text('使うソフトで選べるサンプラーの名前'), scheduler: text('ComfyUIのスケジューラーの名前'),
+    vae: text('image_models で分かるVAE名。省略すると画像の設定、空ならソフトの既定VAE'), seed: drawSeed,
+    steps: IMAGE_SETTINGS.steps, cfg: IMAGE_SETTINGS.cfg, ...sampling,
   }, required: ['prompt'] }, annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false } },
 ]
 export const DESK = 'orio'

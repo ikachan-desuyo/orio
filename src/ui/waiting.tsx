@@ -3,8 +3,8 @@ import type { PendingApproval } from '../shared.ts'
 import { Approval, Dialog, Icon } from './parts.tsx'
 
 /** どの画面にいても出す、許可待ちの知らせ */
-export function WaitingBar({ count, onOpen }: { count: number; onOpen(): void }) {
-  return <button class="waitbar" aria-live="polite" onClick={onOpen}><i class="dot" />許可待ち {count}件<span>確認する</span></button>
+export function WaitingBar({ label, onOpen }: { label: string; onOpen(): void }) {
+  return <button class="waitbar" aria-live="polite" onClick={onOpen}><i class="dot" />{label}<span>確認する</span></button>
 }
 
 /** すべてのタスクの許可待ち。会話を開かずに、ここで内容を見て答えられる */

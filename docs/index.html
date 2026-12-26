@@ -1,0 +1,828 @@
+<!doctype html>
+<html lang="ja" data-p="shinryoku">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#141e1d">
+  <meta name="description" content="Orio（オリオ）は、Codex・Claude Code・Gemini・GitHub Copilot・Muse Code・Veniceなどの複数AIを1つの画面に束ねて並行実行できるWindowsアプリです。">
+  <meta property="og:title" content="Orio — 複数のAIを1つの画面に束ねる、Windowsアプリ">
+  <meta property="og:description" content="画面だけを自作し、裏では公式ツールをそのまま動かす安心設計。複数AIの並行作業、Git差分、ローカル画像生成、Tailscaleスマホ連携を1つに。">
+  <meta property="og:type" content="website">
+  <link rel="icon" href="logo.svg" type="image/svg+xml">
+  <title>Orio — 複数のAIを1つの画面に束ねる、Windowsアプリ</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="wrap header-inner">
+      <a class="brand-link" href="#top" aria-label="Orio トップへ">
+        <img src="logo.svg" alt="" width="26" height="26">
+        <span class="wordmark" role="img" aria-label="Orio"><span aria-hidden="true">Or<span class="wi">ı</span>o</span></span>
+      </a>
+      <nav class="site-nav" aria-label="ページ内ナビゲーション">
+        <a href="#preview">画面見本</a>
+        <a href="#features">できること</a>
+        <a href="#services">対応AI</a>
+        <a href="#safety">安心設計</a>
+        <a href="#start">始め方</a>
+        <a class="nav-gh" href="https://github.com/ikachan-desuyo/orio" target="_blank" rel="noopener noreferrer">
+          <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 19c-4 1.5-4-2-6-2.5m12 5v-3.5c0-1 .1-1.4-.5-2 2.8-.3 5.5-1.4 5.5-6a4.6 4.6 0 0 0-1.3-3.2 4.2 4.2 0 0 0-.1-3.2s-1.1-.3-3.5 1.3a12.3 12.3 0 0 0-6.2 0C6.5 2.8 5.4 3.1 5.4 3.1a4.2 4.2 0 0 0-.1 3.2A4.6 4.6 0 0 0 4 9.5c0 4.6 2.7 5.7 5.5 6-.6.6-.6 1.2-.5 2V21"/></svg>
+          <span>GitHub</span>
+        </a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="top">
+    <!-- ヒーローセクション -->
+    <section class="hero">
+      <div class="wrap">
+        <div class="hero-top">
+          <img class="hero-logo" src="logo.svg" alt="Orio ロゴ" width="88" height="88">
+          <div>
+            <div class="hero-kicker">
+              <span class="wordmark hero-wm" role="img" aria-label="Orio"><span aria-hidden="true">Or<span class="wi">ı</span>o</span></span>
+              <span class="hero-etymology">One Room, Intelligence Orchestrated ／ 複数の糸を束ねる「織り」</span>
+            </div>
+            <h1>複数のAIを1つの画面に束ねる、Windowsアプリ</h1>
+            <p class="hero-lead">
+              Codex、Claude Code、Gemini、GitHub Copilot、Muse Code、Veniceを、ひとつの静かな作業場へ。
+              Orioは<strong>画面だけを自作し、裏ではインストール済みの公式ツールをそれぞれのログインのまま動かす</strong>設計です。
+              パスワードやログイン情報に触れず、複数のAIを並行して進められます。
+            </p>
+          </div>
+        </div>
+
+        <div class="download-panel" aria-label="ダウンロード">
+          <div class="download-grid">
+            <a class="dl-card primary" href="https://github.com/ikachan-desuyo/orio/releases/latest" target="_blank" rel="noopener noreferrer">
+              <div>
+                <span class="dl-badge">おすすめ・標準導入</span>
+                <h2>インストーラー版（.exe）</h2>
+                <p>ウィザードに沿って導入でき、スタートメニューやショートカットからすぐに起動できます。</p>
+              </div>
+              <span class="dl-arrow" aria-hidden="true">
+                <svg class="i" viewBox="0 0 24 24"><path d="M12 4v11M7 11l5 5 5-5M4 20h16"/></svg>
+              </span>
+            </a>
+
+            <a class="dl-card" href="https://github.com/ikachan-desuyo/orio/releases/latest" target="_blank" rel="noopener noreferrer">
+              <div>
+                <span class="dl-badge sub-badge">解凍してすぐ試せる</span>
+                <h2>実行ファイル ZIP 版（.zip）</h2>
+                <p>インストール不要。お好みのフォルダーに展開して実行ファイルを開くだけで使えます。</p>
+              </div>
+              <span class="dl-arrow" aria-hidden="true">
+                <svg class="i" viewBox="0 0 24 24"><path d="M12 4v11M7 11l5 5 5-5M4 20h16"/></svg>
+              </span>
+            </a>
+          </div>
+
+          <div class="hero-sublinks">
+            <a href="https://github.com/ikachan-desuyo/orio/releases/latest" target="_blank" rel="noopener noreferrer">
+              GitHub Releases（最新版一覧）
+            </a>
+            <a href="https://github.com/ikachan-desuyo/orio" target="_blank" rel="noopener noreferrer">
+              GitHub リポジトリ
+            </a>
+            <a href="https://github.com/ikachan-desuyo/orio#readme" target="_blank" rel="noopener noreferrer">
+              README・詳しい手順書
+            </a>
+            <span class="hero-meta-note">Windows 10 / 11 対応・MIT License</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 配色切り替え & 触れる画面見本 -->
+    <section id="preview" class="showcase" aria-labelledby="preview-heading">
+      <div class="wrap">
+        <div class="palette-bar">
+          <p id="preview-heading" class="palette-label">和色パレットを選ぶと、ページ全体と画面見本が切り替わります。</p>
+          <div class="palette-pills" role="group" aria-label="配色切り替え">
+            <button type="button" class="palette-pill" data-palette="budou" aria-pressed="false">
+              <span class="swatch" aria-hidden="true"><i style="background:#472232"></i><i style="background:#c8db7c"></i></span>
+              <span>葡萄と若草</span>
+            </button>
+            <button type="button" class="palette-pill" data-palette="shinryoku" aria-pressed="true">
+              <span class="swatch" aria-hidden="true"><i style="background:#17403b"></i><i style="background:#f3d9a0"></i></span>
+              <span>深緑と鳥の子</span>
+            </button>
+            <button type="button" class="palette-pill" data-palette="miru" aria-pressed="false">
+              <span class="swatch" aria-hidden="true"><i style="background:#3d401d"></i><i style="background:#f3a3b4"></i></span>
+              <span>海松と桃</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="app-window" aria-label="Orio 画面見本">
+          <!-- タイトルバー -->
+          <div class="win-bar">
+            <div class="win-brand">
+              <img src="logo.svg" alt="" width="22" height="22">
+              <span class="wordmark" aria-hidden="true">Or<span class="wi">ı</span>o</span>
+            </div>
+            <div class="win-cmd" aria-hidden="true">
+              <span>作業・ファイル・操作・文字を検索</span>
+              <kbd>Ctrl+K</kbd>
+            </div>
+            <div class="win-controls" aria-hidden="true">
+              <span>&#x2500;</span>
+              <span>&#x25a1;</span>
+              <span>&#x2715;</span>
+            </div>
+          </div>
+
+          <!-- 本体グリッド -->
+          <div class="win-body">
+            <!-- 左アイコンバー -->
+            <div class="win-rail" role="tablist" aria-label="画面見本のタブ">
+              <button type="button" class="rail-btn" role="tab" id="tab-work" data-tab="work" aria-selected="true" aria-controls="panel-work">
+                <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H9l-5 4z"/></svg>
+                <span>作業</span>
+              </button>
+              <button type="button" class="rail-btn" role="tab" id="tab-changes" data-tab="changes" aria-selected="false" aria-controls="panel-changes">
+                <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4v12M3 12l4 4 4-4M17 20V8M13 12l4-4 4 4"/></svg>
+                <span class="rail-badge" aria-label="変更4件">4</span>
+                <span>変更</span>
+              </button>
+              <button type="button" class="rail-btn" role="tab" id="tab-draw" data-tab="draw" aria-selected="false" aria-controls="panel-draw">
+                <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v14H4zM4 16l5-5 4 4 3-3 4 4M15 9v.01"/></svg>
+                <span>画像</span>
+              </button>
+              <button type="button" class="rail-btn" role="tab" id="tab-phone" data-tab="phone" aria-selected="false" aria-controls="panel-phone">
+                <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3h8v18H8zM11 18h2"/></svg>
+                <span>スマホ</span>
+              </button>
+              <div class="rail-spacer" aria-hidden="true"></div>
+              <div class="rail-btn rail-static" aria-hidden="true" title="履歴・ファイル・残量・設定も左バーから開けます">
+                <svg class="i" viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 17h3M11 17h9M15 5a2 2 0 1 0 0 4 2 2 0 0 0 0-4zM9 15a2 2 0 1 0 0 4 2 2 0 0 0 0-4z"/></svg>
+                <span>設定</span>
+              </div>
+            </div>
+
+            <!-- サイドバー -->
+            <aside class="win-side" aria-label="サイドバー見本">
+              <!-- 作業 サイドバー -->
+              <div class="tab-panel" data-side-panel="work">
+                <div class="side-head">
+                  <b>product-site</b>
+                  <small>作業一覧</small>
+                </div>
+                <div class="side-scroll">
+                  <div class="work-group-title">
+                    <span>公開ページの改善</span>
+                    <small>3件</small>
+                  </div>
+                  <div class="task-list" role="group" aria-label="タスクの切り替え">
+                    <button type="button" class="task-btn" data-task-select="lead" aria-pressed="true">
+                      <div class="task-btn-top">
+                        <span class="lead-tag">まとめ役</span>
+                        <b>全体進行と確認</b>
+                      </div>
+                      <div class="task-sub">
+                        <span class="th" style="background:var(--svc-claude)"></span>
+                        <span>Claude Code</span>
+                        <span class="status-run">連携中</span>
+                      </div>
+                    </button>
+                    <button type="button" class="task-btn" data-task-select="codex" aria-pressed="false">
+                      <div class="task-btn-top">
+                        <b>料金表の整理とテスト</b>
+                      </div>
+                      <div class="task-sub">
+                        <span class="th" style="background:var(--svc-codex)"></span>
+                        <span>Codex</span>
+                        <span class="status-run">実行中</span>
+                      </div>
+                    </button>
+                    <button type="button" class="task-btn" data-task-select="gemini" aria-pressed="false">
+                      <div class="task-btn-top">
+                        <b>スマホ幅の表示確認</b>
+                      </div>
+                      <div class="task-sub">
+                        <span class="th" style="background:var(--svc-gemini)"></span>
+                        <span>Gemini</span>
+                        <span>返答済み</span>
+                      </div>
+                    </button>
+                  </div>
+
+                  <div class="quota-box" aria-label="利用枠の残量見本">
+                    <div class="quota-head">
+                      <b>利用枠の残量</b>
+                      <span>確認しても減りません</span>
+                    </div>
+                    <div class="quota-row">
+                      <div class="quota-meta">
+                        <span class="quota-name"><span class="th" style="background:var(--svc-codex)"></span>Codex</span>
+                        <span>残り 78%</span>
+                      </div>
+                      <div class="quota-meter"><i style="width:78%"></i></div>
+                      <span class="quota-reset">リセットまで 約3時間</span>
+                    </div>
+                    <div class="quota-row low">
+                      <div class="quota-meta">
+                        <span class="quota-name"><span class="th" style="background:var(--svc-claude)"></span>Claude Code</span>
+                        <span>残り 34%</span>
+                      </div>
+                      <div class="quota-meter"><i style="width:34%"></i></div>
+                      <span class="quota-reset">リセットまで 約1時間</span>
+                    </div>
+                    <div class="quota-row">
+                      <div class="quota-meta">
+                        <span class="quota-name"><span class="th" style="background:var(--svc-gemini)"></span>Gemini</span>
+                        <span>残り 92%</span>
+                      </div>
+                      <div class="quota-meter"><i style="width:92%"></i></div>
+                      <span class="quota-reset">リセットまで 約5時間</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- 変更 サイドバー -->
+              <div class="tab-panel" data-side-panel="changes" hidden>
+                <div class="side-head">
+                  <b>変更されたファイル</b>
+                  <small>4件</small>
+                </div>
+                <div class="side-scroll" role="group" aria-label="変更ファイル一覧">
+                  <button type="button" class="change-item" data-diff-file="pricing" aria-pressed="true">
+                    <span class="change-name">pricing.ts</span>
+                    <span class="change-dir">src/components</span>
+                    <span class="change-letter" title="変更">M</span>
+                  </button>
+                  <button type="button" class="change-item" data-diff-file="layout" aria-pressed="false">
+                    <span class="change-name">layout.css</span>
+                    <span class="change-dir">src/styles</span>
+                    <span class="change-letter" title="変更">M</span>
+                  </button>
+                  <button type="button" class="change-item added" data-diff-file="test" aria-pressed="false">
+                    <span class="change-name">pricing.test.ts</span>
+                    <span class="change-dir">tests</span>
+                    <span class="change-letter" title="追加">A</span>
+                  </button>
+                  <button type="button" class="change-item deleted" data-diff-file="legacy" aria-pressed="false">
+                    <span class="change-name">legacy-banner.ts</span>
+                    <span class="change-dir">src/components</span>
+                    <span class="change-letter" title="削除">D</span>
+                  </button>
+                </div>
+              </div>
+
+              <!-- 画像 サイドバー -->
+              <div class="tab-panel" data-side-panel="draw" hidden>
+                <div class="side-head">
+                  <b>ローカル画像生成</b>
+                  <small>ComfyUI</small>
+                </div>
+                <div class="side-scroll">
+                  <div class="draw-form">
+                    <textarea class="draw-textarea" rows="3" aria-label="描きたいもの" readonly>quiet Japanese room at dusk, warm lantern light, cedar wood, rain outside</textarea>
+                    <div class="draw-seg" role="group" aria-label="比率プリセット">
+                      <button type="button" data-draw-preset="portrait" data-w="832" data-h="1216" aria-pressed="false">縦長</button>
+                      <button type="button" data-draw-preset="square" data-w="1024" data-h="1024" aria-pressed="false">正方形</button>
+                      <button type="button" data-draw-preset="landscape" data-w="1216" data-h="832" aria-pressed="true">横長</button>
+                    </div>
+                    <div class="draw-fields">
+                      <label>幅<input type="number" id="draw-width" value="1216" step="8" min="64" max="2048"></label>
+                      <label>高さ<input type="number" id="draw-height" value="832" step="8" min="64" max="2048"></label>
+                    </div>
+                    <details class="draw-details">
+                      <summary>詳細設定</summary>
+                      <div class="draw-fields">
+                        <label>モデル<select aria-label="モデル上書き"><option>既定（sdxl_base）</option><option>animagine_v4</option></select></label>
+                        <label>VAE<select aria-label="VAE"><option>モデル内蔵</option><option>sdxl_vae.safetensors</option></select></label>
+                        <label>サンプラー<select aria-label="サンプラー"><option>dpmpp_2m</option><option>euler</option></select></label>
+                        <label>スケジューラー<select aria-label="スケジューラー"><option>sgm_uniform</option><option>karras</option></select></label>
+                        <label>ステップ数<input type="number" value="24" min="1" max="80"></label>
+                        <label>CFG<input type="number" value="5.5" step="0.5" min="1" max="20"></label>
+                      </div>
+                    </details>
+                    <button type="button" class="draw-btn" id="draw-generate-btn">見本を切り替えて確認</button>
+                    <div class="draw-status">
+                      <span><i class="ok-dot"></i>ComfyUI 起動中</span>
+                      <span>SD WebUI 切替可</span>
+                    </div>
+                    <div class="draw-thumbs" role="group" aria-label="生成済みサムネイル">
+                      <button type="button" class="thumb-btn" data-art="0" aria-pressed="true" aria-label="夕暮れの茶室を表示"></button>
+                      <button type="button" class="thumb-btn" data-art="1" aria-pressed="false" aria-label="朝霧の湖畔を表示"></button>
+                      <button type="button" class="thumb-btn" data-art="2" aria-pressed="false" aria-label="月夜の庭園を表示"></button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- スマホ サイドバー -->
+              <div class="tab-panel" data-side-panel="phone" hidden>
+                <div class="side-head">
+                  <b>スマホ連携</b>
+                  <small>Tailscale</small>
+                </div>
+                <div class="side-scroll">
+                  <div class="phone-info-card">
+                    <div><strong style="color:var(--ok)">● 接続中</strong>（8443番中継）</div>
+                    <div class="url">https://my-pc.tailnet.ts.net:8443</div>
+                    <div class="qr-mini">
+                      <svg class="qr-box" viewBox="0 0 21 21" aria-hidden="true">
+                        <path fill="#171517" d="M0 0h7v7H0zM1 1v5h5V1zM2 2h3v3H2zM14 0h7v7h-7zM15 1v5h5V1zM16 2h3v3h-3zM0 14h7v7H0zM1 15v5h5v-5zM2 16h3v3H2zM9 1h2v2H9zM9 5h2v3H9zM12 3h1v4h-1zM8 9h3v2H8zM12 9h3v3h-3zM16 9h2v2h-2zM19 9h2v3h-2zM9 13h2v3H9zM12 14h3v2h-3zM16 13h3v3h-3zM9 18h4v3H9zM15 18h2v3h-2zM18 17h3v4h-3z"/>
+                      </svg>
+                      <div style="color:var(--mute);font-size:11.5px;line-height:1.5">
+                        同じTailscaleにつないだスマホでQRコードを読むだけで登録できます。
+                      </div>
+                    </div>
+                  </div>
+
+                  <div class="toggle-list" role="group" aria-label="スマホ通知の見本設定">
+                    <button type="button" class="toggle-row" data-phone-toggle="approval" aria-pressed="true">
+                      <span>許可待ちを通知</span>
+                      <span class="toggle-pill">オン</span>
+                    </button>
+                    <button type="button" class="toggle-row" data-phone-toggle="done" aria-pressed="false">
+                      <span>作業完了・確認待ち</span>
+                      <span class="toggle-pill off">オフ</span>
+                    </button>
+                  </div>
+                  <p style="margin-top:10px;font-size:11.5px;color:var(--mute);line-height:1.6">
+                    プッシュ通知にはタスク名やコードを送らず、「Orioで許可待ちがあります」などの定型文だけが届きます。
+                  </p>
+                </div>
+              </div>
+            </aside>
+
+            <!-- メイン画面 -->
+            <section class="win-main" aria-label="メイン画面見本">
+              <!-- 作業 メイン -->
+              <div class="tab-panel" id="panel-work" role="tabpanel" aria-labelledby="tab-work" data-main-panel="work">
+                <div class="main-head">
+                  <div class="main-title">
+                    <span class="th" id="work-head-color" style="background:var(--svc-claude)"></span>
+                    <span id="work-head-title">全体進行と確認</span>
+                  </div>
+                  <div class="main-meta" id="work-head-meta">Claude Code ・ 計画を確認</div>
+                </div>
+
+                <!-- タスク1: まとめ役 -->
+                <div class="feed" data-task-view="lead">
+                  <div class="msg-me">料金表の修正を Codex に、スマホ幅の表示確認を Gemini に並行でお願いして、結果をまとめてください。</div>
+
+                  <details class="msg-relay" open>
+                    <summary>
+                      <span class="th" style="background:var(--svc-gemini)"></span>
+                      <b>Gemini（スマホ幅の表示確認）からの返答</b>
+                      <span style="margin-left:auto">自動連携</span>
+                    </summary>
+                    <p>幅 375px で比較表が横にはみ出す箇所を特定しました。<code>layout.css</code> の固定幅指定を外して折り返す案を返しています（変更はせず調査のみ）。</p>
+                  </details>
+
+                  <details class="cmd-group" open>
+                    <summary>
+                      <svg class="i chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg>
+                      <b>コマンド実行 3件</b>
+                      <span class="tool-time running" data-live-timer="134" lang="en">Running 2m 14s</span>
+                    </summary>
+                    <div class="cmd-items">
+                      <div class="cmd-item">
+                        <code>git status --short</code>
+                        <span class="tool-time" lang="en">0s</span>
+                      </div>
+                      <div class="cmd-item">
+                        <code>npm run check:css</code>
+                        <span class="tool-time" lang="en">18s</span>
+                      </div>
+                      <div class="cmd-item">
+                        <code>npm test -- pricing.test.ts</code>
+                        <span class="tool-time running" data-live-timer="134" lang="en">Running 2m 14s</span>
+                      </div>
+                    </div>
+                  </details>
+
+                  <div class="msg-ai">
+                    <p>2つのタスクを並行で進めています。Gemini の調査結果が届き、現在 Codex がテスト実行中です。</p>
+                    <ul>
+                      <li><strong>Gemini</strong>：375px 幅のはみ出し原因を特定済み（<code>layout.css</code> の最小幅指定）</li>
+                      <li><strong>Codex</strong>：料金表コンポーネントを整理し、自動テストを実行中</li>
+                    </ul>
+                    <div class="pulse-line"><i class="dot"></i><span>Codex からの完了報告を待っています…</span></div>
+                  </div>
+                </div>
+
+                <!-- タスク2: Codex -->
+                <div class="feed" data-task-view="codex" hidden>
+                  <details class="msg-relay" open>
+                    <summary>
+                      <span class="th" style="background:var(--svc-claude)"></span>
+                      <b>まとめ役（全体進行と確認）からの伝言</b>
+                    </summary>
+                    <p>料金表の型整理とテスト追加を進めて、終わったら結果を返してください。</p>
+                  </details>
+
+                  <details class="cmd-group" open>
+                    <summary>
+                      <svg class="i chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg>
+                      <b>コマンド実行 2件</b>
+                      <span class="tool-time" lang="en">Longest 42s</span>
+                    </summary>
+                    <div class="cmd-items">
+                      <div class="cmd-item">
+                        <code>npx tsc --noEmit</code>
+                        <span class="tool-time" lang="en">11s</span>
+                      </div>
+                      <div class="cmd-item">
+                        <code>npm test -- pricing.test.ts</code>
+                        <span class="tool-time" lang="en">42s</span>
+                      </div>
+                    </div>
+                  </details>
+
+                  <div class="msg-ai">
+                    <p><code>src/components/pricing.ts</code> のプラン計算を整理し、境界値テストを <code>tests/pricing.test.ts</code> に追加しました。全 14 件のテストが通過しています。</p>
+                    <div class="relay-bar">完了後、まとめ役タスクへ自動で返答します。</div>
+                  </div>
+                </div>
+
+                <!-- タスク3: Gemini -->
+                <div class="feed" data-task-view="gemini" hidden>
+                  <details class="msg-relay" open>
+                    <summary>
+                      <span class="th" style="background:var(--svc-claude)"></span>
+                      <b>まとめ役（全体進行と確認）からの伝言</b>
+                      <span style="margin-left:auto">調査のみ</span>
+                    </summary>
+                    <p>スマホ幅（375px）で崩れている箇所を、ファイルを変更せずに調べて報告してください。</p>
+                  </details>
+
+                  <div class="msg-ai">
+                    <p>確認しました。計画段階からの依頼のため、ファイルは変更せず原因のみ報告します。</p>
+                    <ul>
+                      <li><code>src/styles/layout.css</code> 42行目の <code>min-width: 480px</code> が小画面で横スクロールを起こしています。</li>
+                      <li><code>min(100%, 480px)</code> に改めると、PC幅を保ったままスマホでも崩れません。</li>
+                    </ul>
+                    <div class="relay-bar">まとめ役へ返答を送信済みです。</div>
+                  </div>
+                </div>
+
+                <div class="composer" aria-hidden="true">
+                  <div class="composer-placeholder">メッセージを入力、または画像を貼り付け（Ctrl+V）</div>
+                  <div class="composer-row">
+                    <span class="ui-chip">モデル・考える深さ</span>
+                    <span class="ui-chip active">計画を確認</span>
+                    <span class="ui-chip">すぐ始める</span>
+                    <span class="ui-send">
+                      <svg class="i" style="width:15px;height:15px" viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></svg>
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              <!-- 変更 メイン -->
+              <div class="tab-panel" id="panel-changes" role="tabpanel" aria-labelledby="tab-changes" data-main-panel="changes" hidden>
+                <div class="main-head">
+                  <div class="main-title">
+                    <span id="diff-file-path">src/components/pricing.ts</span>
+                    <span class="diff-stats" id="diff-file-stats">
+                      <span class="ins">+6</span>
+                      <span class="del">-3</span>
+                    </span>
+                  </div>
+                  <div class="seg" role="group" aria-label="差分表示形式">
+                    <button type="button" data-diff-mode="split" aria-pressed="true">並べて</button>
+                    <button type="button" data-diff-mode="inline" aria-pressed="false">1列</button>
+                  </div>
+                </div>
+
+                <div class="diff-wrap">
+                  <div class="diff-cols" id="diff-cols-bar">
+                    <span>変更前（HEAD）</span>
+                    <span>変更後（作業ツリー）</span>
+                  </div>
+                  <div class="diff-code" id="diff-code-body" role="region" aria-label="差分表示"></div>
+                </div>
+
+                <div class="term-pane" aria-label="ターミナル出力見本">
+                  <div class="term-head">
+                    <span>ターミナル（PowerShell）</span>
+                    <span>Ctrl+J</span>
+                  </div>
+                  <div class="term-out"><span class="term-dim">PS C:\work\product-site&gt;</span> npm test
+<span class="term-ok">PASS</span> tests/pricing.test.ts (14 tests)
+<span class="term-ok">PASS</span> tests/layout.test.ts (8 tests)
+<span class="term-dim">Tests: 22 passed, 0 failed  •  Elapsed 1.84s</span></div>
+                </div>
+              </div>
+
+              <!-- 画像 メイン -->
+              <div class="tab-panel" id="panel-draw" role="tabpanel" aria-labelledby="tab-draw" data-main-panel="draw" hidden>
+                <div class="main-head">
+                  <div class="main-title">
+                    <span class="th" style="background:var(--svc-claude)"></span>
+                    <span>背景アートの試作</span>
+                  </div>
+                  <div class="main-meta">Claude Code ・ generate_image</div>
+                </div>
+                <div class="feed">
+                  <div class="msg-me">落ち着いた和の雰囲気に合う背景イラストを、ローカルの ComfyUI で1枚作ってください。</div>
+                  <details class="cmd-group">
+                    <summary>
+                      <svg class="i chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg>
+                      <b>画像を作成（ComfyUI）</b>
+                      <span class="tool-time" lang="en">14s</span>
+                    </summary>
+                    <div class="cmd-items">
+                      <div class="cmd-item">
+                        <code id="draw-tool-params">engine: comfy ・ 1216×832 ・ dpmpp_2m / sgm_uniform ・ steps 24</code>
+                      </div>
+                    </div>
+                  </details>
+                  <div class="msg-ai">
+                    <p>生成しました。画像は <code>generated_images/</code> に保存し、PNG メタデータに生成条件も記録しています。</p>
+                    <figure class="chat-image-card">
+                      <div class="chat-image-stage" id="draw-preview-stage"></div>
+                      <figcaption class="chat-image-meta">
+                        <span id="draw-preview-name">generated_images/dusk_tearoom_01.png</span>
+                        <span id="draw-preview-dim">1216 × 832 ・ ComfyUI</span>
+                      </figcaption>
+                    </figure>
+                  </div>
+                </div>
+              </div>
+
+              <!-- スマホ メイン -->
+              <div class="tab-panel" id="panel-phone" role="tabpanel" aria-labelledby="tab-phone" data-main-panel="phone" hidden>
+                <div class="main-head">
+                  <div class="main-title">
+                    <span>外出先からの確認・許可（スマホ画面イメージ）</span>
+                  </div>
+                  <div class="main-meta">Tailscale 経由</div>
+                </div>
+                <div class="phone-stage">
+                  <div class="phone-shell">
+                    <div class="phone-screen">
+                      <div class="phone-status">
+                        <span>18:42</span>
+                        <span>Tailscale ・ 5G</span>
+                      </div>
+                      <div class="phone-push">
+                        <img src="logo.svg" alt="" width="24" height="24">
+                        <div>
+                          <strong>Orio</strong>
+                          <small>Orioで許可待ちがあります</small>
+                        </div>
+                      </div>
+                      <div class="phone-waitbar" id="phone-waitbar">
+                        <i class="dot"></i>
+                        <span id="phone-waitbar-text">許可待ち 1件</span>
+                      </div>
+                      <div class="approval-card" id="phone-approval-card">
+                        <div class="task-sub" style="margin-top:0">
+                          <span class="th" style="background:var(--svc-codex)"></span>
+                          <span>Codex ・ 料金表の整理とテスト</span>
+                        </div>
+                        <h4>コマンドの実行を許可しますか？</h4>
+                        <div class="approval-cmd">npm run build:preview</div>
+                        <div class="approval-acts" id="phone-approval-acts">
+                          <button type="button" class="btn-go" data-phone-action="once">今回だけ許可</button>
+                          <button type="button" class="btn-sub" data-phone-action="session">この会話で許可</button>
+                          <button type="button" class="btn-sub" data-phone-action="no">拒否</button>
+                        </div>
+                      </div>
+                      <div class="phone-nav" aria-hidden="true">
+                        <span class="active">作業</span>
+                        <span>変更</span>
+                        <span>履歴</span>
+                        <span>設定</span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </section>
+          </div>
+        </div>
+
+        <p class="mockup-caption">画面の見本です。上の配色や左のタブを押すと切り替わります。中の作業内容と残量は架空の例です。</p>
+      </div>
+    </section>
+
+    <!-- 主な機能 -->
+    <section id="features" class="section">
+      <div class="wrap">
+        <div class="section-head">
+          <h2>Orio でできること</h2>
+          <p>複数のAIツールを行き来する手間をなくし、開発・調査・確認・画像生成までを落ち着いたひとつの画面にまとめました。</p>
+        </div>
+
+        <div class="feature-grid">
+          <article class="feature-row">
+            <h3 class="feature-title">
+              <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H9l-5 4z"/></svg>
+              <span>複数AIの統合・並行実行</span>
+            </h3>
+            <p>1つの「作業」の中に、AIごとの「タスク」をいくつも立てて同時に動かせます。全体を取りまとめる「まとめ役」や、複数AIを一度に立ち上げる「チームで始める」にも対応しています。</p>
+          </article>
+
+          <article class="feature-row">
+            <h3 class="feature-title">
+              <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h13M12 6l6 6-6 6M21 5v14"/></svg>
+              <span>タスクどうしの自動連携</span>
+            </h3>
+            <p>返答を別タスクへそのまま渡したり、AIから別AIへ調査やレビューを依頼できます。完了した返事は元のタスクへ自動で戻り、自動連携には回数上限の歯止めも備えています。</p>
+          </article>
+
+          <article class="feature-row">
+            <h3 class="feature-title">
+              <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4v12M3 12l4 4 4-4M17 20V8M13 12l4-4 4 4"/></svg>
+              <span>Git 差分・履歴とファイル編集</span>
+            </h3>
+            <p>変更されたファイルを並べてカラー差分表示し、増減行数もひと目で確認。ブランチグラフ付きの履歴や右クリックからの主要Git操作、Dark+ 配色の内蔵エディターも備えています。</p>
+          </article>
+
+          <article class="feature-row">
+            <h3 class="feature-title">
+              <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v14H4zM7 9l3 3-3 3M12 15h5"/></svg>
+              <span>コマンド経過時間と内蔵ターミナル</span>
+            </h3>
+            <p>AIが実行したコマンドをグループ化し、実行中の経過時間（<code>Running 2m 14s</code> 等）や所要時間を表示します。<code>Ctrl+J</code> でその作業フォルダーの PowerShell もすぐに開けます。</p>
+          </article>
+
+          <article class="feature-row">
+            <h3 class="feature-title">
+              <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v14H4zM4 16l5-5 4 4 3-3 4 4M15 9v.01"/></svg>
+              <span>ローカル画像生成（ComfyUI / SD WebUI）</span>
+            </h3>
+            <p>PC内の ComfyUI や SD WebUI を必要なときだけ自動起動・終了。縦長・正方形・横長や幅・高さ、VAE・サンプラーなどの詳細設定を扱い、AIとの会話からも生成・プレビューできます。</p>
+          </article>
+
+          <article class="feature-row">
+            <h3 class="feature-title">
+              <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3h8v18H8zM11 18h2"/></svg>
+              <span>PC・スマホ通知と外出先操作</span>
+            </h3>
+            <p>作業の完了や確認待ちを Windows 通知でお知らせ。Tailscale をつなげば、外出先のスマホから進行の確認・計画の了承・許可待ちへの返答・通知受信が行えます。</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- 対応AIサービス -->
+    <section id="services" class="section">
+      <div class="wrap">
+        <div class="section-head">
+          <h2>対応 AI サービス</h2>
+          <p>普段お使いのAIツールを、そのままOrioから呼び出せます。利用枠の残りやリセット時刻も画面内でまとめて確かめられます。</p>
+        </div>
+
+        <div class="service-table" role="list">
+          <div class="service-row" role="listitem">
+            <div class="service-name"><span class="service-dot" style="background:var(--svc-codex)"></span>Codex</div>
+            <div class="service-tool">codex（公式CLI）</div>
+            <div class="service-desc">モデルと考える深さの切替、利用枠残量の確認、計画確認・自動判定に対応。</div>
+          </div>
+
+          <div class="service-row" role="listitem">
+            <div class="service-name"><span class="service-dot" style="background:var(--svc-claude)"></span>Claude Code</div>
+            <div class="service-tool">claude（公式CLI）</div>
+            <div class="service-desc">モデル・思考の深さ、利用枠確認、計画確認、コマンド単位の細かい任せる範囲に対応。</div>
+          </div>
+
+          <div class="service-row" role="listitem">
+            <div class="service-name"><span class="service-dot" style="background:var(--svc-gemini)"></span>Gemini</div>
+            <div class="service-tool">Antigravity CLI（agy）</div>
+            <div class="service-desc">Google の Antigravity CLI を利用。利用枠残量の確認や計画段階の保護に対応。</div>
+          </div>
+
+          <div class="service-row" role="listitem">
+            <div class="service-name"><span class="service-dot" style="background:var(--svc-copilot)"></span>GitHub Copilot</div>
+            <div class="service-tool">copilot（公式ACP）</div>
+            <div class="service-desc">公式の plan モードとツール制限を併用し、意図しない書き込みを防ぎながら利用できます。</div>
+          </div>
+
+          <div class="service-row" role="listitem">
+            <div class="service-name"><span class="service-dot" style="background:var(--svc-muse)"></span>Muse Code</div>
+            <div class="service-tool">muse（公式プロトコル）</div>
+            <div class="service-desc">計画時は Read-only、実行時は毎回確認の Ask me で動作。従量課金時は勝手に起動しないよう確認が出ます。</div>
+          </div>
+
+          <div class="service-row" role="listitem">
+            <div class="service-name"><span class="service-dot" style="background:var(--svc-venice)"></span>Venice</div>
+            <div class="service-tool">APIキー登録（従量課金）</div>
+            <div class="service-desc">APIキーを登録して利用。モデルごとの料金表示・概算使用料・残高確認に対応し、意図せぬ自動起動を防ぎます。</div>
+          </div>
+        </div>
+
+        <div class="trust-callout">
+          <strong>ログイン情報やパスワードを、Orio は一切読みません。</strong>
+          認証は各公式ツールと Windows の資格情報マネージャーに任せ、Orio 自身がパスワードやトークンを保存・送信することはありません。また、契約の利用枠ではなく意図せず従量課金になるのを防ぐため、APIキーの環境変数は公式ツールに渡さない設計です（Venice のみ登録済みキーを暗号化保存し、AIが実行するコマンドには見せません）。
+        </div>
+      </div>
+    </section>
+
+    <!-- 安心して任せられる仕組み -->
+    <section id="safety" class="section">
+      <div class="wrap">
+        <div class="section-head">
+          <h2>安心して任せられる仕組み</h2>
+          <p>速さだけを優先して勝手に進めるのではなく、「確認したいところは必ず止まる」ことを基本に設計しています。</p>
+        </div>
+
+        <div class="safety-grid">
+          <article class="safety-card">
+            <span class="safety-kicker">01 ／ 計画の確認</span>
+            <h3>変える前に計画を見せてもらう</h3>
+            <p>「計画を確認」モードでは、AIが変更内容の計画を提示し、あなたが「進めてもらう」を押すまでファイルや環境を変更しません。質問だけのやり取りならそのまま答えてくれます。</p>
+          </article>
+
+          <article class="safety-card">
+            <span class="safety-kicker">02 ／ 任せる範囲（既定はオフ）</span>
+            <h3>必要な操作だけを細かく許可</h3>
+            <p>最初は何も自動許可しない安全な状態です。設定から AI・フォルダー・操作の種類ごとに任せられ、自動判定を使わない限り、削除・移動・フォルダー外・<code>.git</code> や設定領域への変更は必ず確認が出ます。</p>
+          </article>
+
+          <article class="safety-card">
+            <span class="safety-kicker">03 ／ 権限と連携の歯止め</span>
+            <h3>大事な判断はあなた本人だけ</h3>
+            <p>計画の了承、許可の返事、ログインやAPIキー管理、任せる範囲の拡大はAIから操作できません。スマホからは権限を広げられず「すべて解除」のみ可能。外出先でも安心して見守れます。</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- 始め方 -->
+    <section id="start" class="section">
+      <div class="wrap">
+        <div class="section-head">
+          <h2>始め方</h2>
+          <p>ダウンロードから AI の接続、必要に応じたスマホ連携まで、4つの手順で始められます。</p>
+        </div>
+
+        <ol class="steps">
+          <li class="step">
+            <div class="step-num" aria-hidden="true">01</div>
+            <div>
+              <h3>GitHub Releases からダウンロード</h3>
+              <p>
+                <a href="https://github.com/ikachan-desuyo/orio/releases/latest" target="_blank" rel="noopener noreferrer">GitHub Releases の最新ページ</a>
+                から、<strong>インストーラー版（.exe）</strong> または <strong>実行ファイル ZIP 版（.zip）</strong> のどちらかを選んでダウンロードします。
+              </p>
+            </div>
+          </li>
+
+          <li class="step">
+            <div class="step-num" aria-hidden="true">02</div>
+            <div>
+              <h3>初回起動時に Windows SmartScreen が出たとき</h3>
+              <p>
+                未署名のアプリのため、初回起動時に「Windows によって PC が保護されました」と表示されることがあります。
+                その場合は画面内の <strong>「詳細情報」</strong> を押し、続いて表示される <strong>「実行」</strong> を選ぶと起動できます。
+              </p>
+              <div class="step-note">ZIP 版をお使いの場合は、解凍したフォルダー内の実行ファイルから起動してください。</div>
+            </div>
+          </li>
+
+          <li class="step">
+            <div class="step-num" aria-hidden="true">03</div>
+            <div>
+              <h3>「サービス連携」から使いたい AI ツールを準備・ログイン</h3>
+              <p>
+                起動後の最初の画面、または左下の「設定」にある <strong>「サービス連携を開く」</strong> から、Codex・Claude Code・Gemini（Antigravity CLI）・Copilot・Muse Code などの導入状況を確認できます。
+                未ログインのサービスはボタンから公式ツールのログイン画面を開いて接続できます。
+              </p>
+            </div>
+          </li>
+
+          <li class="step">
+            <div class="step-num" aria-hidden="true">04</div>
+            <div>
+              <h3>スマホ連携したい場合（任意・Tailscale）</h3>
+              <p>
+                PC とスマホを同じ <strong>Tailscale</strong> につなぎ（Tailscale 管理画面で <strong>MagicDNS</strong> と <strong>HTTPS 証明書</strong> をオンにしておきます）、Orio の左下「スマホ」から連携を開始して QR コードを読み取るだけで登録できます。
+                詳しい手順や iPhone での通知設定は
+                <a href="https://github.com/ikachan-desuyo/orio#readme" target="_blank" rel="noopener noreferrer">GitHub の README</a>
+                をご覧ください。
+              </p>
+            </div>
+          </li>
+        </ol>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap footer-inner">
+      <div class="brand-link">
+        <img src="logo.svg" alt="" width="22" height="22">
+        <span class="wordmark" aria-hidden="true">Or<span class="wi">ı</span>o</span>
+        <span style="margin-left:8px">MIT License</span>
+      </div>
+      <div class="footer-links">
+        <a href="https://github.com/ikachan-desuyo/orio/releases/latest" target="_blank" rel="noopener noreferrer">ダウンロード（Releases）</a>
+        <a href="https://github.com/ikachan-desuyo/orio" target="_blank" rel="noopener noreferrer">GitHub リポジトリ</a>
+        <a href="https://github.com/ikachan-desuyo/orio#readme" target="_blank" rel="noopener noreferrer">README・手順書</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="app.js"></script>
+</body>
+</html>

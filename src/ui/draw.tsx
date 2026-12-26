@@ -5,8 +5,9 @@ import { Icon } from './parts.tsx'
 
 const FOLDER = 'generated_images'
 const MAX_THUMBS = 24
-export type DrawForm = { prompt: string; negative: string; count: number } & Partial<Record<DrawNumber | 'comfyModel' | 'webuiModel' | 'comfySampler' | 'webuiSampler' | 'comfyScheduler', string>>
+export type DrawForm = { prompt: string; negative: string; count: number } & Partial<Record<DrawNumber | 'comfyModel' | 'webuiModel' | 'comfyVae' | 'webuiVae' | 'comfySampler' | 'webuiSampler' | 'comfyScheduler' | 'webuiScheduler', string>>
 export const DRAW_FORM: DrawForm = { prompt: '', negative: '', count: 1 }
+const DEFAULT_VAE = ':default'
 
 export function drawOptions(names: string[], selected: string, label = (name: string) => name): [string, string][] {
   const options = names.map((name): [string, string] => [name, label(name)])
@@ -41,10 +42,12 @@ export function DrawPane({ folder, settings, form, busy, made, active, onForm, o
   const engine = state?.engines.find((x) => x.id === id)
   const custom = id === 'comfy' && !!settings.workflow
   const workflow = state?.workflow?.path === settings.workflow ? state.workflow : null
-  const supports = (name: DrawWorkflowField) => custom ? !!workflow?.fields.includes(name) : name !== 'scheduler' || id === 'comfy'
+  const supports = (name: DrawWorkflowField) => !custom || !!workflow?.fields.includes(name)
   const sampling = state?.choices[id] ?? DRAW_FALLBACKS[id]
   const modelKey = id === 'comfy' ? 'comfyModel' : 'webuiModel'
+  const vaeKey = id === 'comfy' ? 'comfyVae' : 'webuiVae'
   const samplerKey = id === 'comfy' ? 'comfySampler' : 'webuiSampler'
+  const schedulerKey = id === 'comfy' ? 'comfyScheduler' : 'webuiScheduler'
   const showSizes = supports('width') || supports('height')
   const showLoras = !custom && !!state?.loras.length
   const numbers = (Object.keys(DRAW_NUMBERS) as DrawNumber[]).filter(supports)
@@ -58,10 +61,11 @@ export function DrawPane({ folder, settings, form, busy, made, active, onForm, o
       {errors[name] && <small class="draw-error">{errors[name]}</small>}
     </label>
   }
-  const override = (name: typeof modelKey | typeof samplerKey | 'comfyScheduler', label: string, names: string[], defaultValue: string) => (
+  const override = (name: typeof modelKey | typeof vaeKey | typeof samplerKey | typeof schedulerKey, label: string, names: string[], defaultValue: string) => (
     <label>{label}<select value={form[name] ?? ''} onChange={(e) => onForm({ ...form, [name]: e.currentTarget.value || undefined })}>
       <option value="">既定（{defaultValue || '自動'}）</option>
-      {drawOptions(names, form[name] ?? '').map(([key, title]) => <option key={key} value={key}>{title}</option>)}
+      {name === vaeKey && <option value={DEFAULT_VAE}>{id === 'comfy' ? 'モデル内蔵' : 'SD WebUIの設定に従う'}</option>}
+      {drawOptions(names, form[name] === DEFAULT_VAE ? '' : form[name] ?? '').map(([key, title]) => <option key={key} value={key}>{title}</option>)}
     </select></label>
   )
   const go = async () => {
@@ -75,8 +79,9 @@ export function DrawPane({ folder, settings, form, busy, made, active, onForm, o
       else request[name] = Number(input)
     }
     if (supports('model') && form[modelKey]) request.model = form[modelKey]
+    if (!custom && form[vaeKey]) request.vae = form[vaeKey] === DEFAULT_VAE ? '' : form[vaeKey]
     if (supports('sampler_name') && form[samplerKey]) request.sampler_name = form[samplerKey]
-    if (supports('scheduler') && form.comfyScheduler) request.scheduler = form.comfyScheduler
+    if (supports('scheduler') && form[schedulerKey]) request.scheduler = form[schedulerKey]
     setWaiting(form.count)
     try {
       for (let left = form.count; left > 0; left--) {
@@ -102,8 +107,9 @@ export function DrawPane({ folder, settings, form, busy, made, active, onForm, o
         <summary>詳細設定{(errors.steps || errors.cfg || errors.seed) && '（入力を確認）'}</summary>
         <div class="draw-fields draw-advanced">
           {supports('model') && override(modelKey, 'モデル上書き', state?.choices[id].models ?? [], settings.model)}
+          {!custom && override(vaeKey, 'VAE', state?.choices[id].vaes ?? [], settings.vae || (id === 'comfy' ? 'モデル内蔵' : 'SD WebUIの設定'))}
           {supports('sampler_name') && override(samplerKey, 'サンプラー', sampling.samplers, settings[samplerKey])}
-          {supports('scheduler') && override('comfyScheduler', 'スケジューラー', sampling.schedulers, settings.comfyScheduler)}
+          {supports('scheduler') && override(schedulerKey, 'スケジューラー', sampling.schedulers, settings[schedulerKey])}
           {supports('steps') && numberInput('steps')}
           {supports('cfg') && numberInput('cfg')}
           {supports('seed') && numberInput('seed')}

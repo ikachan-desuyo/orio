@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 
-/** 443 は Voice Bridge が使うので、別の番号にする */
+/** 標準の443番はほかのアプリがTailscale Serveで使っていることがあるので、分けて8443番にする */
 export const HTTPS_PORT = 8443
 
 function run(args: string[]): Promise<string> {

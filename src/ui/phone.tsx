@@ -86,7 +86,7 @@ export function PhoneSettings({ onError }: { onError(error: unknown): void }) {
       <h2>スマホ連携</h2>
       {!state.enabled ? <>
         <p class="lead">Tailscaleを通して、スマホから作業の様子を見たり、依頼や許可をしたりできます。同じTailscaleに入っていて、ここで登録したスマホだけが使えます。</p>
-        <p class="lead">始めると、このPCのTailscaleに中継の設定（8443番）を1つ足します。Voice Bridgeの設定は変わりません。</p>
+        <p class="lead">始めると、このPCのTailscaleに中継の設定（8443番）を1つ足します。ほかのアプリの中継の設定には影響しません。</p>
         <div class="acts"><button class="go" disabled={busy} onClick={() => run(() => shell.phoneEnable())}>{busy ? '準備しています' : 'スマホ連携を始める'}</button></div>
       </> : <>
         {state.problem && <div class="warn"><b>今はつながりません</b>{state.problem}</div>}

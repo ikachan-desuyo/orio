@@ -1,7 +1,7 @@
 import { render } from 'preact'
 import type { ComponentType } from 'preact'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks'
-import { DRAW_FALLBACKS, DRAW_NUMBERS, leftOf, LOW_LEFT, pickService, SERVICES, type AppState, type ModelChoice, type ServiceLimits, type PendingApproval, type DrawEngine, type DrawNumber, type DrawState, type FileEntry, type Mode, type Palette, type ServiceId, type ShowRequest, type Session, type SessionMeta, type Work, type ChangedFile, type Changes } from '../shared.ts'
+import { DRAW_NUMBERS, DRAW_PRESETS, leftOf, LOW_LEFT, pickService, SERVICES, type AppState, type ModelChoice, type ServiceLimits, type PendingApproval, type DrawEngine, type DrawNumber, type DrawSize, type DrawState, type FileEntry, type Mode, type Palette, type ServiceId, type ShowRequest, type Session, type SessionMeta, type Work, type ChangedFile, type Changes } from '../shared.ts'
 import { bridge, hub, phone, shell } from './api.ts'
 import { DRAW_FORM, drawOptions, DrawPane, type DrawForm } from './draw.tsx'
 import { FolderPicker } from './folders.tsx'
@@ -16,6 +16,7 @@ import { ConversationItems, Dialog, Icon, type Act } from './parts.tsx'
 import { Pairing, PhoneSettings, PushSettings } from './phone.tsx'
 import { register } from './push.ts'
 import { WaitingBar, WaitingList } from './waiting.tsx'
+import { waitingLabel, waitingScope } from './waiting-scope.mts'
 import { SearchPane } from './search.tsx'
 import { TrustPanel } from './trust.tsx'
 import { ChangeList, Kind, onViewer, STATES, Viewer, type Shown } from './viewer.tsx'
@@ -182,7 +183,7 @@ function App() {
   /** 狭い画面で、一覧と会話のどちらを見ているか */
   const [onList, setOnList] = useState(true)
   const [link, setLink] = useState<'ok' | 'lost' | 'unpaired'>('ok')
-  /** スマホで、すべてのタスクの許可待ち */
+  /** すべてのタスクの許可待ち（スマホとPC） */
   const [pending, setPending] = useState<PendingApproval[]>([])
   /** 許可待ちの一覧を開いているか。focus は通知から開いた許可、missed はそれがもう答え済みだったか */
   const [waitList, setWaitList] = useState<{ focus: string; missed: boolean } | null>(null)
@@ -273,8 +274,8 @@ function App() {
     } catch (error) { fail(error) }
   }, [])
 
-  /** 許可待ちを、PCから読み直す */
-  const reloadPending = useCallback(() => { if (phone) return hub.pendingApprovals().then((list) => { setPending(list); return list }) }, [])
+  /** 許可待ちを読み直す */
+  const reloadPending = useCallback(() => { return hub.pendingApprovals().then((list) => { setPending(list); return list }) }, [])
   /** 通知から開いたとき。「タスク/項目」の番号で、該当の許可を一覧の中で示す */
   const openApproval = useCallback((open: string) => {
     const focus = open.split('/')[1] ?? ''
@@ -296,6 +297,9 @@ function App() {
     size.addEventListener('change', () => setNarrow(size.matches))
     let waits: ReturnType<typeof setTimeout> | undefined
     const pendingChanged = () => { waits ??= setTimeout(() => { waits = undefined; reloadPending()?.catch(() => {}) }, 300) }
+    // 隠れていた間やほかの画面で、増えたり答えたりした許可を反映する
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') pendingChanged() })
+    if (!phone) { window.addEventListener('focus', pendingChanged); pendingChanged() }
     if (phone) {
       // 通知から開いたとき
       const found = /^#approval=([A-Za-z0-9/:_-]*)$/.exec(location.hash)?.[1]
@@ -309,7 +313,6 @@ function App() {
         if (event.data?.type === 'orio-task' && TASK_ID.test(String(event.data.open ?? ''))) openTask(event.data.open)
       })
       register()?.catch(() => {})
-      document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') pendingChanged() })
       let lost = false
       web.state((state) => {
         setLink(state)
@@ -343,12 +346,12 @@ function App() {
       if (event.type === 'session') {
         setApp((x) => x && { ...x, sessions: [...x.sessions.filter((s) => s.id !== event.meta.id), event.meta] })
         setCurrent((x) => (x?.id === event.meta.id ? { ...x, ...event.meta } : x))
-        if (phone) setPending((all) => (all.some((x) => x.session.id === event.meta.id) ? all.map((x) => (x.session.id === event.meta.id ? { ...x, session: event.meta } : x)) : all))
+        setPending((all) => (all.some((x) => x.session.id === event.meta.id) ? all.map((x) => (x.session.id === event.meta.id ? { ...x, session: event.meta } : x)) : all))
         if (event.meta.status !== 'running') setVersion((x) => x + 1)
       }
       if (event.type === 'item') {
         if (event.item.type === 'tool' && event.item.status !== 'running') changed()
-        if (phone && event.item.type === 'approval') {
+        if (event.item.type === 'approval') {
           const item = event.item
           // 答えたものはすぐ外す。増えたものは、タスクの情報ごと読み直す
           if (item.status !== 'waiting') setPending((all) => all.filter((x) => x.item.id !== item.id))
@@ -603,25 +606,33 @@ function App() {
     go: '立てる', run: async (v) => openSession(await hub.createSession(folder, v.service, mode, x.id, true)),
   })
   const drawSettings = (state: DrawState | null) => {
+    if (!state) { hub.drawState().then(drawSettings, fail); return }
     const x = app.settings.draw
-    const place = (id: DrawEngine) => { const at = state?.engines.find((e) => e.id === id)?.folder; return at ? `今は ${at}` : '今は見つかっていません' }
-    const sampling = (id: DrawEngine) => state?.choices[id] ?? DRAW_FALLBACKS[id]
+    const place = (id: DrawEngine) => { const at = state.engines.find((e) => e.id === id)?.folder; return at ? `今は ${at}` : '今は見つかっていません' }
+    const sampling = (id: DrawEngine) => state.choices[id]
     const number = (id: DrawNumber, label: string): Field => ({ ...DRAW_NUMBERS[id], id, type: 'number', label, value: String(x[id] ?? ''), optional: id === 'seed' })
     setForm({
-      title: '画像の設定', lead: 'ここで決めた既定値は、画像を作る画面で上書きできます。自分のワークフローでは、対応するプレースホルダーがある項目に使われます。', fields: [
+      title: '画像の設定', lead: '画像の画面やAIの画像生成で、値を指定しなかった項目にこの既定値を使います。自分のワークフローでは、対応するプレースホルダーがある項目に使われます。', fields: [
         { id: 'engine', type: 'select', label: '使うソフト', value: x.engine, options: [['comfy', 'ComfyUI'], ['webui', 'SD WebUI']] },
-        { id: 'model', type: 'dropdown', label: '既定のモデル', value: x.model, options: (v) => [['', '自動'], ...drawOptions(state?.choices[v.engine as DrawEngine].models ?? [], v.model, (m) => m.replace(/\.[^.]+$/, ''))] },
-        number('width', '幅（64〜2048、8の倍数）'), number('height', '高さ（64〜2048、8の倍数）'),
+        { id: 'model', type: 'dropdown', label: '既定のモデル', value: x.model, options: (v) => [['', '自動'], ...drawOptions(state.choices[v.engine as DrawEngine].models, v.model, (m) => m.replace(/\.[^.]+$/, ''))] },
+        { id: 'vae', type: 'dropdown', label: '既定のVAE', value: x.vae, options: (v) => [['', v.engine === 'comfy' ? 'モデル内蔵' : 'SD WebUIの設定に従う'], ...drawOptions(state.choices[v.engine as DrawEngine].vaes, v.vae)] },
+        { id: 'preset', type: 'dropdown', label: '既定のサイズ', value: '', options: [['', '幅と高さを指定'], ...Object.entries(DRAW_PRESETS).map(([id, { label, width, height }]): [string, string] => [id, `${label}（${width}×${height}）`])] },
+        { ...number('width', '幅（64〜2048、8の倍数）'), when: (v) => !v.preset },
+        { ...number('height', '高さ（64〜2048、8の倍数）'), when: (v) => !v.preset },
         number('steps', 'ステップ数（1〜80）'), number('cfg', 'CFG（指示への忠実さ、1〜20）'), number('seed', 'シード（空ならランダム）'),
         { id: 'comfySampler', type: 'dropdown', label: 'ComfyUIのサンプラー', value: x.comfySampler, options: drawOptions(sampling('comfy').samplers, x.comfySampler), when: (v) => v.engine === 'comfy' },
         { id: 'comfyScheduler', type: 'dropdown', label: 'ComfyUIのスケジューラー', value: x.comfyScheduler, options: drawOptions(sampling('comfy').schedulers, x.comfyScheduler), when: (v) => v.engine === 'comfy' },
         { id: 'webuiSampler', type: 'dropdown', label: 'SD WebUIのサンプラー', value: x.webuiSampler, options: drawOptions(sampling('webui').samplers, x.webuiSampler), when: (v) => v.engine === 'webui' },
+        { id: 'webuiScheduler', type: 'dropdown', label: 'SD WebUIのスケジューラー', value: x.webuiScheduler, options: drawOptions(sampling('webui').schedulers, x.webuiScheduler), when: (v) => v.engine === 'webui' },
         { id: 'quality', type: 'text', label: 'いつも付ける言葉', value: x.quality, optional: true },
         { id: 'negative', type: 'text', label: 'いつも避ける言葉', value: x.negative, optional: true },
         { id: 'workflow', type: 'text', label: '自分のワークフロー（ComfyUIの Export (API) の場所。空なら標準）', value: x.workflow, optional: true, when: (v) => v.engine === 'comfy' },
         { id: 'comfyFolder', type: 'text', label: `ComfyUIのフォルダー（空なら自動で探します。${place('comfy')}）`, value: x.comfyFolder, optional: true },
         { id: 'webuiFolder', type: 'text', label: `SD WebUIのフォルダー（空なら自動で探します。${place('webui')}）`, value: x.webuiFolder, optional: true },
-      ], go: '保存', run: (v) => hub.setDraw({ ...v, width: Number(v.width), height: Number(v.height), steps: Number(v.steps), cfg: Number(v.cfg), seed: v.seed === '' ? null : Number(v.seed) }),
+      ], go: '保存', run: ({ preset, ...v }) => {
+        const size = DRAW_PRESETS[preset as DrawSize]
+        return hub.setDraw({ ...v, width: size?.width ?? Number(v.width), height: size?.height ?? Number(v.height), steps: Number(v.steps), cfg: Number(v.cfg), seed: v.seed === '' ? null : Number(v.seed) })
+      },
     })
   }
   const makeTeam = () => { hub.createTeam(folder, mode).then(openSession).catch(fail) }
@@ -804,6 +815,9 @@ function App() {
     commands: actions, open: actions, recent: recents,
     find: [...actions, ...sessions.map((x) => ({ label: x.title, note: app.works.find((w) => w.id === x.work)?.title ?? base(x.folder), run: () => { void openSession(x) } })), ...recents],
   }
+  // PCでは、今開いているタスクの許可は会話に出ているので、ほかのタスクの分だけ知らせる
+  const scope = { phone, open: current?.id ?? '' }
+  const waiting = waitingScope(pending, scope)
   const finder = dialog === 'find' || dialog === 'commands' || dialog === 'open' || dialog === 'recent' ? dialog : null
 
   return (
@@ -814,7 +828,7 @@ function App() {
       </header>}
       {app.restart && <div class="restarting" role="status"><i class="dot" /><span>{busy ? `動いている作業${busy}件が終わったら、Orioを再起動します` : 'Orioを再起動します'}</span><button onClick={() => hub.cancelRestart().catch(fail)}>取り消す</button></div>}
       {phone && link === 'lost' && <p class="lost" role="status">つなぎ直しています</p>}
-      {phone && pending.length > 0 && !waitList && <WaitingBar count={pending.length} onOpen={() => { setWaitList({ focus: '', missed: false }); reloadPending()?.catch(fail) }} />}
+      {waiting.length > 0 && !waitList && <WaitingBar label={waitingLabel(waiting.length, scope)} onOpen={() => { setWaitList({ focus: '', missed: false }); reloadPending()?.catch(fail) }} />}
       {!folder ? (
         <div class="body start"><main class="hello"><div>
           <div class="hello-brand"><img src="logo.svg" alt="" /><Wordmark large /></div><h1>フォルダーを開いて始める</h1>
@@ -974,7 +988,7 @@ function App() {
       {dialog === 'folders' && <FolderPicker onClose={() => closed('folders')} onOpen={(x) => { setDialog(null); void openFolder(x) }} />}
       {dialog === 'limits' && <LimitsDialog onClose={() => closed('limits')} />}
       {dialog === 'links' && <LinksDialog folder={folder} onClose={() => closed('links')} onForm={setForm} onNote={setToast} onVenice={(keep) => { setDialog(null); if (keep) veniceKey(); else dropVenice() }} />}
-      {waitList && <WaitingList pending={pending} focus={waitList.focus} missed={waitList.missed} onClose={() => setWaitList(null)} onReload={() => { reloadPending()?.catch(fail) }} onError={fail}
+      {waitList && <WaitingList pending={waitList.focus ? pending : waiting} focus={waitList.focus} missed={waitList.missed} onClose={() => setWaitList(null)} onReload={() => { reloadPending()?.catch(fail) }} onError={fail}
         onOpenTask={(id) => { const x = app.sessions.find((s) => s.id === id); setWaitList(null); if (x) void openSession(x); else setToast('このタスクは、もうありません。') }} />}
       {form && <Form key={form.title} spec={form} onClose={() => setForm((x) => (x === form ? null : x))} />}
       {menu && <Menu at={menu} onClose={() => setMenu(null)} />}

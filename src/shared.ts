@@ -122,27 +122,27 @@ export function drawNumberError(name: DrawNumber, value: unknown): string {
   return `${label}は ${min}〜${max}${step === 8 ? ' の8の倍数' : step === 1 ? ' の整数' : ''}にしてください。`
 }
 export interface DrawSettings {
-  engine: DrawEngine; /** 空なら最初に見つかったもの */ model: string; steps: number; cfg: number
+  engine: DrawEngine; /** 空なら自動 */ model: string; vae: string; steps: number; cfg: number
   width: number; height: number; /** null なら毎回ランダム */ seed: number | null
-  comfySampler: string; comfyScheduler: string; webuiSampler: string
+  comfySampler: string; comfyScheduler: string; webuiSampler: string; webuiScheduler: string
   /** いつも付ける言葉と、いつも避ける言葉 */
   quality: string; negative: string
   /** 自分のワークフロー（ComfyUIの Export (API)）。空なら標準のもの */
   workflow: string; /** ソフトのフォルダー。空なら自動で探す */ comfyFolder: string; webuiFolder: string
 }
 export interface DrawRequest {
-  prompt: string; negative?: string; size?: DrawSize; width?: number; height?: number
-  model?: string; seed?: number | null; steps?: number; cfg?: number; sampler_name?: string; scheduler?: string
+  prompt: string; engine?: DrawEngine; negative?: string; size?: DrawSize; width?: number; height?: number
+  model?: string; /** 空文字でソフトの既定VAE */ vae?: string; seed?: number | null; steps?: number; cfg?: number; sampler_name?: string; scheduler?: string
 }
-export type DrawWorkflowField = Exclude<keyof DrawRequest, 'size'>
-export interface DrawChoices { models: string[]; samplers: string[]; schedulers: string[] }
+export type DrawWorkflowField = Exclude<keyof DrawRequest, 'engine' | 'size' | 'vae'>
+export interface DrawChoices { models: string[]; vaes: string[]; samplers: string[]; schedulers: string[] }
 export const DRAW_FALLBACKS = {
   comfy: { samplers: ['euler_ancestral', 'euler', 'dpmpp_2m', 'dpmpp_2m_sde', 'heun', 'ddim'], schedulers: ['normal', 'karras', 'exponential', 'simple', 'sgm_uniform'] },
-  webui: { samplers: ['Euler a', 'Euler', 'DPM++ 2M', 'DPM++ 2M SDE', 'Heun', 'DDIM'], schedulers: [] },
-} satisfies Record<DrawEngine, Omit<DrawChoices, 'models'>>
+  webui: { samplers: ['Euler a', 'Euler', 'DPM++ 2M', 'DPM++ 2M SDE', 'Heun', 'DDIM'], schedulers: ['Automatic', 'Uniform', 'Karras', 'Exponential', 'Polyexponential', 'SGM Uniform', 'KL Optimal', 'Align Your Steps', 'Simple', 'Normal', 'DDIM', 'Beta'] },
+} satisfies Record<DrawEngine, Pick<DrawChoices, 'samplers' | 'schedulers'>>
 export interface DrawState {
   engines: { id: DrawEngine; label: string; folder: string; running: boolean; ours: boolean }[]
-  models: string[]; loras: string[]; choices: Record<DrawEngine, DrawChoices>
+  models: string[]; vaes: string[]; loras: string[]; choices: Record<DrawEngine, DrawChoices>
   workflow: { path: string; fields: DrawWorkflowField[]; error?: string } | null
   /** 今していること。空なら何もしていない */ busy: string
 }

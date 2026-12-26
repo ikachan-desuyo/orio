@@ -2,11 +2,11 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import {
-  DRAW_NUMBERS, drawNumberError, type DrawNumber, type DrawRequest, type DrawSettings, SERVICES, VIEWS, type ShowRequest, type ApprovalItem, type AttentionKind,type FileEntry, type GitAction, type HubApi, type HubEvent, type ImageInput, type Item, type Message, type Mode, type ModelInfo, type PlanItem,
+  DRAW_NUMBERS, DRAW_PRESETS, drawNumberError, type DrawEngine, type DrawNumber, type DrawRequest, type DrawSettings, type DrawSize, SERVICES, VIEWS, type ShowRequest, type ApprovalItem, type AttentionKind,type FileEntry, type GitAction, type HubApi, type HubEvent, type ImageInput, type Item, type Message, type Mode, type ModelInfo, type PlanItem,
   type Links, type ModelChoice, pickService, type Question, type QuestionItem, type Sender, type ServiceId, type ServiceLimits, type Session, type SessionMeta, type Settings, type ToolItem, type TrustSettings, type Work,
 } from '../shared.ts'
 import type { Adapter, Sink, Stage } from './adapter.ts'
-import { DESK, Desk } from './desk.ts'
+import { DESK, Desk, IMAGE_SETTINGS } from './desk.ts'
 import { DRAW_DEFAULTS, ENGINES, Painter } from './draw.ts'
 import { allFiles, changes, commit, createFile, diff, gitDir, HIDDEN, history, locate, readFile, renameFile, saveNew, search, writeFile } from './files.ts'
 import { act, touchesFiles } from './git.ts'
@@ -218,13 +218,16 @@ export class Hub implements HubApi {
         if (error) throw new Error(error)
       } else if (!Object.hasOwn(DRAW_DEFAULTS, key) || typeof value !== 'string') throw new Error('画像の設定が正しくありません。')
       const next = typeof value === 'string' ? value.trim() : value
-      if (['comfySampler', 'comfyScheduler', 'webuiSampler'].includes(key) && !next) throw new Error('サンプラーとスケジューラーを選んでください。')
+      if (['comfySampler', 'comfyScheduler', 'webuiSampler', 'webuiScheduler'].includes(key) && !next) throw new Error('サンプラーとスケジューラーを選んでください。')
       Object.assign(draw, { [key]: next })
     }
     if (!Object.hasOwn(ENGINES, draw.engine)) throw new Error('対応していない画像生成ソフトです。')
     this.#updateSettings({ draw })
   }
-  draw(folder: string, request: DrawRequest) { this.#known(folder); return this.#paint(folder, request) }
+  draw(folder: string, request: DrawRequest) {
+    this.#known(folder)
+    return this.#paint(folder, request).then(({ path, conditions }) => ({ path, seed: conditions.seed }))
+  }
   async #paint(folder: string, request: DrawRequest, place = '', signal?: AbortSignal) {
     this.#painting++
     try {
@@ -232,7 +235,7 @@ export class Hub implements HubApi {
       const stamp = new Date().toLocaleString('sv').replace(/\D/g, '')
       const saved = await saveNew(folder, place || `generated_images/${stamp.slice(0, 8)}-${stamp.slice(8)}.png`, made.data)
       this.#emit({ type: 'draw', busy: '', folder })
-      return { path: saved, seed: made.seed }
+      return { path: saved, conditions: made.conditions }
     } finally { this.#painting--; this.#restartSoon() }
   }
   cancelDraw() { return this.painter.cancel() }
@@ -860,10 +863,18 @@ export class Hub implements HubApi {
         if (zoom !== undefined && !['in', 'out', 'reset'].includes(zoom)) throw new Error('zoom は in、out、reset のどれかにしてください。')
         if (palette === undefined && zoom === undefined && !image) throw new Error('変えるものを書いてください。')
         if (image) {
-          const wrong = Object.keys(image).filter((x) => !['engine', 'model', 'steps', 'cfg', 'quality', 'negative'].includes(x))
+          if (typeof image !== 'object' || Array.isArray(image)) throw new Error('画像の設定が正しくありません。')
+          const wrong = Object.keys(image).filter((x) => !Object.hasOwn(IMAGE_SETTINGS, x))
           if (wrong.length) throw new Error(`${wrong.join('、')} は、ユーザーが画像の設定から変えてください。`)
+          const { size, sampler_name, scheduler, ...patch } = image
+          if (size !== undefined && (typeof size !== 'string' || !Object.hasOwn(DRAW_PRESETS, size))) throw new Error('大きさは portrait、square、landscape のどれかにしてください。')
+          const preset = size === undefined ? undefined : DRAW_PRESETS[size as DrawSize]
           if (image.quality !== undefined || image.negative !== undefined) await confirm('画像にいつも使う言葉を変える', [image.quality !== undefined && `いつも付ける言葉: ${image.quality}`, image.negative !== undefined && `いつも避ける言葉: ${image.negative}`].filter(Boolean).join('\n'))
-          this.setDraw(image)
+          const engine = patch.engine ?? this.#store.settings.draw.engine
+          this.setDraw({ ...(preset && { width: preset.width, height: preset.height }), ...patch,
+            ...(sampler_name !== undefined && { [engine === 'webui' ? 'webuiSampler' : 'comfySampler']: sampler_name }),
+            ...(scheduler !== undefined && { [engine === 'webui' ? 'webuiScheduler' : 'comfyScheduler']: scheduler }),
+          })
         }
         if (palette) this.setSettings({ palette })
         if (zoom) show({ zoom })
@@ -888,8 +899,10 @@ export class Hub implements HubApi {
       case 'usage_limits': return (await this.limits()).map((x) => `${SERVICES[x.service].label}: ${[...x.limits.map((l) => `${l.label} 残り${Math.round(100 - l.used)}%${l.resetsAt ? `（${new Date(l.resetsAt).toLocaleString('ja')} に戻る）` : ''}`), x.note].filter(Boolean).join('、')}`).join('\n')
     }
     if (name === 'image_models') {
-      const { models, loras } = await this.drawState()
-      return `モデル:\n${models.map((x) => `- ${x}`).join('\n')}\nLoRA:\n${loras.map((x) => `- ${x}`).join('\n') || 'なし'}`
+      const engine = input.engine === undefined ? this.#store.settings.draw.engine : input.engine
+      if (typeof engine !== 'string' || !Object.hasOwn(ENGINES, engine)) throw new Error('対応していない画像生成ソフトです。')
+      const { models, vaes, loras } = await this.painter.state(this.#store.settings.draw, engine as DrawEngine)
+      return Object.entries({ モデル: models, VAE: vaes, LoRA: loras }).map(([title, names]) => `${title}:\n${names.map((x) => `- ${x}`).join('\n') || 'なし'}`).join('\n')
     }
     if (name === 'generate_image') {
       if (careful) throw new Error('計画の段階なので、画像はまだ作れません。作る画像の内容を計画に書いてください。')
@@ -905,9 +918,11 @@ export class Hub implements HubApi {
         if (answer === 'no') throw new Error('ユーザーが許可しませんでした。')
         if (answer === 'session') running.drawing = true
       }
-      const { prompt, negative, size, width, height, model, seed, steps, cfg, sampler_name, scheduler } = input
-      const made = await this.#paint(me.folder, { prompt, negative, size, width, height, model, seed, steps, cfg, sampler_name, scheduler }, place, running.abort.signal)
-      return `画像を ${made.path} に保存しました${made.seed === null ? '' : `（番号 ${made.seed}）`}。`
+      const { prompt, engine, negative, size, width, height, model, vae, seed, steps, cfg, sampler_name, scheduler } = input
+      const made = await this.#paint(me.folder, { prompt, engine, negative, size, width, height, model, vae, seed, steps, cfg, sampler_name, scheduler }, place, running.abort.signal)
+      const used = made.conditions, show = (value: string | number | null) => value ?? '不明'
+      const vaeLabel = used.vae === 'embedded' ? 'モデル内蔵' : show(used.vae)
+      return `画像を ${made.path} に保存しました。\n${ENGINES[used.engine]} | モデル ${show(used.model)} | VAE ${vaeLabel} | ${show(used.width)}×${show(used.height)} | ${show(used.sampler_name)} / ${show(used.scheduler)} | Steps ${show(used.steps)} | CFG ${show(used.cfg)} | シード ${show(used.seed)}`
     }
     throw new Error('その道具はありません。')
   }

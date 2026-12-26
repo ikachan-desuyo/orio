@@ -1,7 +1,7 @@
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
-import { DRAW_DEFAULTS } from './draw.ts'
+import { DRAW_DEFAULTS, ENGINES } from './draw.ts'
 import { loadTrust, TRUST_DEFAULTS } from './trust.ts'
 import { DRAW_NUMBERS, drawNumberError, type DrawNumber, type DrawSettings, type Item, type Session, type SessionMeta, type Settings, type Work } from '../shared.ts'
 
@@ -45,7 +45,9 @@ export class Store {
         if (loaded.seed !== null && drawNumberError(name, loaded.seed)) loaded.seed = DRAW_DEFAULTS.seed
       } else if (drawNumberError(name, loaded[name])) loaded[name] = DRAW_DEFAULTS[name]
     }
-    for (const name of ['comfySampler', 'comfyScheduler', 'webuiSampler'] as const) {
+    if (!Object.hasOwn(ENGINES, loaded.engine)) loaded.engine = DRAW_DEFAULTS.engine
+    loaded.vae = typeof loaded.vae === 'string' ? loaded.vae.trim() : DRAW_DEFAULTS.vae
+    for (const name of ['comfySampler', 'comfyScheduler', 'webuiSampler', 'webuiScheduler'] as const) {
       loaded[name] = (typeof loaded[name] === 'string' && loaded[name].trim()) || DRAW_DEFAULTS[name]
     }
     // 前の版の設定には無いので、任せない形で始める
