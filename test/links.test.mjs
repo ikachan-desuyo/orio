@@ -265,3 +265,24 @@ test('Muse Code: Orioの道具の渡し方を断られたら、道具なしで�
     assert.equal(lastText(s), 'はい')
   } finally { delete process.env.FAKE_MUSE_NO_MCP }
 })
+
+test('Copilot・Muse Code: 任せた普段の開発コマンドとGit管理だけを確かめずに動かす', async () => {
+  for (const [service, adapter, yes, no] of [['copilot', new CopilotAdapter(fake('fake-copilot.mjs'), 300), 'yes', 'no'], ['muse', muse(), 'allow_once', 'reject']]) {
+    const { hub, folder } = setup(`${service}-dev`, { [service]: adapter })
+    const { id } = hub.createSession(folder, service, 'ask')
+    const refuse = async (text) => {
+      await hub.send(id, text, [])
+      const asked = await until(() => hub.getSession(id).items.find((x) => x.type === 'approval' && x.status === 'waiting'))
+      hub.resolveApproval(id, asked.id, 'no')
+      assert.equal(lastText(await settled(hub, id)), no, `${service}: ${text}`)
+    }
+    await refuse('コマンド: git status')
+    hub.setTrust({ services: [service], kinds: ['dev'], current: true })
+    await hub.send(id, 'コマンド: git add -A && git commit -m "x" && git push', [])
+    const s = await settled(hub, id)
+    assert.equal(lastText(s), yes, service)
+    assert.equal(s.items.filter((x) => x.type === 'approval' && x.auto).length, 1)
+    await refuse('コマンド: git push -f origin main')
+    await refuse('コマンド: npm test; rm -rf dist')
+  }
+})

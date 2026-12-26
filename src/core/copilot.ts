@@ -7,6 +7,7 @@ import { clip, GO_AHEAD, PLAN_PROMPT, stripMark, type Adapter, type Run } from '
 import { DESK, deskCall } from './desk.ts'
 import { commandRisk, fileRisk } from './risk.ts'
 import { childEnv, findTool } from './tools.ts'
+import { DEV_REASON, devCommand, movesFolder } from './devcommands.ts'
 import { trusted } from './trust.ts'
 
 type Json = Record<string, any>
@@ -118,6 +119,8 @@ export class CopilotAdapter implements Adapter {
     })
 
     let session = '', talking = false, last = '', part = 0, broke = ''
+    /** 作業場所を動かすコマンドを許可したあとは、コマンドを自動では許可しない */
+    let moved = false
     const texts = new Map<string, string>(), calls = new Map<string, Json>()
     const cancel = () => { if (session) write({ method: 'session/cancel', params: { sessionId: session } }) }
 
@@ -168,8 +171,17 @@ export class CopilotAdapter implements Adapter {
         sink.allowed({ ...describeCall(folder, call), reason: '任せた範囲の中なので、確かめずに許可しました。' })
         return { outcome: { outcome: 'selected', optionId: once.optionId } }
       }
+      // コマンドは、道具が渡した文面と場所だけで、普段の開発コマンドとGit管理の形かを確かめる
+      const input = inputOf(call)
+      const command = input.command ?? input.commandLine ?? input.cmd
+      if (call.kind === 'execute' && command !== undefined && once && !moved && devCommand(trust, command, input.cwd ? path.resolve(folder, plainPath(String(input.cwd))) : folder, folder)) {
+        sink.allowed({ ...describeCall(folder, call), reason: DEV_REASON })
+        return { outcome: { outcome: 'selected', optionId: once.optionId } }
+      }
       const answer = await sink.approve({ ...describeCall(folder, call), reason: '', canRemember: !!always && !!once })
       if (answer === 'no' || signal.aborted) return no()
+      // 続けて使うシェルの場所が動いたかもしれないので、この実行の間は、コマンドを自動では許可しない
+      if (movesFolder(command)) moved = true
       return { outcome: { outcome: 'selected', optionId: (answer === 'session' ? always ?? once : once ?? always)!.optionId } }
     }
     readline.createInterface({ input: child.stdout }).on('line', (line) => {

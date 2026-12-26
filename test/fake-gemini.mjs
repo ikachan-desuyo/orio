@@ -19,7 +19,9 @@ async function answer(text) {
   } else if (text.includes('計画中に書き込んで')) return tell({ sessionUpdate: 'tool_call', toolCallId: 'w', name: 'write_file', kind: 'edit', status: 'in_progress', title: 'File x.txt', ...file('x.txt') })
   else if (text.includes('計画して')) say('[[PLAN]]\n直します')
   else if (text.includes('コマンド')) {
-    const call = { toolCallId: `c${++step}`, name: 'run_command', kind: 'execute', title: 'rm -rf x', rawInput: { CommandLine: 'rm -rf x' } }
+    // 「コマンド: 文面 @ 場所」で、動かすコマンドと場所を選べる
+    const [line = 'rm -rf x', cwd] = (text.split('コマンド: ')[1] ?? '').split(' @ ').map((x) => x.trim()).filter(Boolean)
+    const call = { toolCallId: `c${++step}`, name: 'run_command', kind: 'execute', title: line, rawInput: { CommandLine: line, ...(cwd && { Cwd: cwd }) } }
     tell({ sessionUpdate: 'tool_call', status: 'pending', ...call })
     const id = String(++next)
     const { outcome } = await new Promise((resolve) => { answers.set(id, resolve); write({ id, method: 'session/request_permission', params: { sessionId: session, toolCall: call, options: [{ optionId: 'allow', kind: 'allow_once' }, { optionId: 'deny', kind: 'reject_once' }] } }) })

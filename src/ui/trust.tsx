@@ -16,7 +16,7 @@ function Chosen({ trust }: { trust: TrustSettings }) {
 }
 
 /** 開いている作業フォルダーでの普段の開発を、なるべく止めない組み合わせ */
-const EASY: { services: ServiceId[]; kinds: TrustKind[] } = { services: ['codex', 'claude', 'gemini'], kinds: ['read', 'edit', 'auto', 'image', 'orio'] }
+const EASY: { services: ServiceId[]; kinds: TrustKind[] } = { services: ['codex', 'claude', 'gemini'], kinds: ['read', 'edit', 'auto', 'dev', 'image', 'orio'] }
 
 /** 確かめずに進めてよい範囲。広げるのはPCの前だけで、スマホからは解除だけができる */
 export function TrustPanel({ trust, onError }: { trust: TrustSettings; onError(error: unknown): void }) {
@@ -31,14 +31,14 @@ export function TrustPanel({ trust, onError }: { trust: TrustSettings; onError(e
   return (
     <>
       <h3>任せる範囲</h3>
-      <p class="lead">選んだAI、フォルダー、操作の種類だけを、毎回は確かめずに進めます。計画の段階は今までどおり読むだけです。削除・移動、範囲の外、通信や外部への送信、料金がかかるもの、権限の追加、AIの設定ファイルへの書き込みは確かめます。ただし「自動判定」を選ぶと、料金がかかるものを除いて、これらも公式ツールのAIが決めます。AIからは、この設定を変えられません。</p>
+      <p class="lead">選んだAI、フォルダー、操作の種類だけを、毎回は確かめずに進めます。計画の段階は今までどおり読むだけです。削除・移動、範囲の外、通信や外部への送信、料金がかかるもの、権限の追加、AIの設定ファイルへの書き込みは確かめます。ただし「自動判定」を選ぶと、料金がかかるものを除いて、これらも公式ツールのAIが決めます。「普段の開発コマンドとGit管理」を選ぶと、git push・pull・fetch による送受信も確かめずに進みます（強制プッシュは確かめます）。AIからは、この設定を変えられません。</p>
       {phone ? (
         <><div class="size">{on ? <><span>有効になっています</span><button class="sub" onClick={() => hub.clearTrust().catch(onError)}>すべて解除</button></> : <span>使っていません</span>}</div>
           <p class="lead">スマホでは、見ることと、すべて解除することだけができます。変更はPCの設定で行います。</p>
           <Chosen trust={trust} /></>
       ) : (
         <div class="trust">
-          {!(on && trust.kinds.includes('auto') && trust.kinds.includes('orio')) && <div class="size"><button class="go" onClick={() => set({ services: [...new Set([...trust.services, ...EASY.services])], kinds: [...new Set([...trust.kinds, ...EASY.kinds])], current: true })}>確認を減らす（まとめて選ぶ）</button></div>}
+          {!(on && EASY.kinds.every((x) => trust.kinds.includes(x))) &&<div class="size"><button class="go" onClick={() => set({ services: [...new Set([...trust.services, ...EASY.services])], kinds: [...new Set([...trust.kinds, ...EASY.kinds])], current: true })}>確認を減らす（まとめて選ぶ）</button></div>}
           <fieldset><legend>任せるAI</legend>{(Object.keys(SERVICES) as ServiceId[]).map((x) => (
             <label class="check" key={x}><input type="checkbox" checked={trust.services.includes(x)} onChange={() => set({ services: toggle(trust.services, x) })} />{SERVICES[x].label}<small>{TRUST_REACH[x]}</small></label>
           ))}</fieldset>
@@ -55,7 +55,7 @@ export function TrustPanel({ trust, onError }: { trust: TrustSettings; onError(e
           </fieldset>
           {trust.kinds.includes('commands') && <fieldset><legend>Claude Codeで確かめずに動かすコマンド（1行に1つ）</legend>
             <textarea aria-label="コマンドの規則" rows={3} placeholder={'Bash(npm run test:*)\nBash(npm run build)'} value={rules} onInput={(e) => setRules(e.currentTarget.value)} />
-            <small>Claude Code の公式の規則の形です。コマンドの名前から書き、* は最後にだけ付けられます。Codexは自身のサンドボックスの中で、Geminiは毎回確かめます。</small>
+            <small>Claude Code の公式の規則の形です。コマンドの名前から書き、* は最後にだけ付けられます。Codexは自身のサンドボックスの中で動きます。Gemini・Copilot・Muse Codeは「普段の開発コマンドとGit管理」で任せられます。</small>
             <button class="sub" onClick={() => set({ claudeRules: rules.split('\n').map((x) => x.trim()).filter(Boolean) })}>規則を保存</button>
           </fieldset>}
           <div class="size"><span>{on ? '有効です' : '使っていません'}</span>{on && <button class="sub" onClick={() => { setRules(''); hub.clearTrust().catch(onError) }}>すべて解除</button>}</div>

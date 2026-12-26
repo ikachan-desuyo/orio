@@ -33,7 +33,9 @@ async function answer(text) {
     tell({ sessionUpdate: 'tool_call_update', toolCallId: call.toolCallId, status: outcome.optionId === 'yes' || outcome.optionId === 'always' ? 'completed' : 'failed', rawOutput: outcome.optionId === 'no' ? 'The user rejected this tool call' : 'ok' })
     say(String(outcome.optionId ?? outcome.outcome))
   } else if (text.includes('コマンド')) {
-    const call = { toolCallId: `c${++step}`, title: 'rm -rf x', kind: 'execute', status: 'pending', rawInput: { command: 'rm -rf x' } }
+    // 「コマンド: 文面」で、動かすコマンドを選べる
+    const line = text.split('コマンド: ')[1]?.trim() || 'rm -rf x'
+    const call = { toolCallId: `c${++step}`, title: line, kind: 'execute', status: 'pending', rawInput: { command: line } }
     tell({ sessionUpdate: 'tool_call', ...call })
     const { outcome } = await ask(call)
     tell({ sessionUpdate: 'tool_call_update', toolCallId: call.toolCallId, status: outcome.optionId === 'yes' ? 'completed' : 'failed' })

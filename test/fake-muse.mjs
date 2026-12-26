@@ -29,8 +29,10 @@ async function turn(turnId, text) {
   else if (text.includes('様子')) say(`profile=${profile} mode=${mode}`)
   else if (text.includes('計画して')) say('[[PLAN]]\n直します')
   else if (text.includes('コマンド')) {
-    note('item/started', { sessionId: session, item: { itemId: 't1', kind: 'toolCall', status: 'inProgress', revision: 1, turnId, tool: 'shell', args: { command: 'rm -rf x' } } })
-    const picked = await ask({ kind: 'shell', command: 'rm -rf x' }, choices)
+    // 「コマンド: 文面」で、動かすコマンドを選べる
+    const line = text.split('コマンド: ')[1]?.trim() || 'rm -rf x'
+    note('item/started', { sessionId: session, item: { itemId: 't1', kind: 'toolCall', status: 'inProgress', revision: 1, turnId, tool: 'shell', args: { command: line } } })
+    const picked = await ask({ kind: 'shell', command: line }, choices)
     note('item/completed', { sessionId: session, item: { itemId: 't1', kind: 'toolCall', status: picked === 'reject' ? 'declined' : 'completed', revision: 2, turnId, tool: 'shell', visibleOutput: picked === 'reject' ? '' : 'ok' } })
     say(picked)
   } else if (text.includes('書き込んで')) {

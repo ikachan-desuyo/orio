@@ -20,7 +20,7 @@ export interface Trust {
 }
 
 export const TRUST_DEFAULTS: TrustSettings = { services: [], current: false, folders: [], kinds: [], claudeRules: [] }
-const KINDS: TrustKind[] = ['read', 'edit', 'auto', 'commands', 'image', 'orio']
+const KINDS: TrustKind[] = ['read', 'edit', 'auto', 'dev', 'commands', 'image', 'orio']
 const SERVICE_IDS: ServiceId[] = ['codex', 'claude', 'gemini', 'venice', 'copilot', 'muse']
 /** どのフォルダーの中でも、許可の設定やGitの中身なので、自動では触らせない */
 const GUARDED = new Set(['.git', '.claude', '.codex', '.gemini', '.agents', '.copilot', '.github', '.muse'])
@@ -41,7 +41,7 @@ export function guardedPaths(dataRoot: string): string[] {
   return [dataRoot, path.join(home, '.claude'), path.join(home, '.codex'), path.join(home, '.gemini'), path.join(home, '.claude.json')].map(real)
 }
 
-const isGuarded = (trust: Trust, file: string) =>
+export const isGuarded = (trust: Trust, file: string) =>
   trust.protect.some((x) => isInside(x, file)) || file.split(/[\\/]/).some((part) => GUARDED.has(part.toLowerCase()))
 
 /**

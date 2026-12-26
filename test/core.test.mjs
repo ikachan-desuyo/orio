@@ -5,7 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import http from 'node:http'
 import { after, test } from 'node:test'
-import { checkRule, childEnv, ClaudeAdapter, CodexAdapter, commandRisk, Desk, GeminiAdapter, groupModels, Hub, isInside, isNoise, layout, Painter, PhoneServer, pickService, readableCommand, resolveTrust, searchPlaces, stripMark, takeLoras, tree, trusted, VeniceAdapter } from '../dist/core.mjs'
+import { checkRule, childEnv, ClaudeAdapter, CodexAdapter, commandRisk, Desk, devCommand, GeminiAdapter, groupModels, Hub, isInside, isNoise, layout, loadTrust, movesFolder, Painter, PhoneServer, pickService, readableCommand, resolveTrust, searchPlaces, stripMark, takeLoras, tree, trusted, VeniceAdapter } from '../dist/core.mjs'
 
 const temp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'orio-test-')))
 const hubs = []
@@ -1578,4 +1578,91 @@ test('任せる範囲: Gemini は作業場所を足し、範囲の中の編集�
   await hub.send(id, 'コマンド')
   hub.resolveApproval(id, (await until(() => hub.getSession(id).items.find((x) => x.type === 'approval' && x.status === 'waiting'))).id, 'no')
   assert.equal(await last(), 'deny')
+})
+
+test('任せる範囲: 普段の開発コマンドとGit管理は、知っている形で範囲の中のものだけを通す', () => {
+  const root = path.join(temp, 'trust-dev'), folder = path.join(root, 'work'), data = path.join(root, 'data'), out = path.join(root, 'out')
+  fs.mkdirSync(path.join(folder, 'sub'), { recursive: true })
+  fs.mkdirSync(out, { recursive: true })
+  const trust = resolveTrust({ ...TRUST_OFF, services: ['gemini'], current: true, kinds: ['dev'] }, 'gemini', folder, data)
+  const ok = (command, cwd = folder) => devCommand(trust, command, cwd, folder)
+  for (const x of [
+    'git status', 'git status --short', 'git diff', 'git diff --stat HEAD~1', 'git diff --cached -- src/a.ts', 'git log --oneline -n 10', 'git log --format="%h %s" -5',
+    'git show HEAD:src/a.ts', 'git branch', 'git branch -a', 'git branch feature/x', 'git rev-parse --abbrev-ref HEAD', 'git add .', 'git add -A', 'git add src/a.ts', 'git add src/*.ts',
+    'git commit -m "日本語のメッセージ"', "git commit -am 'fix: x'", 'git push', 'git push -u origin main', 'git pull --ff-only', 'git fetch --prune', 'git switch -c feature/y',
+    'git checkout -b z', 'git stash', 'git stash list', 'git config user.name', 'git --no-pager log -3', 'git.exe status',
+    'npm test', 'npm run build', 'npm run check', 'npm run test -- test/core.test.mjs', 'node --test test/a.test.mjs', 'node build.mjs', 'tsc --noEmit', 'cargo test --release', 'go test ./...', 'python -m pytest -q tests',
+    'Get-ChildItem -Recurse src', 'Get-Content src/a.ts -Tail 20', 'ls -la',
+    // つないだもの
+    'git add -A; git commit -m "x"; git push', 'npm run check && npm test', 'git add . && git commit -m "x" && git push origin main',
+    'npm run build; if ($LASTEXITCODE -eq 0) { git add -A; git commit -m "build" } else { echo "失敗" }', 'npm run check\nnpm test', 'if (-not $?) { echo "ng" }',
+    'npm test 2>&1 | Select-Object -Last 20', 'git log --oneline | head -n 5', 'Get-Content src/a.ts | Select-String "foo"', `git add "${path.join(folder, 'a.txt')}"`,
+  ]) assert.ok(ok(x), x)
+  assert.ok(ok('git status', path.join(folder, 'sub')), '範囲の中の別の場所')
+  for (const x of [
+    // 壊す・書き換えるGitの操作
+    'git push --force', 'git push -f', 'git push --force-with-lease', 'git push origin +main', 'git push origin :main', 'git push --delete origin x', 'git push origin main -f',
+    'git push ../other main', 'git push https://example.com/x.git main', 'git reset --hard', 'git reset HEAD~1', 'git clean -fd', 'git branch -D x', 'git branch -d x', 'git branch -m a b',
+    'git checkout -- a.txt', 'git checkout main', 'git restore a.txt', 'git rebase main', 'git commit --amend -m x', 'git commit --no-verify -m x', 'git -c core.pager=x log',
+    'git -C ../other status', 'git config user.name x', 'git config --unset user.name', 'git stash drop', 'git stash clear', 'git tag -d v1', 'git rm a.txt', 'git mv a b', 'git merge --abort',
+    'git add ../out.txt', 'git add .git/config', `git add ${out}`, 'git diff --output=x.patch', 'git diff --no-index a b', 'git show HEAD:../x', 'git add -f x', 'git add -- --force x',
+    // 消す・外に出る・知らないコマンド
+    'rm -rf x', 'del x', 'Remove-Item x', 'npm install', 'npm i x', 'npx tsc', 'node -e "1"', 'node', 'npm run build --prefix ../x', 'npm test -- --script-shell x', 'curl https://example.com',
+    'cat ~/.ssh/id_rsa', 'type C:\\Windows\\win.ini', 'Get-Content ..\\secret.txt', 'cd ..', 'cmd /c git status', 'powershell -Command git status', '.\\run.ps1', 'C:\\Git\\git.exe status',
+    // 危ないつなぎ方・読み切れない書き方
+    'git status; rm -rf x', 'git status && curl http://x', 'git status || del x', 'git status | Set-Content x', 'git status > out.txt', 'git status 2> err.txt', 'git status >> log.txt',
+    'git log $(rm x)', 'git commit -m "$(rm x)"', 'git commit -m "`whoami`"', 'git commit -m `whoami`', 'echo $env:USERPROFILE', 'git status & calc', 'git status # x', '& git status',
+    'git status`; rm x', 'if (Test-Path x) { git push }', 'git status \\" ; rm -rf x ; \\"', 'git commit -m \u201cx\u201d ; rm y', 'git add *', '{ git status }', '(git status)',
+    'git status; (rm x)', 'if ($?) { git status', 'echo "x" | git commit -F -', 'git status\\\nrm x', 'FOO=1 npm test', '',
+  ]) assert.ok(!ok(x), x)
+  assert.ok(!ok('git status', out), '作業場所が範囲の外')
+  assert.ok(!ok('git status', path.join(folder, '.git')), '作業場所が守る場所')
+  assert.ok(!devCommand(resolveTrust({ ...TRUST_OFF, services: ['gemini'], current: true, kinds: ['read', 'edit'] }, 'gemini', folder, data), 'git status', folder, folder), '任せていない')
+  assert.ok(!devCommand(null, 'git status', folder, folder))
+  assert.ok(!devCommand(trust, { toString: () => 'git status' }, folder, folder))
+  for (const x of ['cd ..', 'git status; Set-Location ..', 'pushd x', 'sl x']) assert.ok(movesFolder(x), x)
+  for (const x of ['git status', 'npm run cdk', 'git commit -m "abcd"']) assert.ok(!movesFolder(x), x)
+})
+
+test('任せる範囲: 普段の開発コマンドの種類を保存し、前の版や壊れた設定は寄せる', () => {
+  const { hub, make } = setup('trust-dev-settings')
+  hub.setTrust({ services: ['gemini', 'copilot', 'muse'], kinds: ['dev'], current: true })
+  assert.deepEqual(make().state().settings.trust.kinds, ['dev'])
+  assert.deepEqual(loadTrust({ kinds: ['dev', 'shell', 1], services: ['gemini', 'x'] }).kinds, ['dev'])
+  assert.deepEqual(loadTrust({}).kinds, [])
+  hub.clearTrust()
+  assert.deepEqual(make().state().settings.trust, TRUST_OFF)
+})
+
+test('任せる範囲: Gemini は普段の開発コマンドとGit管理だけを確かめずに動かし、記録を残す', async () => {
+  const { hub, folder, root } = setup('trust-gemini-dev')
+  const outside = path.join(root, 'out')
+  fs.mkdirSync(outside)
+  const { id } = hub.createSession(folder, 'gemini', 'ask')
+  const last = async () => (await settled(hub, id)).items.at(-1).text
+  const refuse = async (text) => {
+    await hub.send(id, text)
+    const asked = await until(() => hub.getSession(id).items.find((x) => x.type === 'approval' && x.status === 'waiting'))
+    hub.resolveApproval(id, asked.id, 'no')
+    assert.equal(await last(), 'deny', text)
+    return asked
+  }
+  // 既定では、いつもどおり確かめる
+  await refuse('コマンド: git status')
+
+  hub.setTrust({ services: ['gemini'], kinds: ['read', 'edit', 'dev'], current: true })
+  for (const command of ['git status', 'git add -A; git commit -m "x"; git push', 'npm run build; if ($LASTEXITCODE -eq 0) { npm test }']) {
+    await hub.send(id, `コマンド: ${command}`)
+    assert.equal(await last(), 'allow', command)
+    const auto = hub.getSession(id).items.filter((x) => x.type === 'approval' && x.auto).at(-1)
+    assert.equal(auto.detail, command)
+    assert.equal(auto.status, 'approved')
+  }
+  // 強制プッシュ、危ないつなぎ方、範囲の外は、任せていても確かめる
+  const force = await refuse('コマンド: git push --force')
+  assert.ok(force.risk.destructive)
+  await refuse('コマンド: git status; rm -rf x')
+  await refuse(`コマンド: git status @ ${outside}`)
+  await refuse('コマンド: git reset --hard')
+  assert.equal(hub.pendingApprovals().length, 0)
 })

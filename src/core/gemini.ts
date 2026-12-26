@@ -8,6 +8,7 @@ import { clip, GO_AHEAD, PLAN_PROMPT, stripMark, type Adapter, type Run } from '
 import { DESK, deskCall } from './desk.ts'
 import { commandRisk, fileRisk } from './risk.ts'
 import { childEnv, findTool } from './tools.ts'
+import { DEV_REASON, devCommand, movesFolder } from './devcommands.ts'
 import { trusted } from './trust.ts'
 
 type Json = Record<string, any>
@@ -105,6 +106,8 @@ export class GeminiAdapter implements Adapter {
     })
 
     let session = '', talking = false, last = '', asked = false, draft = '', broke = ''
+    /** 作業場所を動かすコマンドを許可したあとは、コマンドを自動では許可しない */
+    let moved = false
     const texts = new Map<string, string>(), calls = new Map<string, Json>()
     const cancel = () => { if (session) write({ method: 'session/cancel', params: { sessionId: session } }) }
 
@@ -160,8 +163,16 @@ export class GeminiAdapter implements Adapter {
         sink.allowed({ ...describe(folder, call), reason: '任せた範囲の中なので、確かめずに許可しました。' })
         return { outcome: { outcome: 'selected', optionId: once.optionId } }
       }
+      // コマンドは、道具が渡した文面と場所だけで、普段の開発コマンドとGit管理の形かを確かめる
+      const input: Json = call.rawInput ?? call.args ?? {}
+      const command = call.kind === 'execute' || input.CommandLine ? input.CommandLine : undefined
+      if (command !== undefined && once && !moved && devCommand(trust, command, input.Cwd ? path.resolve(folder, plainPath(String(input.Cwd))) : folder, folder)) {
+        sink.allowed({ ...describe(folder, call), reason: DEV_REASON })
+        return { outcome: { outcome: 'selected', optionId: once.optionId } }
+      }
       const answer = await sink.approve({ ...describe(folder, call), reason: '', canRemember: !!always && !!once })
       if (answer === 'no' || signal.aborted) return no()
+      if (movesFolder(command)) moved = true
       return { outcome: { outcome: 'selected', optionId: (answer === 'session' ? always ?? once : once ?? always)!.optionId } }
     }
     readline.createInterface({ input: child.stdout }).on('line', (line) => {

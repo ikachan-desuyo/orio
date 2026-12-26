@@ -8,6 +8,7 @@ import { clip, GO_AHEAD, PLAN_PROMPT, stripMark, type Adapter, type Run } from '
 import { DESK, deskCall } from './desk.ts'
 import { commandRisk, fileRisk } from './risk.ts'
 import { childEnv, findTool } from './tools.ts'
+import { DEV_REASON, devCommand, movesFolder } from './devcommands.ts'
 import { trusted } from './trust.ts'
 
 type Json = Record<string, any>
@@ -144,6 +145,8 @@ export class MuseAdapter implements Adapter {
     const plan = stage === 'plan'
     const trust = plan ? null : run.trust
     let session = '', turn = '', talking = false, last = ''
+    /** 作業場所を動かすコマンドを許可したあとは、コマンドを自動では許可しない */
+    let moved = false
     const texts = new Map<string, string>(), kinds = new Map<string, string>(), tools = new Map<string, Json>()
     let finish: ((x: Json) => void) | null = null
     const finished = new Map<string, Json>()
@@ -212,9 +215,20 @@ export class MuseAdapter implements Adapter {
         sink.allowed({ title: shown.title, detail: shown.detail, risk: shown.risk, reason: '任せた範囲の中なので、確かめずに許可しました。' })
         return void send(choices.once)
       }
+      // コマンドは、道具が渡した文面と場所だけで、普段の開発コマンドとGit管理の形かを確かめる
+      const subject: Json = x.subject ?? {}
+      const args = parse(x.rawArgs)
+      const command = subject.kind === 'shell' ? subject.command ?? args.command : undefined
+      const where = subject.cwd ?? args.cwd ?? args.workdir ?? subject.workspaceRoot
+      if (command !== undefined && choices.once && !x.protectedWrite && !moved && devCommand(trust, command, where ? path.resolve(folder, String(where)) : folder, folder)) {
+        sink.allowed({ title: shown.title, detail: shown.detail, risk: shown.risk, reason: DEV_REASON })
+        return void send(choices.once)
+      }
       if (!choices.once && !choices.session) return void send(choices.no)
       const answer = await sink.approve({ title: shown.title, detail: shown.detail, risk: shown.risk, reason: x.reviewerReason ? `Muse Codeの判定: ${String(x.reviewerReason).slice(0, 300)}` : '', canRemember: !!choices.session && !!choices.once && !x.protectedWrite })
       if (answer === 'no' || signal.aborted) return void send(choices.no)
+      // 続けて使うシェルの場所が動いたかもしれないので、この実行の間は、コマンドを自動では許可しない
+      if (movesFolder(command)) moved = true
       void send((answer === 'session' ? choices.session ?? choices.once : choices.once ?? choices.session)!)
     }
     const cancel = () => { if (session) void request('turn/cancel', { commandId: uuid7(), sessionId: session, ...(turn && { turnId: turn }) }).catch(() => {}) }
