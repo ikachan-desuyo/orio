@@ -36,11 +36,15 @@ export function Menu({ at, onClose }: { at: MenuAt; onClose(): void }) {
   )
 }
 
-export type Field =
+type Options = [value: string, label: string][]
+export type Field = (
   | { id: string; type: 'text'; label: string; value?: string; optional?: boolean; /** 打った文字を隠す */ secret?: boolean }
+  | { id: string; type: 'number'; label: string; value: string; optional?: boolean; min: number; max: number; step: number | 'any' }
   | { id: string; type: 'area'; label: string; value?: string }
   | { id: string; type: 'check'; label: string; value?: boolean }
-  | { id: string; type: 'select'; label: string; value: string; options: [value: string, label: string][] }
+  | { id: string; type: 'select'; label: string; value: string; options: Options }
+  | { id: string; type: 'dropdown'; label: string; value: string; options: Options | ((values: Record<string, any>) => Options) }
+) & { when?: (values: Record<string, any>) => boolean }
 export interface FormSpec { title: string; lead?: string; warn?: string; fields?: Field[]; go: string; run(values: Record<string, any>): unknown }
 
 /** 名前を入れる、確かめる、などの小さな窓。うまくいかなかったときは、閉じずに理由を出す */
@@ -50,7 +54,8 @@ export function Form({ spec, onClose }: { spec: FormSpec; onClose(): void }) {
   const [error, setError] = useState('')
   const form = useRef<HTMLFormElement>(null)
   useEffect(() => { const first = form.current!.querySelector<HTMLInputElement>('input[type=text],input[type=password]'); if (first) { first.focus(); first.select() } }, [])
-  const ready = (spec.fields ?? []).every((x) => (x.type !== 'text' && x.type !== 'area') || (x.type === 'text' && x.optional) || String(values[x.id]).trim())
+  const fields = (spec.fields ?? []).filter((x) => !x.when || x.when(values))
+  const ready = fields.every((x) => (x.type !== 'text' && x.type !== 'area') || (x.type === 'text' && x.optional) || String(values[x.id]).trim())
   const go = async (e: Event) => {
     e.preventDefault()
     if (!ready || busy) return
@@ -64,10 +69,12 @@ export function Form({ spec, onClose }: { spec: FormSpec; onClose(): void }) {
         <h2>{spec.title}</h2>
         {spec.lead && <p class="lead">{spec.lead}</p>}
         {spec.warn && <div class="warn">{spec.warn}</div>}
-        {spec.fields?.map((x) => {
+        {fields.map((x) => {
           const set = (value: unknown) => setValues((all) => ({ ...all, [x.id]: value }))
           if (x.type === 'check') return <label key={x.id} class="check"><input type="checkbox" checked={values[x.id]} onChange={(e) => set(e.currentTarget.checked)} />{x.label}</label>
           if (x.type === 'select') return <fieldset key={x.id}><legend>{x.label}</legend>{x.options.map(([value, label]) => <label key={value} class="check"><input type="radio" name={x.id} checked={values[x.id] === value} onChange={() => set(value)} />{label}</label>)}</fieldset>
+          if (x.type === 'dropdown') return <label key={x.id}>{x.label}<select value={values[x.id]} onChange={(e) => set(e.currentTarget.value)}>{(typeof x.options === 'function' ? x.options(values) : x.options).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
+          if (x.type === 'number') return <label key={x.id}>{x.label}<input type="number" min={x.min} max={x.max} step={x.step} required={!x.optional} value={values[x.id]} onInput={(e) => set(e.currentTarget.value)} /></label>
           if (x.type === 'area') return <label key={x.id}>{x.label}<textarea rows={7} value={values[x.id]} onInput={(e) => set(e.currentTarget.value)} /></label>
           return <label key={x.id}>{x.label}{x.secret ? <input type="password" autocomplete="off" value={values[x.id]} onInput={(e) => set(e.currentTarget.value)} /> : <input type="text" value={values[x.id]} spellcheck={false} onInput={(e) => set(e.currentTarget.value)} />}</label>
         })}

@@ -3,16 +3,17 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import type { DrawEngine, DrawRequest, DrawSettings, DrawState } from '../shared.ts'
+import { DRAW_FALLBACKS, DRAW_NUMBERS, DRAW_PRESETS, drawNumberError, type DrawChoices, type DrawEngine, type DrawNumber, type DrawRequest, type DrawSettings, type DrawState, type DrawWorkflowField } from '../shared.ts'
 
 type Json = Record<string, any>
-const SIZES = { portrait: [832, 1216], square: [1024, 1024], landscape: [1216, 832] } as const
+type WorkflowValues = Required<Omit<DrawRequest, 'size' | 'seed'>> & { seed: number }
 const MAX_BYTES = 40 * 1024 * 1024
 const START_TIME = 300_000
 const DRAW_TIME = 600_000
 export const ENGINES: Record<DrawEngine, string> = { comfy: 'ComfyUI', webui: 'SD WebUI' }
 export const DRAW_DEFAULTS: DrawSettings = {
-  engine: 'comfy', model: '', steps: 28, cfg: 6,
+  engine: 'comfy', model: '', width: DRAW_PRESETS.square.width, height: DRAW_PRESETS.square.height, steps: 28, cfg: 6, seed: null,
+  comfySampler: 'euler_ancestral', comfyScheduler: 'normal', webuiSampler: 'Euler a',
   quality: 'masterpiece, best quality, very aesthetic, absurdres',
   negative: 'nsfw, worst quality, low quality, lowres, bad anatomy, bad hands, extra fingers, missing fingers, text, watermark, signature',
   workflow: '', comfyFolder: '', webuiFolder: '',
@@ -32,6 +33,50 @@ function list(folder: string): string[] {
   try {
     return fs.readdirSync(folder, { recursive: true, encoding: 'utf8' }).filter((x) => /\.(safetensors|ckpt)$/i.test(x)).sort()
   } catch { return [] }
+}
+
+function choices(values: unknown, fallback: string[]): string[] {
+  const names = Array.isArray(values) ? values.filter((x): x is string => typeof x === 'string' && !!x.trim()) : []
+  return names.length ? [...new Set(names)] : fallback
+}
+
+function checkRequest(request: DrawRequest) {
+  const { prompt, size } = request
+  if (typeof prompt !== 'string' || !prompt.trim() || prompt.length > 8000) throw new Error('描きたいものを書いてください。')
+  if (size !== undefined && (typeof size !== 'string' || !Object.hasOwn(DRAW_PRESETS, size))) throw new Error('大きさは portrait、square、landscape のどれかにしてください。')
+  for (const name of Object.keys(DRAW_NUMBERS) as DrawNumber[]) {
+    const value = request[name]
+    if (value === undefined || (name === 'seed' && value === null)) continue
+    const error = drawNumberError(name, value)
+    if (error) throw new Error(error)
+  }
+  for (const name of ['negative', 'model', 'sampler_name', 'scheduler'] as const) {
+    const value = request[name]
+    if (value !== undefined && (typeof value !== 'string' || value.length > 8000)) throw new Error('画像の指定が正しくありません。')
+  }
+}
+
+function mapWorkflowInputs(flow: Json, replace: (name: DrawWorkflowField) => string | number): Json {
+  const fill = (value: unknown): unknown => {
+    if (Array.isArray(value)) return value.map(fill)
+    if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([key, input]) => [key, fill(input)]))
+    if (typeof value !== 'string') return value
+    const whole = /^\{(seed|width|height|steps|cfg|model|sampler_name|scheduler)\}$/.exec(value)
+    return whole ? replace(whole[1] as DrawWorkflowField) : value.replace(/\{(prompt|negative)\}/g, (_, name: 'prompt' | 'negative') => String(replace(name)))
+  }
+  return Object.fromEntries(Object.entries(flow).map(([id, node]) => [id, { ...node, inputs: fill(node.inputs) }]))
+}
+
+function readWorkflow(file: string) {
+  let flow: Json
+  try { flow = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '')) } catch (error) { throw new Error(`ワークフローを読めません。${(error as Error).message}`) }
+  if (!flow || Array.isArray(flow) || typeof flow !== 'object' || !Object.values(flow).every((x) => typeof x?.class_type === 'string' && x.class_type)) {
+    throw new Error('ワークフローには、ComfyUIの「Export (API)」で書き出したファイルを指定してください。')
+  }
+  const fields = new Set<DrawWorkflowField>()
+  mapWorkflowInputs(flow, (name) => { fields.add(name); return `{${name}}` })
+  if (!fields.has('prompt')) throw new Error('ワークフローの指示の欄に {prompt} と書いておいてください。')
+  return { flow, fields }
 }
 
 /** 「<lora:名前:強さ>」を取り出す。WebUIと同じ書き方を、ComfyUIでも使えるようにする */
@@ -73,11 +118,21 @@ export class Painter {
   ready(settings: DrawSettings) { return !!this.#folder(settings.engine, settings) }
 
   async state(settings: DrawSettings): Promise<DrawState> {
-    const engines = await Promise.all((Object.keys(ENGINES) as DrawEngine[]).map(async (id) => ({
-      id, label: ENGINES[id], folder: this.#folder(id, settings), running: await this.#running(id), ours: this.#alive(id),
-    })))
-    const all = (kind: 'checkpoints' | 'loras') => [...new Set(this.#models(settings.engine, settings, kind).flatMap(list))]
-    return { engines, models: all('checkpoints'), loras: all('loras').map((x) => x.replace(/\.[^.]+$/, '')), busy: this.#busy }
+    let workflow: DrawState['workflow'] = null
+    if (settings.engine === 'comfy' && settings.workflow) {
+      try { workflow = { path: settings.workflow, fields: [...readWorkflow(settings.workflow).fields] } }
+      catch (error) { workflow = { path: settings.workflow, fields: [], error: (error as Error).message } }
+    }
+    const describe = async (id: DrawEngine) => {
+      const running = await this.#running(id)
+      const options = running ? await this.#sampling(id) : DRAW_FALLBACKS[id]
+      const models = [...new Set(this.#models(id, settings, 'checkpoints').flatMap(list))]
+      return { engine: { id, label: ENGINES[id], folder: this.#folder(id, settings), running, ours: this.#alive(id) }, options: { ...options, models } }
+    }
+    const [comfy, webui] = await Promise.all([describe('comfy'), describe('webui')])
+    const options = { comfy: comfy.options, webui: webui.options }
+    const loras = [...new Set(this.#models(settings.engine, settings, 'loras').flatMap(list))].map((x) => x.replace(/\.[^.]+$/, ''))
+    return { engines: [comfy.engine, webui.engine], choices: options, models: options[settings.engine].models, loras, workflow, busy: this.#busy }
   }
 
   #say(text: string) { this.#busy = text; this.changed(this.#busy) }
@@ -99,6 +154,19 @@ export class Painter {
   async #running(id: DrawEngine): Promise<boolean> {
     if (this.#preparing(id)) return false
     try { await (await this.#call(id, id === 'comfy' ? '/system_stats' : '/sdapi/v1/options', undefined, 3000)).arrayBuffer(); return true } catch { return false }
+  }
+
+  async #sampling(id: DrawEngine): Promise<Omit<DrawChoices, 'models'>> {
+    const { samplers, schedulers } = DRAW_FALLBACKS[id]
+    try {
+      if (id === 'comfy') {
+        const info = await (await this.#call(id, '/object_info/KSampler', undefined, 3000)).json() as Json
+        const required = info?.KSampler?.input?.required
+        return { samplers: choices(required?.sampler_name?.[0], samplers), schedulers: choices(required?.scheduler?.[0], schedulers) }
+      }
+      const info: unknown = await (await this.#call(id, '/sdapi/v1/samplers', undefined, 3000)).json()
+      return { samplers: choices(Array.isArray(info) ? info.map((x) => x?.name) : null, samplers), schedulers }
+    } catch { return DRAW_FALLBACKS[id] }
   }
 
   async #start(id: DrawEngine, settings: DrawSettings) {
@@ -143,11 +211,24 @@ export class Painter {
   }
 
   /** 1枚ずつ順番に作る。返すのはPNG */
-  draw(request: DrawRequest, settings: DrawSettings, signal?: AbortSignal): Promise<{ data: Buffer; seed: number }> {
+  draw(request: DrawRequest, settings: DrawSettings, signal?: AbortSignal): Promise<{ data: Buffer; seed: number | null }> {
     const done = this.#queue.then(async () => {
       if (this.#closed) throw new Error('Orioを終了しています。')
       signal?.throwIfAborted()
-      const id = (this.#engine = settings.engine)
+      checkRequest(request)
+      const id = settings.engine
+      if (id === 'webui' && request.scheduler !== undefined) throw new Error('スケジューラーはComfyUIで指定できます。')
+      const custom = id === 'comfy' && settings.workflow ? readWorkflow(settings.workflow) : null
+      const preset = request.size === undefined ? undefined : DRAW_PRESETS[request.size]
+      const seed = (request.seed === undefined ? settings.seed : request.seed) ?? crypto.randomInt(1, 2 ** 32 - 1)
+      const values: WorkflowValues = {
+        prompt: request.prompt, negative: join(settings.negative, request.negative ?? ''), seed,
+        width: request.width ?? preset?.width ?? settings.width, height: request.height ?? preset?.height ?? settings.height,
+        model: request.model || settings.model, steps: request.steps ?? settings.steps, cfg: request.cfg ?? settings.cfg,
+        sampler_name: request.sampler_name?.trim() || (id === 'comfy' ? settings.comfySampler : settings.webuiSampler),
+        scheduler: request.scheduler?.trim() || settings.comfyScheduler,
+      }
+      this.#engine = id
       this.#cancelled = false
       this.#ticket = ''
       const stop = () => { void this.cancel() }
@@ -155,11 +236,10 @@ export class Painter {
       try {
         await this.#start(id, settings)
         this.#say('画像を作っています')
-        const seed = request.seed ?? crypto.randomInt(1, 2 ** 32 - 1)
-        const data = await (id === 'comfy' ? this.#comfy(request, settings, seed) : this.#webui(request, settings, seed))
+        const data = await (id === 'comfy' ? this.#comfy(values, settings, custom) : this.#webui(values, settings, !!request.model))
         if (this.#cancelled) throw new Error('画像の作成を中止しました。')
         if (data.length > MAX_BYTES || !data.subarray(0, 4).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47]))) throw new Error('届いた画像を読み取れませんでした。')
-        return { data, seed }
+        return { data, seed: !custom || custom.fields.has('seed') ? seed : null }
       } catch (error) {
         throw this.#cancelled ? new Error('画像の作成を中止しました。') : error
       } finally { signal?.removeEventListener('abort', stop); this.#engine = null; this.#say('') }
@@ -168,24 +248,28 @@ export class Painter {
     return done
   }
 
-  async #comfy(request: DrawRequest, settings: DrawSettings, seed: number): Promise<Buffer> {
-    const [width, height] = SIZES[request.size]
-    const known = this.#models('comfy', settings, 'checkpoints').flatMap(list), added = this.#models('comfy', settings, 'loras').flatMap(list)
-    const { text, loras } = takeLoras(request.prompt)
-    const values: Json = { prompt: join(settings.quality, text), negative: join(settings.negative, request.negative ?? ''), seed, width, height }
+  async #comfy(values: WorkflowValues, settings: DrawSettings, custom: ReturnType<typeof readWorkflow> | null): Promise<Buffer> {
+    const { text, loras } = takeLoras(values.prompt)
+    const prompt = join(settings.quality, text)
     let flow: Json
-    if (settings.workflow) {
-      try { flow = JSON.parse(fs.readFileSync(settings.workflow, 'utf8')) } catch (error) { throw new Error(`ワークフローを読めません。${(error as Error).message}`) }
-      if (!flow || !Object.values(flow).every((x) => x?.class_type)) throw new Error('ワークフローには、ComfyUIの「Export (API)」で書き出したファイルを指定してください。')
-      if (!JSON.stringify(flow).includes('{prompt}')) throw new Error('ワークフローの指示の欄に {prompt} と書いておいてください。')
+    if (custom) {
+      let model = values.model
+      if (custom.fields.has('model') && !model) {
+        model = this.#models('comfy', settings, 'checkpoints').flatMap(list)[0] ?? ''
+        if (!model) throw new Error('ワークフローの {model} に使うモデルを指定してください。')
+      }
+      const inputs = { ...values, prompt, model }
+      flow = mapWorkflowInputs(custom.flow, (name) => inputs[name])
     } else {
-      const model = request.model || settings.model || known[0]
+      const known = this.#models('comfy', settings, 'checkpoints').flatMap(list)
+      const model = values.model || known[0]
       if (!model || !known.includes(model)) throw new Error(model ? `モデル「${model}」がありません。` : 'ComfyUIのモデル（checkpoints）がありません。')
+      const added = loras.length ? this.#models('comfy', settings, 'loras').flatMap(list) : []
       let from = ['4', 0], clip = ['4', 1]
       flow = {
-        3: { class_type: 'KSampler', inputs: { seed: '{seed}', steps: settings.steps, cfg: settings.cfg, sampler_name: 'euler_ancestral', scheduler: 'normal', denoise: 1, positive: ['6', 0], negative: ['7', 0], latent_image: ['5', 0] } },
+        3: { class_type: 'KSampler', inputs: { seed: values.seed, steps: values.steps, cfg: values.cfg, sampler_name: values.sampler_name, scheduler: values.scheduler, denoise: 1, positive: ['6', 0], negative: ['7', 0], latent_image: ['5', 0] } },
         4: { class_type: 'CheckpointLoaderSimple', inputs: { ckpt_name: model } },
-        5: { class_type: 'EmptyLatentImage', inputs: { width: '{width}', height: '{height}', batch_size: 1 } },
+        5: { class_type: 'EmptyLatentImage', inputs: { width: values.width, height: values.height, batch_size: 1 } },
         8: { class_type: 'VAEDecode', inputs: { samples: ['3', 0], vae: ['4', 2] } },
         // ComfyUIの側には残さない
         9: { class_type: 'PreviewImage', inputs: { images: ['8', 0] } },
@@ -198,12 +282,10 @@ export class Painter {
         clip = [String(100 + i), 1]
       }
       flow[3].inputs.model = from
-      flow[6] = { class_type: 'CLIPTextEncode', inputs: { text: '{prompt}', clip } }
-      flow[7] = { class_type: 'CLIPTextEncode', inputs: { text: '{negative}', clip } }
+      flow[6] = { class_type: 'CLIPTextEncode', inputs: { text: prompt, clip } }
+      flow[7] = { class_type: 'CLIPTextEncode', inputs: { text: values.negative, clip } }
     }
-    const fill = (x: any): any => (Array.isArray(x) ? x.map(fill) : x && typeof x === 'object' ? Object.fromEntries(Object.entries(x).map(([k, v]) => [k, fill(v)]))
-      : typeof x !== 'string' ? x : /^\{(seed|width|height)\}$/.test(x) ? values[x.slice(1, -1)] : x.replace(/\{(prompt|negative)\}/g, (_, name: string) => values[name]))
-    const { prompt_id: ticket } = await (await this.#call('comfy', '/prompt', { prompt: fill(flow), client_id: crypto.randomUUID() })).json() as Json
+    const { prompt_id: ticket } = await (await this.#call('comfy', '/prompt', { prompt: flow, client_id: crypto.randomUUID() })).json() as Json
     this.#ticket = ticket
     for (const until = Date.now() + DRAW_TIME; Date.now() < until; await wait(400)) {
       if (this.#cancelled) throw new Error('画像の作成を中止しました。')
@@ -218,13 +300,12 @@ export class Painter {
     throw new Error('画像の作成が時間内に終わりませんでした。')
   }
 
-  async #webui(request: DrawRequest, settings: DrawSettings, seed: number): Promise<Buffer> {
-    const [width, height] = SIZES[request.size]
-    const model = request.model || settings.model
+  async #webui(values: WorkflowValues, settings: DrawSettings, temporaryModel: boolean): Promise<Buffer> {
+    const { prompt, negative, width, height, seed, model, steps, cfg, sampler_name } = values
     const { images } = await (await this.#call('webui', '/sdapi/v1/txt2img', {
-      prompt: join(settings.quality, request.prompt), negative_prompt: join(settings.negative, request.negative ?? ''), width, height, seed,
-      steps: settings.steps, cfg_scale: settings.cfg, sampler_name: 'Euler a', batch_size: 1, n_iter: 1, save_images: false,
-      ...(model ? { override_settings: { sd_model_checkpoint: model }, override_settings_restore_afterwards: false } : {}),
+      prompt: join(settings.quality, prompt), negative_prompt: negative, width, height, seed,
+      steps, cfg_scale: cfg, sampler_name, batch_size: 1, n_iter: 1, save_images: false,
+      ...(model ? { override_settings: { sd_model_checkpoint: model }, override_settings_restore_afterwards: temporaryModel } : {}),
     }, DRAW_TIME)).json() as Json
     if (!images?.[0]) throw new Error('SD WebUIから画像が届きませんでした。')
     return Buffer.from(String(images[0]).split(',').at(-1)!, 'base64')

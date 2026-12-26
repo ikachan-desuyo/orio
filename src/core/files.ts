@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process'
 import crypto from 'node:crypto'
 import fs from 'node:fs/promises'
 import path from 'node:path'
+import { fileImageMime } from '../file-images.mts'
 import type { Changes, Commit, CommitDetail, CommitRef, FileDiff, FileView, History, SearchResult } from '../shared.ts'
 import { checkHash, doing, remotes } from './git.ts'
 import { isInside } from './risk.ts'
@@ -18,7 +19,6 @@ const MAX_FILES = 20_000
 const MAX_HITS = 500
 const SEARCH_TIME = 10_000
 const MAX_COMMITS = 10_000
-const IMAGES: Record<string, string> = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.bmp': 'image/bmp', '.ico': 'image/x-icon' }
 
 /** 名前の見た目だけでなく、リンクをたどった先もフォルダーの中かを確かめる */
 export async function locate(folder: string, relative: string): Promise<string> {
@@ -38,7 +38,7 @@ function decode(data: Buffer): string | null {
 export async function readFile(folder: string, relative: string): Promise<FileView> {
   const file = await locate(folder, relative)
   const { size } = await fs.stat(file)
-  const mime = IMAGES[path.extname(file).toLowerCase()]
+  const mime = fileImageMime(file)
   if (mime && size <= MAX_IMAGE) return { kind: 'image', url: `data:${mime};base64,${(await fs.readFile(file)).toString('base64')}` }
   if (mime || size > MAX_TEXT) return { kind: 'none', note: `大きいため表示しません（${(size / 1e6).toFixed(1)}MB）。` }
   const data = await fs.readFile(file)
@@ -174,7 +174,7 @@ export async function search(folder: string, text: string): Promise<SearchResult
       try {
         const file = await locate(folder, name)
         const stat = await fs.stat(file)
-        if (!stat.isFile() || stat.size > MAX_TEXT || IMAGES[path.extname(file).toLowerCase()]) return []
+        if (!stat.isFile() || stat.size > MAX_TEXT || fileImageMime(file)) return []
         const body = decode(await fs.readFile(file))
         if (body === null || !body.toLowerCase().includes(wanted)) return []
         return body.split(/\r?\n/).flatMap((line, n) => {

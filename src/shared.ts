@@ -102,16 +102,50 @@ export interface Limit { label: string; used: number; resetsAt: number | null }
 export interface ServiceLimits { service: ServiceId; limits: Limit[]; note: string }
 /** このPCの中で画像を作るソフト */
 export type DrawEngine = 'comfy' | 'webui'
-export type DrawSize = 'portrait' | 'square' | 'landscape'
+export const DRAW_PRESETS = {
+  portrait: { label: '縦長', width: 832, height: 1216 },
+  square: { label: '正方形', width: 1024, height: 1024 },
+  landscape: { label: '横長', width: 1216, height: 832 },
+} as const
+export type DrawSize = keyof typeof DRAW_PRESETS
+export const DRAW_NUMBERS = {
+  width: { label: '幅', min: 64, max: 2048, step: 8 },
+  height: { label: '高さ', min: 64, max: 2048, step: 8 },
+  steps: { label: 'ステップ数', min: 1, max: 80, step: 1 },
+  cfg: { label: 'CFG', min: 1, max: 20, step: 'any' },
+  seed: { label: 'シード', min: 0, max: 4294967295, step: 1 },
+} as const
+export type DrawNumber = keyof typeof DRAW_NUMBERS
+export function drawNumberError(name: DrawNumber, value: unknown): string {
+  const { label, min, max, step } = DRAW_NUMBERS[name]
+  if (typeof value === 'number' && Number.isFinite(value) && value >= min && value <= max && (step === 'any' || value % step === 0)) return ''
+  return `${label}は ${min}〜${max}${step === 8 ? ' の8の倍数' : step === 1 ? ' の整数' : ''}にしてください。`
+}
 export interface DrawSettings {
   engine: DrawEngine; /** 空なら最初に見つかったもの */ model: string; steps: number; cfg: number
+  width: number; height: number; /** null なら毎回ランダム */ seed: number | null
+  comfySampler: string; comfyScheduler: string; webuiSampler: string
   /** いつも付ける言葉と、いつも避ける言葉 */
   quality: string; negative: string
   /** 自分のワークフロー（ComfyUIの Export (API)）。空なら標準のもの */
   workflow: string; /** ソフトのフォルダー。空なら自動で探す */ comfyFolder: string; webuiFolder: string
 }
-export interface DrawRequest { prompt: string; negative?: string; size: DrawSize; model?: string; seed?: number }
-export interface DrawState { engines: { id: DrawEngine; label: string; /** 見つかった場所。空なら使えない */ folder: string; running: boolean; ours: boolean }[]; models: string[]; loras: string[]; /** 今していること。空なら何もしていない */ busy: string }
+export interface DrawRequest {
+  prompt: string; negative?: string; size?: DrawSize; width?: number; height?: number
+  model?: string; seed?: number | null; steps?: number; cfg?: number; sampler_name?: string; scheduler?: string
+}
+export type DrawWorkflowField = Exclude<keyof DrawRequest, 'size'>
+export interface DrawChoices { models: string[]; samplers: string[]; schedulers: string[] }
+export const DRAW_FALLBACKS = {
+  comfy: { samplers: ['euler_ancestral', 'euler', 'dpmpp_2m', 'dpmpp_2m_sde', 'heun', 'ddim'], schedulers: ['normal', 'karras', 'exponential', 'simple', 'sgm_uniform'] },
+  webui: { samplers: ['Euler a', 'Euler', 'DPM++ 2M', 'DPM++ 2M SDE', 'Heun', 'DDIM'], schedulers: [] },
+} satisfies Record<DrawEngine, Omit<DrawChoices, 'models'>>
+export interface DrawState {
+  engines: { id: DrawEngine; label: string; folder: string; running: boolean; ours: boolean }[]
+  models: string[]; loras: string[]; choices: Record<DrawEngine, DrawChoices>
+  workflow: { path: string; fields: DrawWorkflowField[]; error?: string } | null
+  /** 今していること。空なら何もしていない */ busy: string
+}
 export type ModelChoice = { model: string; effort: string }
 export interface Session extends SessionMeta { items: Item[] }
 
@@ -314,7 +348,7 @@ export interface HubApi {
   drawState(): Promise<DrawState>
   setDraw(patch: Partial<DrawSettings>): void
   /** 画像を作って、フォルダーの中に保存する。返すのは保存した場所 */
-  draw(folder: string, request: DrawRequest): Promise<{ path: string; seed: number }>
+  draw(folder: string, request: DrawRequest): Promise<{ path: string; seed: number | null }>
   cancelDraw(): Promise<void>
   /** Orioが起動した画像生成ソフトを止める */
   quitDraw(): void

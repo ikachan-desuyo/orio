@@ -1,13 +1,17 @@
 import crypto from 'node:crypto'
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { SERVICES, VIEWS } from '../shared.ts'
+import { DRAW_NUMBERS, SERVICES, VIEWS, type DrawNumber } from '../shared.ts'
 
 type Json = Record<string, any>
 /** AIのツールに渡す、Orioの道具の場所 */
 export interface DeskAccess { url: string; authorization: string }
 
 const text = (description: string) => ({ type: 'string', description })
+const drawNumber = (name: DrawNumber, description: string) => {
+  const { min, max, step } = DRAW_NUMBERS[name]
+  return { type: step === 'any' ? 'number' : 'integer', minimum: min, maximum: max, ...(step === 8 && { multipleOf: step }), description }
+}
 const SERVICE_IDS = Object.keys(SERVICES)
 const TASK = text('list_tasks で分かるタスクの番号')
 const LIGHT = { readOnlyHint: false, destructiveHint: false, openWorldHint: false }, HEAVY = { ...LIGHT, destructiveHint: true }
@@ -28,11 +32,14 @@ const TOOLS = [
 ]
 const DRAW_TOOLS = [
   { name: 'image_models', title: '画像のモデルを見る', description: 'このPCの中で画像を作るときに使える、モデルとLoRAの一覧を返します。', inputSchema: { type: 'object', properties: {} }, annotations: { readOnlyHint: true } },
-  { name: 'generate_image', title: '画像を作る', description: 'このPCの中のStable Diffusionで画像を1枚作り、開いているフォルダーにPNGで保存して、場所を返します。料金はかかりません。初回は起動に1〜2分かかります。モデルはイラスト向けのSDXLで、文字を描くのは苦手です。', inputSchema: { type: 'object', properties: {
+  { name: 'generate_image', title: '画像を作る', description: 'このPCの中のStable Diffusionで画像を1枚作り、開いているフォルダーにPNGで保存して、場所を返します。画像をチャットに表示するには、返された相対パスを使って ![画像の説明](generated_images/foo.png) の形で返してください。パスの空白や丸括弧などはURLエンコードしてください。料金はかかりません。初回は起動に1〜2分かかります。モデルはイラスト向けのSDXLで、文字を描くのは苦手です。', inputSchema: { type: 'object', properties: {
     prompt: text('描きたいもの。英語のDanbooruタグをコンマで区切って書く（例: no humans, scenery, mountain, lake, sunrise）。画質の言葉は自動で付く。LoRAは <lora:名前:強さ>'),
-    negative: text('避けたいもの。省略できる'), size: { type: 'string', enum: ['portrait', 'square', 'landscape'], description: '縦長 832x1216、正方形 1024x1024、横長 1216x832' },
-    path: text('保存する場所。フォルダーからの相対で、.png で終える。省略すると generated_images の中'), model: text('image_models で分かるモデルの名前。省略できる'), seed: { type: 'integer', description: '同じ絵を作り直すときの番号。省略できる' },
-  }, required: ['prompt', 'size'] }, annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false } },
+    negative: text('避けたいもの。省略できる'), size: { type: 'string', enum: ['portrait', 'square', 'landscape'], description: '縦長 832x1216、正方形 1024x1024、横長 1216x832。省略すると画像の設定の既定値' },
+    width: drawNumber('width', '幅。size や既定の幅を上書きする'), height: drawNumber('height', '高さ。size や既定の高さを上書きする'),
+    path: text('保存する場所。フォルダーからの相対で、.png で終える。省略すると generated_images の中'), model: text('image_models で分かるモデルの名前。省略できる'),
+    seed: { ...drawNumber('seed', '同じ絵を作り直すときの番号。null でランダム、省略すると既定値'), type: ['integer', 'null'] },
+    steps: drawNumber('steps', 'ステップ数'), cfg: drawNumber('cfg', '指示への忠実さ'), sampler_name: text('使うソフトで選べるサンプラーの名前'), scheduler: text('ComfyUIのスケジューラーの名前'),
+  }, required: ['prompt'] }, annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false } },
 ]
 export const DESK = 'orio'
 /** 会話に出す、道具を使った記録 */

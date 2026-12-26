@@ -1,13 +1,18 @@
 import { useEffect, useState } from 'preact/hooks'
-import type { DrawSettings, DrawSize, DrawState } from '../shared.ts'
+import { DRAW_FALLBACKS, DRAW_NUMBERS, DRAW_PRESETS, drawNumberError, type DrawNumber, type DrawRequest, type DrawSettings, type DrawState, type DrawWorkflowField } from '../shared.ts'
 import { hub, phone } from './api.ts'
 import { Icon } from './parts.tsx'
 
-const SIZES: Record<DrawSize, string> = { portrait: '縦長', square: '正方形', landscape: '横長' }
 const FOLDER = 'generated_images'
 const MAX_THUMBS = 24
-export interface DrawForm { prompt: string; negative: string; size: DrawSize; count: number }
-export const DRAW_FORM: DrawForm = { prompt: '', negative: '', size: 'square', count: 1 }
+export type DrawForm = { prompt: string; negative: string; count: number } & Partial<Record<DrawNumber | 'comfyModel' | 'webuiModel' | 'comfySampler' | 'webuiSampler' | 'comfyScheduler', string>>
+export const DRAW_FORM: DrawForm = { prompt: '', negative: '', count: 1 }
+
+export function drawOptions(names: string[], selected: string, label = (name: string) => name): [string, string][] {
+  const options = names.map((name): [string, string] => [name, label(name)])
+  if (selected && !names.includes(selected)) options.push([selected, `${label(selected)}（候補一覧にありません）`])
+  return options
+}
 
 function Thumb({ folder, path, active, onOpen, onInsert }: { folder: string; path: string; active: boolean; onOpen(path: string): void; onInsert(path: string): void }) {
   const [url, setUrl] = useState('')
@@ -26,20 +31,57 @@ export function DrawPane({ folder, settings, form, busy, made, active, onForm, o
   const [state, setState] = useState<DrawState | null>(null)
   const [images, setImages] = useState<string[]>([])
   const [waiting, setWaiting] = useState(0)
-  useEffect(() => { let current = true; hub.drawState().then((x) => { if (current) setState(x) }, onError); return () => { current = false } }, [busy, settings])
+  useEffect(() => { let current = true; hub.drawState().then((x) => { if (current) setState(x) }, (error) => { if (current) onError(error) }); return () => { current = false } }, [busy, settings])
   useEffect(() => {
     let current = true
     hub.listFiles(folder, FOLDER).then((all) => { if (current) setImages(all.filter((x) => !x.dir && /\.png$/i.test(x.name)).map((x) => x.path).reverse().slice(0, MAX_THUMBS)) }, () => { if (current) setImages([]) })
     return () => { current = false }
   }, [folder, made])
-  const engine = state?.engines.find((x) => x.id === settings.engine)
+  const id = settings.engine
+  const engine = state?.engines.find((x) => x.id === id)
+  const custom = id === 'comfy' && !!settings.workflow
+  const workflow = state?.workflow?.path === settings.workflow ? state.workflow : null
+  const supports = (name: DrawWorkflowField) => custom ? !!workflow?.fields.includes(name) : name !== 'scheduler' || id === 'comfy'
+  const sampling = state?.choices[id] ?? DRAW_FALLBACKS[id]
+  const modelKey = id === 'comfy' ? 'comfyModel' : 'webuiModel'
+  const samplerKey = id === 'comfy' ? 'comfySampler' : 'webuiSampler'
+  const showSizes = supports('width') || supports('height')
+  const showLoras = !custom && !!state?.loras.length
+  const numbers = (Object.keys(DRAW_NUMBERS) as DrawNumber[]).filter(supports)
+  const value = (name: DrawNumber) => form[name] ?? String(settings[name] ?? '')
+  const errors = Object.fromEntries(numbers.map((name) => [name, name === 'seed' && value(name) === '' ? '' : drawNumberError(name, value(name) === '' ? NaN : Number(value(name)))]))
+  const canDraw = !!form.prompt.trim() && !!(engine?.folder || engine?.running) && (!custom || (!!workflow && !workflow.error)) && !Object.values(errors).some(Boolean)
+  const numberInput = (name: DrawNumber) => {
+    const { label, min, max, step } = DRAW_NUMBERS[name]
+    return <label>{label}<input type="number" min={min} max={max} step={step} required={name !== 'seed'} value={value(name)} placeholder={name === 'seed' ? 'ランダム' : undefined}
+      aria-invalid={!!errors[name]} onInput={(e) => onForm({ ...form, [name]: e.currentTarget.validity.badInput ? 'NaN' : e.currentTarget.value })} />
+      {errors[name] && <small class="draw-error">{errors[name]}</small>}
+    </label>
+  }
+  const override = (name: typeof modelKey | typeof samplerKey | 'comfyScheduler', label: string, names: string[], defaultValue: string) => (
+    <label>{label}<select value={form[name] ?? ''} onChange={(e) => onForm({ ...form, [name]: e.currentTarget.value || undefined })}>
+      <option value="">既定（{defaultValue || '自動'}）</option>
+      {drawOptions(names, form[name] ?? '').map(([key, title]) => <option key={key} value={key}>{title}</option>)}
+    </select></label>
+  )
   const go = async () => {
-    if (!form.prompt.trim() || waiting) return
+    if (!canDraw || waiting || busy) return
+    const request: DrawRequest = { prompt: form.prompt }
+    if (supports('negative') && form.negative) request.negative = form.negative
+    for (const name of numbers) {
+      const input = form[name]
+      if (input === undefined) continue
+      if (name === 'seed') request.seed = input === '' ? null : Number(input)
+      else request[name] = Number(input)
+    }
+    if (supports('model') && form[modelKey]) request.model = form[modelKey]
+    if (supports('sampler_name') && form[samplerKey]) request.sampler_name = form[samplerKey]
+    if (supports('scheduler') && form.comfyScheduler) request.scheduler = form.comfyScheduler
     setWaiting(form.count)
     try {
       for (let left = form.count; left > 0; left--) {
         setWaiting(left)
-        const { path } = await hub.draw(folder, { prompt: form.prompt, negative: form.negative || undefined, size: form.size })
+        const { path } = await hub.draw(folder, request)
         onOpen(path)
       }
     } catch (error) { onError(error) } finally { setWaiting(0) }
@@ -48,18 +90,33 @@ export function DrawPane({ folder, settings, form, busy, made, active, onForm, o
     <div class="scroll draw">
       <textarea aria-label="描きたいもの" rows={5} placeholder={'描きたいもの（英語のタグが得意です）\n例: no humans, scenery, lake, mountain, sunrise'} value={form.prompt} onInput={(e) => onForm({ ...form, prompt: e.currentTarget.value })}
         onKeyDown={(e) => { if (e.key === 'Enter' && e.ctrlKey && !e.isComposing) { e.preventDefault(); void go() } }} />
-      <details><summary>避けたいもの、LoRA</summary>
-        <textarea aria-label="避けたいもの" rows={2} placeholder="避けたいもの" value={form.negative} onInput={(e) => onForm({ ...form, negative: e.currentTarget.value })} />
-        {state?.loras.map((x) => <button key={x} class="chip" title="描きたいものに足す" onClick={() => onForm({ ...form, prompt: `${form.prompt.trim().replace(/,$/, '')}${form.prompt.trim() ? ', ' : ''}<lora:${x}:0.8>` })}>＋ {x}</button>)}
-      </details>
-      <div class="seg">{(Object.keys(SIZES) as DrawSize[]).map((x) => <button key={x} aria-pressed={x === form.size} onClick={() => onForm({ ...form, size: x })}>{SIZES[x]}</button>)}</div>
+      {(supports('negative') || showLoras) && <details><summary>{supports('negative') ? showLoras ? '避けたいもの、LoRA' : '避けたいもの' : 'LoRA'}</summary>
+        {supports('negative') && <textarea aria-label="避けたいもの" rows={2} placeholder="避けたいもの" value={form.negative} onInput={(e) => onForm({ ...form, negative: e.currentTarget.value })} />}
+        {showLoras && state?.loras.map((x) => <button key={x} class="chip" title="描きたいものに足す" onClick={() => onForm({ ...form, prompt: `${form.prompt.trim().replace(/,$/, '')}${form.prompt.trim() ? ', ' : ''}<lora:${x}:0.8>` })}>＋ {x}</button>)}
+      </details>}
+      {custom && (workflow?.error ? <p class="warn" role="alert">{workflow.error}</p> : <small class="draw-hint">{workflow ? '表示されていない項目はワークフローで決まります。' : 'ワークフローを調べています'}</small>)}
+      {supports('width') && supports('height') && <div class="seg">{Object.values(DRAW_PRESETS).map(({ label, width, height }) => <button key={label} title={`${width} × ${height}`} aria-pressed={Number(value('width')) === width && Number(value('height')) === height}
+        onClick={() => onForm({ ...form, width: String(width), height: String(height) })}>{label}</button>)}</div>}
+      {showSizes && <div class="draw-fields">{supports('width') && numberInput('width')}{supports('height') && numberInput('height')}</div>}
+      {(['model', 'steps', 'cfg', 'sampler_name', 'scheduler', 'seed'] as const).some(supports) && <details>
+        <summary>詳細設定{(errors.steps || errors.cfg || errors.seed) && '（入力を確認）'}</summary>
+        <div class="draw-fields draw-advanced">
+          {supports('model') && override(modelKey, 'モデル上書き', state?.choices[id].models ?? [], settings.model)}
+          {supports('sampler_name') && override(samplerKey, 'サンプラー', sampling.samplers, settings[samplerKey])}
+          {supports('scheduler') && override('comfyScheduler', 'スケジューラー', sampling.schedulers, settings.comfyScheduler)}
+          {supports('steps') && numberInput('steps')}
+          {supports('cfg') && numberInput('cfg')}
+          {supports('seed') && numberInput('seed')}
+        </div>
+        <button class="chip" onClick={() => onForm({ prompt: form.prompt, negative: form.negative, count: form.count })}>既定値に戻す</button>
+      </details>}
       <div class="drawrow">
         <select class="chip" aria-label="枚数" value={form.count} onChange={(e) => onForm({ ...form, count: Number(e.currentTarget.value) })}>{[1, 2, 4, 8].map((x) => <option key={x} value={x}>{x}枚</option>)}</select>
         {waiting || busy ? <button class="sub" onClick={() => hub.cancelDraw().catch(onError)}>中止</button>
-          : <button class="go" disabled={!form.prompt.trim() || !engine?.folder} title="Ctrl+Enter" onClick={go}>作る</button>}
+          : <button class="go" disabled={!canDraw} title="Ctrl+Enter" onClick={go}>作る</button>}
       </div>
       {(busy || waiting > 0) && <p class="now" role="status"><i class="dot" />{busy || '順番を待っています'}{waiting > 1 && `（あと${waiting}枚）`}</p>}
-      <div class="drawstate"><span>{!engine ? '調べています' : !engine.folder ? `${engine.label}が見つかりません` : `${engine.label}: ${engine.running ? '起動中' : busy ? '準備中' : '停止中（作るときに起動します）'}`}</span>
+      <div class="drawstate"><span>{!engine ? '調べています' : `${engine.label}${engine.running ? ' 起動中' : !engine.folder ? 'が見つかりません' : busy ? ' 準備中' : ' 停止中（作るときに起動します）'}`}</span>
         {!phone && state?.engines.some((x) => x.ours) && !busy && <button class="link" title="Orioが起動したものを止めて、GPUのメモリーを空けます" onClick={() => hub.quitDraw().then(() => hub.drawState()).then(setState).catch(onError)}>止める</button>}
         {!phone && <button class="icon" title="画像の設定" aria-label="画像の設定" onClick={() => onSettings(state)}><Icon name="settings" /></button>}</div>
       <div class="thumbs">{images.map((x) => <Thumb key={x} folder={folder} path={x} active={active === x} onOpen={onOpen} onInsert={onInsert} />)}</div>

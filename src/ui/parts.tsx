@@ -1,7 +1,8 @@
 import DOMPurify from 'dompurify'
 import { marked } from 'marked'
 import { createContext, type ComponentChildren } from 'preact'
-import { useContext, useEffect, useMemo, useRef, useState } from 'preact/hooks'
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks'
+import { resolveMarkdownImage } from '../file-images.mts'
 import { SERVICES, type SessionMeta, type UserItem } from '../shared.ts'
 import type { ApprovalItem, Item, PlanItem, QuestionItem, ToolItem } from '../shared.ts'
 import { hub, phone } from './api.ts'
@@ -15,9 +16,73 @@ const ICONS = {
 }
 export const Icon = ({ name }: { name: keyof typeof ICONS }) => <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d={ICONS[name]} /></svg>
 
-export function Markdown({ text, onLink }: { text: string; onLink(href: string): void }) {
-  const html = useMemo(() => DOMPurify.sanitize(marked.parse(text, { async: false, breaks: true, gfm: true }), { FORBID_TAGS: ['style', 'form', 'input', 'button'], FORBID_ATTR: ['style', 'id', 'class'] }), [text])
-  return <div class="md" onClick={(e) => {
+type MarkdownProps = { folder: string; onLink(href: string): void; onImage(url: string): void }
+
+export function Markdown({ text, folder, onLink, onImage }: MarkdownProps & { text: string }) {
+  const ref = useRef<HTMLDivElement>(null)
+  const { html, images } = useMemo(() => {
+    const images: { href: string; alt: string; title: string | null }[] = []
+    const renderer = new marked.Renderer()
+    // Markdown に書かれた URL は img の src に入れず、読み込み対象を番号で参照する。
+    renderer.image = function ({ href, text, tokens, title }) {
+      const alt = tokens ? this.parser.parseInline(tokens, this.parser.textRenderer) : text
+      const index = images.push({ href, alt, title }) - 1
+      return `<span data-md-image="${index}"></span>`
+    }
+    const html = DOMPurify.sanitize(marked.parse(text, { async: false, breaks: true, gfm: true, renderer }), {
+      FORBID_TAGS: ['style', 'form', 'input', 'button', 'img', 'picture', 'source', 'image', 'feimage'],
+      FORBID_ATTR: ['style', 'id', 'class', 'poster'],
+    })
+    return { html, images }
+  }, [text])
+
+  // 返答が追記されても、同じ画像をファイルから毎回読み直さない。
+  const reads = useMemo(() => new Map<string, Promise<string>>(), [folder])
+  useLayoutEffect(() => {
+    let current = true
+    for (const slot of ref.current!.querySelectorAll<HTMLSpanElement>('span[data-md-image]')) {
+      const image = images[Number(slot.dataset.mdImage)]
+      if (!image) continue
+      const alt = image.alt || '画像'
+      const note = (status?: string) => {
+        slot.className = 'md-image-note'
+        slot.textContent = status ? `${alt}（${status}）` : alt
+      }
+      const path = resolveMarkdownImage(folder, image.href)
+      if (!path) { note(); continue }
+      note('読み込み中')
+      let read = reads.get(path)
+      if (!read) {
+        read = hub.readFile(folder, path).then((view) => view.kind === 'image' ? view.url : '')
+        reads.set(path, read)
+      }
+      void read.then(async (url) => {
+        if (!current) return
+        if (!url) { note('表示できません'); return }
+        const img = document.createElement('img')
+        img.className = 'md-image'
+        img.alt = alt
+        if (image.title) img.title = image.title
+        img.src = url
+        await img.decode()
+        if (!current) return
+        const button = slot.closest('a') ? null : document.createElement('button')
+        if (button) {
+          button.type = 'button'
+          button.className = 'md-image-button'
+          button.setAttribute('aria-label', `${alt}を大きく見る`)
+          button.append(img)
+        }
+        const control = button ?? img
+        control.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); onImage(url) })
+        slot.className = ''
+        slot.replaceChildren(control)
+      }).catch(() => { if (current) note('表示できません') })
+    }
+    return () => { current = false }
+  }, [folder, html, images, onImage, reads])
+
+  return <div ref={ref} class="md" onClick={(e) => {
     const link = (e.target as Element).closest('a')
     if (link) { e.preventDefault(); onLink(link.getAttribute('href') ?? '') }
   }} dangerouslySetInnerHTML={{ __html: html }} />
@@ -109,11 +174,11 @@ function CommandGroup({ items }: { items: ToolItem[] }) {
   )
 }
 
-function Plan({ item, busy, act, onRevise, onLink }: { item: PlanItem; onLink(href: string): void; busy: boolean; act: Act; onRevise(): void }) {
+function Plan({ item, busy, act, onRevise, ...markdown }: MarkdownProps & { item: PlanItem; busy: boolean; act: Act; onRevise(): void }) {
   return (
     <section class={`card ${item.status === 'waiting' ? 'open' : ''}`}>
       <h2>計画</h2>
-      <Markdown text={item.text} onLink={onLink} />
+      <Markdown text={item.text} {...markdown} />
       {item.status === 'waiting'
         ? <div class="acts"><button class="go" disabled={busy} onClick={() => act((id) => hub.approvePlan(id, item.id))}>進めてもらう</button><button class="sub" onClick={onRevise}>直してほしい</button></div>
         : <p class="acts done">{item.status === 'approved' ? '了承しました' : '実行していません'}</p>}
@@ -187,20 +252,20 @@ function Ask({ item, act }: { item: QuestionItem; act: Act }) {
 }
 
 /** ほかのタスクから届いたもの。長い返事は畳んでおく */
-function Received({ item, onLink, onOpen }: { item: UserItem; onLink(href: string): void; onOpen(id: string): void }) {
+function Received({ item, onOpen, ...markdown }: MarkdownProps & { item: UserItem; onOpen(id: string): void }) {
   const from = item.from!
   return (
     <details class="card from" open={item.text.length < 600}>
       <summary><i class="th" style={{ background: SERVICES[from.service].color }} /><button class="link" onClick={(e) => { e.preventDefault(); onOpen(from.id) }}>{from.title}</button><span>{item.reply ? 'からの返事' : 'からの伝言'}</span></summary>
-      <Markdown text={item.text} onLink={onLink} />
+      <Markdown text={item.text} {...markdown} />
     </details>
   )
 }
 
 export type Act = (run: (session: string) => Promise<unknown>) => void
-type ItemViewProps = {
+type ItemViewProps = MarkdownProps & {
   item: Item; session: string; busy: boolean; act: Act
-  onImage(url: string): void; onRevise(): void; onLink(href: string): void
+  onRevise(): void
   /** 送り主のタスクを開く */
   onOpen(id: string): void
   onPass?(text: string): void
@@ -222,13 +287,13 @@ export function ConversationItems({ items, ...props }: Omit<ItemViewProps, 'item
     : <ItemView key={row.id} item={row} {...props} />)}</ToolClock>
 }
 
-function ItemView({ item, session, busy, act, onImage, onRevise, onLink, onPass, onOpen }: ItemViewProps) {
+function ItemView({ item, session, busy, act, onRevise, onPass, onOpen, ...markdown }: ItemViewProps) {
   switch (item.type) {
-    case 'user': if (item.from) return <Received item={item} onLink={onLink} onOpen={onOpen} />
-      return <div class="me">{item.images.length > 0 && <div class="shots">{item.images.map((x) => <StoredImage key={x} session={session} name={x} onOpen={onImage} />)}</div>}{item.text}</div>
-    case 'text': return <div class="said"><Markdown text={item.text} onLink={onLink} />{onPass && <button class="pass" title="この返答を、ほかのタスクに渡して意見や作業を頼む" onClick={() => onPass(item.text)}><Icon name="pass" />ほかのタスクに渡す</button>}</div>
+    case 'user': if (item.from) return <Received item={item} onOpen={onOpen} {...markdown} />
+      return <div class="me">{item.images.length > 0 && <div class="shots">{item.images.map((x) => <StoredImage key={x} session={session} name={x} onOpen={markdown.onImage} />)}</div>}{item.text}</div>
+    case 'text': return <div class="said"><Markdown text={item.text} {...markdown} />{onPass && <button class="pass" title="この返答を、ほかのタスクに渡して意見や作業を頼む" onClick={() => onPass(item.text)}><Icon name="pass" />ほかのタスクに渡す</button>}</div>
     case 'tool': return <Tool item={item} />
-    case 'plan': return <Plan item={item} busy={busy} act={act} onRevise={onRevise} onLink={onLink} />
+    case 'plan': return <Plan item={item} busy={busy} act={act} onRevise={onRevise} {...markdown} />
     case 'approval': return <Approval item={item} act={act} />
     case 'question': return <Ask item={item} act={act} />
     case 'notice': return <p class={`note ${item.level}`}>{item.text}</p>

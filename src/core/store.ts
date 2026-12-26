@@ -3,14 +3,14 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { DRAW_DEFAULTS } from './draw.ts'
 import { loadTrust, TRUST_DEFAULTS } from './trust.ts'
-import type { DrawSettings, Item, Session, SessionMeta, Settings, Work } from '../shared.ts'
+import { DRAW_NUMBERS, drawNumberError, type DrawNumber, type DrawSettings, type Item, type Session, type SessionMeta, type Settings, type Work } from '../shared.ts'
 
 const DEFAULTS: Settings = { palette: 'shinryoku', service: 'claude', mode: 'plan', recent: [], models: {}, draw: DRAW_DEFAULTS, trust: TRUST_DEFAULTS, autoService: false, autoModel: false }
 const EXTENSIONS: Record<string, string> = { 'image/png': '.png', 'image/jpeg': '.jpg', 'image/gif': '.gif', 'image/webp': '.webp' }
 
 function writeJson(file: string, value: unknown) {
   // 書きかけで止まっても、前の内容が残るようにする
-  fs.writeFileSync(`${file}.tmp`, JSON.stringify(value))
+  fs.writeFileSync(`${file}.tmp`, JSON.stringify(value), 'utf8')
   fs.renameSync(`${file}.tmp`, file)
 }
 const readJson = (file: string): any => { try { return JSON.parse(fs.readFileSync(file, 'utf8')) } catch { return null } }
@@ -39,6 +39,15 @@ export class Store {
       if (draw.comfyFolder === 'C:\\AI\\ComfyUI_windows_portable') draw.comfyFolder = ''
     }
     this.settings.draw = { ...DRAW_DEFAULTS, ...draw }
+    const loaded = this.settings.draw
+    for (const name of Object.keys(DRAW_NUMBERS) as DrawNumber[]) {
+      if (name === 'seed') {
+        if (loaded.seed !== null && drawNumberError(name, loaded.seed)) loaded.seed = DRAW_DEFAULTS.seed
+      } else if (drawNumberError(name, loaded[name])) loaded[name] = DRAW_DEFAULTS[name]
+    }
+    for (const name of ['comfySampler', 'comfyScheduler', 'webuiSampler'] as const) {
+      loaded[name] = (typeof loaded[name] === 'string' && loaded[name].trim()) || DRAW_DEFAULTS[name]
+    }
     // 前の版の設定には無いので、任せない形で始める
     this.settings.trust = loadTrust(this.settings.trust)
     if (this.settings.models.gemini) splitLevel(this.settings.models.gemini)

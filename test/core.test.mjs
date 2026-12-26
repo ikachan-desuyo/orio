@@ -1285,6 +1285,7 @@ test('画像: ComfyUIとSD WebUIで作って保存し、AIからは許可を得�
   const flow = asked[0]
   assert.equal(flow[6].inputs.text, 'good, lake'); assert.equal(flow[7].inputs.text, 'bad')
   assert.deepEqual([flow[3].inputs.seed, flow[5].inputs.width, flow[4].inputs.ckpt_name, flow[100].inputs.strength_model, flow[3].inputs.model[0]], [7, 1216, 'm1.safetensors', 0.5, '100'])
+  assert.deepEqual([flow[5].inputs.height, flow[3].inputs.sampler_name, flow[3].inputs.scheduler], [832, 'euler_ancestral', 'normal'])
   await assert.rejects(hub.draw(folder, { prompt: 'x', size: 'square', model: 'none' }), /ありません/)
   await assert.rejects(hub.draw(folder, { prompt: '', size: 'square' }), /書いて/)
   assert.throws(() => hub.draw(root, { prompt: 'x', size: 'square' }), /開いていない/)
@@ -1296,9 +1297,12 @@ test('画像: ComfyUIとSD WebUIで作って保存し、AIからは許可を得�
   hub.setDraw({ comfyFolder: '' })
   const old = path.join(temp, 'draw-old')
   fs.mkdirSync(old, { recursive: true })
-  fs.writeFileSync(path.join(old, 'settings.json'), JSON.stringify({ draw: { steps: 30, comfyFolder: 'C:\\AI\\ComfyUI_windows_portable', webuiLauncher: 'x.ps1' } }))
-  const moved = new Hub(old, {}).state().settings.draw
+  fs.writeFileSync(path.join(old, 'settings.json'), JSON.stringify({ draw: { steps: 30, comfyFolder: 'C:\\AI\\ComfyUI_windows_portable', webuiLauncher: 'x.ps1' } }), 'utf8')
+  const oldHub = new Hub(old, {})
+  t.after(() => oldHub.close())
+  const moved = oldHub.state().settings.draw
   assert.deepEqual([moved.steps, moved.comfyFolder, moved.webuiFolder, 'webuiLauncher' in moved], [30, '', '', false])
+  assert.deepEqual([moved.width, moved.height, moved.seed, moved.comfySampler, moved.comfyScheduler, moved.webuiSampler], [1024, 1024, null, 'euler_ancestral', 'normal', 'Euler a'])
 
   slow = true
   const late = hub.draw(folder, { prompt: 'x', size: 'square' })
@@ -1309,9 +1313,29 @@ test('画像: ComfyUIとSD WebUIで作って保存し、AIからは許可を得�
   assert.deepEqual(stopped, [{ prompt_id: 'p' }])
   slow = false
 
+  hub.setDraw({ width: 888, height: 1160, seed: 0, steps: 32, cfg: 5.25, comfySampler: 'dpmpp_2m', comfyScheduler: 'karras', webuiSampler: 'Heun' })
+  await hub.draw(folder, { prompt: 'x', width: 896 })
+  assert.deepEqual(asked.at(-1)[5].inputs, { width: 896, height: 1160, batch_size: 1 })
+  const sampler = asked.at(-1)[3].inputs
+  assert.deepEqual([sampler.seed, sampler.steps, sampler.cfg, sampler.sampler_name, sampler.scheduler], [0, 32, 5.25, 'dpmpp_2m', 'karras'])
+  await hub.draw(folder, { prompt: 'x', size: 'portrait', height: 1200, model: 'm2.safetensors', seed: 4294967295, steps: 15, cfg: 7.5, sampler_name: 'euler', scheduler: 'simple' })
+  const tuned = asked.at(-1)
+  assert.deepEqual(tuned[5].inputs, { width: 832, height: 1200, batch_size: 1 })
+  assert.equal(tuned[4].inputs.ckpt_name, 'm2.safetensors')
+  assert.deepEqual([tuned[3].inputs.seed, tuned[3].inputs.steps, tuned[3].inputs.cfg, tuned[3].inputs.sampler_name, tuned[3].inputs.scheduler], [4294967295, 15, 7.5, 'euler', 'simple'])
+
   hub.setDraw({ engine: 'webui', model: 'm2.safetensors' })
-  await hub.draw(folder, { prompt: 'x', size: 'square' })
-  assert.equal(asked.at(-1).override_settings.sd_model_checkpoint, 'm2.safetensors')
+  await hub.draw(folder, { prompt: 'x' })
+  const web = asked.at(-1)
+  assert.deepEqual([web.width, web.height, web.seed, web.steps, web.cfg_scale, web.sampler_name], [888, 1160, 0, 32, 5.25, 'Heun'])
+  assert.equal(web.override_settings.sd_model_checkpoint, 'm2.safetensors')
+  assert.ok(!('scheduler' in web))
+  const random = await hub.draw(folder, { prompt: 'x', model: 'm1.safetensors', seed: null })
+  assert.ok(random.seed > 0)
+  assert.equal(asked.at(-1).seed, random.seed)
+  assert.equal(asked.at(-1).override_settings.sd_model_checkpoint, 'm1.safetensors')
+  assert.equal(asked.at(-1).override_settings_restore_afterwards, true)
+  assert.equal(hub.state().settings.draw.model, 'm2.safetensors')
 
   // AIから。計画の段階では作らず、すぐ始めるときは許可を求める
   const ask = '道具:generate_image {"prompt":"tree","size":"square","path":"art/tree.png"}'
@@ -1320,15 +1344,87 @@ test('画像: ComfyUIとSD WebUIで作って保存し、AIからは許可を得�
   assert.ok(!fs.existsSync(path.join(folder, 'art')))
   hub.setMode(id, 'ask')
   for (const [answer, file] of [['no', null], ['once', 'art/tree.png'], ['once', 'art/tree-2.png']]) {
-    await hub.send(id, ask)
+    const custom = file === 'art/tree-2.png'
+    await hub.send(id, custom ? '道具:generate_image {"prompt":"tree","path":"art/tree.png","width":768,"height":960,"seed":13,"steps":21,"cfg":8.5,"sampler_name":"Euler"}' : ask)
     const item = await until(() => hub.getSession(id).items.find((x) => x.type === 'approval' && x.status === 'waiting'))
     assert.equal(item.title, '画像を作る')
     hub.resolveApproval(id, item.id, answer)
     const text = (await settled(hub, id)).items.at(-1).text
-    if (file) { assert.ok(text.includes(file), text); assert.ok(fs.existsSync(path.join(folder, file))) } else assert.match(text, /許可しませんでした/)
+    if (file) {
+      assert.ok(text.includes(file), text)
+      assert.ok(fs.existsSync(path.join(folder, file)))
+      const made = asked.at(-1)
+      assert.deepEqual([made.width, made.height, made.seed, made.steps, made.cfg_scale, made.sampler_name], custom ? [768, 960, 13, 21, 8.5, 'Euler'] : [1024, 1024, 0, 32, 5.25, 'Heun'])
+    } else assert.match(text, /許可しませんでした/)
   }
   await hub.send(id, ask.replace('art/tree', '../out'))
   assert.match((await settled(hub, id)).items.at(-1).text, /外には/)
+})
+
+test('画像: ワークフローの入力判定、API候補と代替候補、不正値を扱う', async (t) => {
+  const submitted = []
+  let comfyRunning = true, webuiCandidates = true
+  const server = await serve(t, async (request, response) => {
+    const json = (value, status = 200) => { response.writeHead(status, { 'content-type': 'application/json' }); response.end(JSON.stringify(value)) }
+    switch (request.url.split('?')[0]) {
+      case '/system_stats': return json({}, comfyRunning ? 200 : 503)
+      case '/object_info/KSampler': return json({ KSampler: { input: { required: { sampler_name: [['euler', 'euler', 'lcm']], scheduler: [['normal', 'beta']] } } } })
+      case '/sdapi/v1/samplers': return webuiCandidates ? json([{ name: 'Euler a' }, { name: 'Restart' }, {}]) : json({}, 503)
+      case '/prompt': {
+        let body = ''
+        for await (const part of request) body += part
+        submitted.push(JSON.parse(body).prompt)
+        return json({ prompt_id: 'p' })
+      }
+      case '/history/p': return json({ p: { status: { completed: true }, outputs: { 9: { images: [{ filename: 'a.png', type: 'temp' }] } } } })
+      case '/view': return response.end(Buffer.from(PNG, 'base64'))
+      default: return json({})
+    }
+  })
+  const url = `http://127.0.0.1:${server.address().port}`
+  const { hub, folder, root } = setup('draw-workflow', null, new Painter(path.join(temp, 'draw-workflow', 'log'), { comfy: url, webui: url }, []))
+  hub.openFolder(folder)
+  const state = await hub.drawState()
+  assert.deepEqual([state.choices.comfy.samplers, state.choices.comfy.schedulers, state.choices.webui.samplers, state.choices.webui.schedulers], [['euler', 'lcm'], ['normal', 'beta'], ['Euler a', 'Restart'], []])
+  comfyRunning = false
+  webuiCandidates = false
+  const fallback = await hub.drawState()
+  assert.deepEqual(fallback.engines.map((x) => x.running), [false, true])
+  assert.ok(fallback.choices.comfy.samplers.includes('euler_ancestral'))
+  assert.ok(fallback.choices.comfy.schedulers.includes('karras'))
+  assert.ok(fallback.choices.webui.samplers.includes('DDIM'))
+  comfyRunning = true
+
+  const workflow = path.join(root, 'flow.json')
+  const save = (flow) => fs.writeFileSync(workflow, JSON.stringify(flow), 'utf8')
+  save({
+    1: { class_type: 'Example', inputs: { text: 'prefix {prompt} / {negative}', size: ['{width}', 720], detail: { seed: '{seed}', steps: '{steps}', cfg: 9 }, ckpt: '{model}', sampler_name: '{sampler_name}', scheduler: '{scheduler}', literal: 'keep {height}' }, _meta: { title: '{height} {cfg}' } },
+  })
+  hub.setDraw({ workflow, width: 960, height: 1136, seed: 17, model: 'm.safetensors', steps: 24, quality: 'good', negative: 'bad' })
+  assert.deepEqual(new Set((await hub.drawState()).workflow.fields), new Set(['prompt', 'negative', 'width', 'seed', 'steps', 'model', 'sampler_name', 'scheduler']))
+  const made = await hub.draw(folder, { prompt: 'tree {negative}', negative: 'text', size: 'portrait', width: 800, height: 1000, cfg: 4.5, sampler_name: 'lcm', scheduler: 'beta' })
+  assert.equal(made.seed, 17)
+  assert.deepEqual(submitted[0][1].inputs, { text: 'prefix good, tree {negative} / bad, text', size: [800, 720], detail: { seed: 17, steps: 24, cfg: 9 }, ckpt: 'm.safetensors', sampler_name: 'lcm', scheduler: 'beta', literal: 'keep {height}' })
+
+  save({ 1: { class_type: 'Example', inputs: { text: '{prompt}', height: '{height}', cfg: '{cfg}', seed: 42 } } })
+  assert.deepEqual(new Set((await hub.drawState()).workflow.fields), new Set(['prompt', 'height', 'cfg']))
+  const fixed = await hub.draw(folder, { prompt: 'x', cfg: 4.5, seed: 12 })
+  assert.equal(fixed.seed, null)
+  assert.deepEqual(submitted[1][1].inputs, { text: 'good, x', height: 1136, cfg: 4.5, seed: 42 })
+
+  for (const [patch, error] of [[{ width: 801 }, /幅.*8の倍数/], [{ height: 2056 }, /高さ/], [{ width: '800' }, /幅/], [{ height: null }, /高さ/], [{ steps: 1.5 }, /ステップ数/], [{ cfg: NaN }, /CFG/], [{ seed: 4294967296 }, /シード/], [{ size: 'large' }, /大きさ/], [{ sampler_name: 1 }, /画像の指定/]]) {
+    await assert.rejects(hub.draw(folder, { prompt: 'x', ...patch }), error)
+  }
+  assert.throws(() => hub.setDraw({ width: 1000, height: 1 }), /高さ/)
+  assert.equal(hub.state().settings.draw.width, 960)
+  assert.throws(() => hub.setDraw({ steps: Infinity }), /ステップ数/)
+  save({ 1: { class_type: 'Example', inputs: { text: 'fixed' }, _meta: { title: '{prompt}' } } })
+  assert.match((await hub.drawState()).workflow.error, /\{prompt\}/)
+  await assert.rejects(hub.draw(folder, { prompt: 'x' }), /\{prompt\}/)
+  hub.setDraw({ engine: 'webui' })
+  assert.equal((await hub.drawState()).workflow, null)
+  await assert.rejects(hub.draw(folder, { prompt: 'x', scheduler: 'normal' }), /ComfyUI/)
+  assert.equal(submitted.length, 2)
 })
 
 // ---------------------------------------------------------------- 任せる範囲

@@ -1,15 +1,15 @@
 import { render } from 'preact'
 import type { ComponentType } from 'preact'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks'
-import { leftOf, LOW_LEFT, pickService, SERVICES, type AppState, type ModelChoice, type ServiceLimits, type PendingApproval, type DrawEngine, type DrawState, type FileEntry, type Mode, type Palette, type ServiceId, type ShowRequest, type Session, type SessionMeta, type Work, type ChangedFile, type Changes } from '../shared.ts'
+import { DRAW_FALLBACKS, DRAW_NUMBERS, leftOf, LOW_LEFT, pickService, SERVICES, type AppState, type ModelChoice, type ServiceLimits, type PendingApproval, type DrawEngine, type DrawNumber, type DrawState, type FileEntry, type Mode, type Palette, type ServiceId, type ShowRequest, type Session, type SessionMeta, type Work, type ChangedFile, type Changes } from '../shared.ts'
 import { bridge, hub, phone, shell } from './api.ts'
-import { DRAW_FORM, DrawPane, type DrawForm } from './draw.tsx'
+import { DRAW_FORM, drawOptions, DrawPane, type DrawForm } from './draw.tsx'
 import { FolderPicker } from './folders.tsx'
 import { hasDraft, moveDrafts } from './drafts.ts'
 import { HistoryPane } from './history.tsx'
 import { MAX_IMAGES, readImage, type Draft } from './images.ts'
 import { keyName, ShortcutList, type Shortcut } from './keys.tsx'
-import { Form, Menu, type FormSpec, type MenuAt, type MenuItem, type OpenMenu } from './menu.tsx'
+import { Form, Menu, type Field, type FormSpec, type MenuAt, type MenuItem, type OpenMenu } from './menu.tsx'
 import { LinksDialog } from './links.tsx'
 import { LimitsDialog, ModelPicker } from './models.tsx'
 import { ConversationItems, Dialog, Icon, type Act } from './parts.tsx'
@@ -406,6 +406,14 @@ function App() {
   }, [palette])
 
   useLayoutEffect(() => { if (stick.current && feed.current) feed.current.scrollTop = feed.current.scrollHeight }, [current])
+  useEffect(() => {
+    const area = feed.current
+    const content = area?.firstElementChild
+    if (!area || !content || !current?.id) return
+    const observer = new ResizeObserver(() => { if (stick.current) area.scrollTop = area.scrollHeight })
+    observer.observe(content)
+    return () => observer.disconnect()
+  }, [current?.id])
 
   // ---------------------------------------------------------------- 入力欄
 
@@ -581,18 +589,23 @@ function App() {
   const drawSettings = (state: DrawState | null) => {
     const x = app.settings.draw
     const place = (id: DrawEngine) => { const at = state?.engines.find((e) => e.id === id)?.folder; return at ? `今は ${at}` : '今は見つかっていません' }
+    const sampling = (id: DrawEngine) => state?.choices[id] ?? DRAW_FALLBACKS[id]
+    const number = (id: DrawNumber, label: string): Field => ({ ...DRAW_NUMBERS[id], id, type: 'number', label, value: String(x[id] ?? ''), optional: id === 'seed' })
     setForm({
-      title: '画像の設定', fields: [
+      title: '画像の設定', lead: 'ここで決めた既定値は、画像を作る画面で上書きできます。自分のワークフローでは、対応するプレースホルダーがある項目に使われます。', fields: [
         { id: 'engine', type: 'select', label: '使うソフト', value: x.engine, options: [['comfy', 'ComfyUI'], ['webui', 'SD WebUI']] },
-        { id: 'model', type: 'select', label: 'モデル', value: state?.models.includes(x.model) ? x.model : state?.models[0] ?? '', options: (state?.models ?? []).map((m) => [m, m.replace(/\.[^.]+$/, '')]) },
-        { id: 'steps', type: 'text', label: '描き込みの回数（1〜80。多いほど時間がかかります）', value: String(x.steps) },
-        { id: 'cfg', type: 'text', label: '指示への忠実さ（1〜20）', value: String(x.cfg) },
+        { id: 'model', type: 'dropdown', label: '既定のモデル', value: x.model, options: (v) => [['', '自動'], ...drawOptions(state?.choices[v.engine as DrawEngine].models ?? [], v.model, (m) => m.replace(/\.[^.]+$/, ''))] },
+        number('width', '幅（64〜2048、8の倍数）'), number('height', '高さ（64〜2048、8の倍数）'),
+        number('steps', 'ステップ数（1〜80）'), number('cfg', 'CFG（指示への忠実さ、1〜20）'), number('seed', 'シード（空ならランダム）'),
+        { id: 'comfySampler', type: 'dropdown', label: 'ComfyUIのサンプラー', value: x.comfySampler, options: drawOptions(sampling('comfy').samplers, x.comfySampler), when: (v) => v.engine === 'comfy' },
+        { id: 'comfyScheduler', type: 'dropdown', label: 'ComfyUIのスケジューラー', value: x.comfyScheduler, options: drawOptions(sampling('comfy').schedulers, x.comfyScheduler), when: (v) => v.engine === 'comfy' },
+        { id: 'webuiSampler', type: 'dropdown', label: 'SD WebUIのサンプラー', value: x.webuiSampler, options: drawOptions(sampling('webui').samplers, x.webuiSampler), when: (v) => v.engine === 'webui' },
         { id: 'quality', type: 'text', label: 'いつも付ける言葉', value: x.quality, optional: true },
         { id: 'negative', type: 'text', label: 'いつも避ける言葉', value: x.negative, optional: true },
-        { id: 'workflow', type: 'text', label: '自分のワークフロー（ComfyUIの Export (API) の場所。空なら標準）', value: x.workflow, optional: true },
+        { id: 'workflow', type: 'text', label: '自分のワークフロー（ComfyUIの Export (API) の場所。空なら標準）', value: x.workflow, optional: true, when: (v) => v.engine === 'comfy' },
         { id: 'comfyFolder', type: 'text', label: `ComfyUIのフォルダー（空なら自動で探します。${place('comfy')}）`, value: x.comfyFolder, optional: true },
         { id: 'webuiFolder', type: 'text', label: `SD WebUIのフォルダー（空なら自動で探します。${place('webui')}）`, value: x.webuiFolder, optional: true },
-      ], go: '保存', run: (v) => hub.setDraw({ ...v, steps: Number(v.steps), cfg: Number(v.cfg) }),
+      ], go: '保存', run: (v) => hub.setDraw({ ...v, width: Number(v.width), height: Number(v.height), steps: Number(v.steps), cfg: Number(v.cfg), seed: v.seed === '' ? null : Number(v.seed) }),
     })
   }
   const makeTeam = () => { hub.createTeam(folder, mode).then(openSession).catch(fail) }
@@ -851,7 +864,7 @@ function App() {
             <div class="feed" ref={feed} onScroll={(e) => { const x = e.currentTarget; stick.current = x.scrollHeight - x.scrollTop - x.clientHeight < 60 }}>
               {current ? (
                 <div class="in">
-                  <ConversationItems key={current.id} items={current.items} session={current.id} busy={running} act={act}
+                  <ConversationItems key={current.id} items={current.items} session={current.id} folder={current.folder} busy={running} act={act}
                     onImage={setPicture} onRevise={() => input.current?.focus()} onLink={follow}
                     onOpen={(id) => {
                       const sender = sessions.find((s) => s.id === id)

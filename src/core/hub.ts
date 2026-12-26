@@ -2,7 +2,7 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import {
-  type DrawRequest, type DrawSettings, SERVICES, VIEWS, type ShowRequest, type ApprovalItem, type FileEntry, type GitAction, type HubApi, type HubEvent, type ImageInput, type Item, type Message, type Mode, type ModelInfo, type PlanItem,
+  DRAW_NUMBERS, drawNumberError, type DrawNumber, type DrawRequest, type DrawSettings, SERVICES, VIEWS, type ShowRequest, type ApprovalItem, type FileEntry, type GitAction, type HubApi, type HubEvent, type ImageInput, type Item, type Message, type Mode, type ModelInfo, type PlanItem,
   type Links, type ModelChoice, pickService, type Question, type QuestionItem, type Sender, type ServiceId, type ServiceLimits, type Session, type SessionMeta, type Settings, type ToolItem, type TrustSettings, type Work,
 } from '../shared.ts'
 import type { Adapter, Sink, Stage } from './adapter.ts'
@@ -212,24 +212,22 @@ export class Hub implements HubApi {
   setDraw(patch: Partial<DrawSettings>) {
     const draw = { ...this.#store.settings.draw }
     for (const [key, value] of Object.entries(patch) as [keyof DrawSettings, unknown][]) {
-      if (!(key in DRAW_DEFAULTS) || typeof value !== typeof DRAW_DEFAULTS[key]) throw new Error('画像の設定が正しくありません。')
-      Object.assign(draw, { [key]: typeof value === 'string' ? value.trim() : value })
+      if (Object.hasOwn(DRAW_NUMBERS, key)) {
+        const error = key === 'seed' && value === null ? '' : drawNumberError(key as DrawNumber, value)
+        if (error) throw new Error(error)
+      } else if (!Object.hasOwn(DRAW_DEFAULTS, key) || typeof value !== 'string') throw new Error('画像の設定が正しくありません。')
+      const next = typeof value === 'string' ? value.trim() : value
+      if (['comfySampler', 'comfyScheduler', 'webuiSampler'].includes(key) && !next) throw new Error('サンプラーとスケジューラーを選んでください。')
+      Object.assign(draw, { [key]: next })
     }
-    if (!ENGINES[draw.engine]) throw new Error('対応していない画像生成ソフトです。')
-    draw.steps = Math.round(Math.min(80, Math.max(1, draw.steps || DRAW_DEFAULTS.steps)))
-    draw.cfg = Math.min(20, Math.max(1, draw.cfg || DRAW_DEFAULTS.cfg))
+    if (!Object.hasOwn(ENGINES, draw.engine)) throw new Error('対応していない画像生成ソフトです。')
     this.#updateSettings({ draw })
   }
   draw(folder: string, request: DrawRequest) { this.#known(folder); return this.#paint(folder, request) }
   async #paint(folder: string, request: DrawRequest, place = '', signal?: AbortSignal) {
-    const { prompt, negative, size, model, seed } = request
-    if (typeof prompt !== 'string' || !prompt.trim() || prompt.length > 8000) throw new Error('描きたいものを書いてください。')
-    if (!['portrait', 'square', 'landscape'].includes(size)) throw new Error('大きさは portrait、square、landscape のどれかにしてください。')
-    if (seed !== undefined && (!Number.isInteger(seed) || seed < 0 || seed >= 2 ** 32)) throw new Error('番号は 0 から 4294967295 までにしてください。')
-    if ((negative !== undefined && typeof negative !== 'string') || (model !== undefined && typeof model !== 'string')) throw new Error('画像の指定が正しくありません。')
     this.#painting++
     try {
-      const made = await this.painter.draw({ prompt, negative, size, model, seed }, this.#store.settings.draw, signal)
+      const made = await this.painter.draw(request, this.#store.settings.draw, signal)
       const stamp = new Date().toLocaleString('sv').replace(/\D/g, '')
       const saved = await saveNew(folder, place || `generated_images/${stamp.slice(0, 8)}-${stamp.slice(8)}.png`, made.data)
       this.#emit({ type: 'draw', busy: '', folder })
@@ -906,8 +904,9 @@ export class Hub implements HubApi {
         if (answer === 'no') throw new Error('ユーザーが許可しませんでした。')
         if (answer === 'session') running.drawing = true
       }
-      const made = await this.#paint(me.folder, { prompt: input.prompt, size: input.size, ...(input.negative && { negative: input.negative }), ...(input.model && { model: input.model }), ...(input.seed !== undefined && { seed: Number(input.seed) }) }, place, running.abort.signal)
-      return `画像を ${made.path} に保存しました（番号 ${made.seed}）。`
+      const { prompt, negative, size, width, height, model, seed, steps, cfg, sampler_name, scheduler } = input
+      const made = await this.#paint(me.folder, { prompt, negative, size, width, height, model, seed, steps, cfg, sampler_name, scheduler }, place, running.abort.signal)
+      return `画像を ${made.path} に保存しました${made.seed === null ? '' : `（番号 ${made.seed}）`}。`
     }
     throw new Error('その道具はありません。')
   }
