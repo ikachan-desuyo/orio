@@ -43,7 +43,8 @@ export function ModelPicker({ service, model, effort, disabled, narrow, onChange
   const close = () => { setOpen(false); setSide(null); chip.current?.focus() }
   const show = () => {
     const box = chip.current!.getBoundingClientRect()
-    setAt({ left: Math.max(6, Math.min(box.left, innerWidth - 346)), bottom: innerHeight - box.top + 6, height: box.top - 14 })
+    // 一覧の幅は340pxか、画面幅から12px引いた分。狭い画面でも右へはみ出さない位置に置く
+    setAt({ left: Math.max(6, Math.min(box.left, innerWidth - Math.min(340, innerWidth - 12) - 6)), bottom: innerHeight - box.top + 6, height: box.top - 14 })
     setSide(null)
     setQuery('')
     setOpen(true)
