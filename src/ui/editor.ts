@@ -1,20 +1,11 @@
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands'
-import { HighlightStyle, indentUnit, LanguageDescription, syntaxHighlighting } from '@codemirror/language'
-import { languages } from '@codemirror/language-data'
+import { indentUnit } from '@codemirror/language'
 import { goToNextChunk, goToPreviousChunk, MergeView, unifiedMergeView } from '@codemirror/merge'
 import { findNext, findPrevious, gotoLine, highlightSelectionMatches, openSearchPanel, search, searchKeymap } from '@codemirror/search'
 import { Compartment, EditorState } from '@codemirror/state'
 import { EditorView, keymap, lineNumbers, type Command } from '@codemirror/view'
-import { tags as t } from '@lezer/highlight'
+import { colors, languageOf } from './colors.ts'
 
-const colors = syntaxHighlighting(HighlightStyle.define([
-  { tag: [t.keyword, t.operatorKeyword, t.modifier, t.tagName], color: 'var(--k)' },
-  { tag: [t.string, t.regexp, t.special(t.string), t.attributeValue], color: 'var(--s)' },
-  { tag: [t.function(t.variableName), t.function(t.propertyName), t.definition(t.variableName), t.className, t.typeName, t.heading], color: 'var(--f)' },
-  { tag: [t.number, t.bool, t.null, t.atom, t.attributeName, t.link], color: 'var(--n)' },
-  { tag: [t.comment, t.meta], color: 'var(--c)' },
-  { tag: t.heading, fontWeight: 'bold' },
-]))
 const look = EditorView.theme({
   '&': { height: '100%', color: 'var(--ink)', backgroundColor: 'var(--bg)', fontSize: '13px' },
   '&.cm-focused': { outline: 'none' },
@@ -89,7 +80,7 @@ export function show(parent: HTMLElement, name: string, text: string, before: st
     views = [view]
     result = { scroller: view.scrollDOM, destroy: () => view.destroy() }
   }
-  void LanguageDescription.matchFilename(languages, name.split(/[\\/]/).at(-1)!)?.load().then((x) => { for (const view of views) view.dispatch({ effects: language.reconfigure(x) }) }, () => {})
+  void languageOf(name).then((x) => { if (x) for (const view of views) view.dispatch({ effects: language.reconfigure(x) }) }, () => {})
   if (line > 0) {
     const view = views.at(-1)!
     const at = view.state.doc.line(Math.min(line, view.state.doc.lines)).from
