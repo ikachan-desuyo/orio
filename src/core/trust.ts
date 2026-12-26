@@ -11,6 +11,8 @@ export interface Trust {
   /** 作業フォルダーの外にある、任せたフォルダー。AIのツールに追加の作業場所として渡す */
   extra: string[]
   kinds: TrustKind[]
+  /** コマンドなどの確認を、公式ツールの自動判定に任せる。作業フォルダーが範囲の中のときだけ */
+  auto: boolean
   /** Claude Code の許可の規則。commands を任せたときだけ入る */
   rules: string[]
   /** 範囲の中でも、自動では許可しない場所（Orioのデータ、AIの設定） */
@@ -18,7 +20,7 @@ export interface Trust {
 }
 
 export const TRUST_DEFAULTS: TrustSettings = { services: [], current: false, folders: [], kinds: [], claudeRules: [] }
-const KINDS: TrustKind[] = ['read', 'edit', 'commands', 'image', 'orio']
+const KINDS: TrustKind[] = ['read', 'edit', 'auto', 'commands', 'image', 'orio']
 const SERVICE_IDS: ServiceId[] = ['codex', 'claude', 'gemini', 'venice']
 /** どのフォルダーの中でも、許可の設定やGitの中身なので、自動では触らせない */
 const GUARDED = new Set(['.git', '.claude', '.codex', '.gemini', '.agents'])
@@ -78,6 +80,7 @@ export function resolveTrust(settings: TrustSettings, service: ServiceId, folder
   const protect = guardedPaths(dataRoot)
   return {
     roots, kinds: [...settings.kinds], protect,
+    auto: settings.kinds.includes('auto') && (service === 'claude' || service === 'codex') && roots.some((x) => isInside(x, here)),
     extra: settings.folders.map(real).filter((x) => !isInside(here, x) && !protect.some((p) => isInside(p, x) || isInside(x, p))),
     rules: settings.kinds.includes('commands') ? [...settings.claudeRules] : [],
   }

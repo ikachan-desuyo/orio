@@ -2,6 +2,9 @@ import { useState } from 'preact/hooks'
 import { SERVICES, TRUST_KINDS, TRUST_REACH, type ServiceId, type TrustKind, type TrustSettings } from '../shared.ts'
 import { hub, phone, shell } from './api.ts'
 
+/** 開いている作業フォルダーでの普段の開発を、なるべく止めない組み合わせ */
+const EASY: { services: ServiceId[]; kinds: TrustKind[] } = { services: ['codex', 'claude', 'gemini'], kinds: ['read', 'edit', 'auto', 'image', 'orio'] }
+
 /** 確かめずに進めてよい範囲。広げるのはPCの前だけで、スマホからは解除だけができる */
 export function TrustPanel({ trust, onError }: { trust: TrustSettings; onError(error: unknown): void }) {
   const [rules, setRules] = useState(trust.claudeRules.join('\n'))
@@ -15,12 +18,13 @@ export function TrustPanel({ trust, onError }: { trust: TrustSettings; onError(e
   return (
     <>
       <h3>任せる範囲</h3>
-      <p class="lead">選んだAI、フォルダー、操作の種類だけを、毎回は確かめずに進めます。計画の段階は今までどおり読むだけです。削除・移動、範囲の外、通信や外部への送信、料金がかかるもの、権限の追加、AIの設定ファイルへの書き込みは、いつも確かめます。AIからは、この設定を変えられません。</p>
+      <p class="lead">選んだAI、フォルダー、操作の種類だけを、毎回は確かめずに進めます。計画の段階は今までどおり読むだけです。削除・移動、範囲の外、通信や外部への送信、料金がかかるもの、権限の追加、AIの設定ファイルへの書き込みは確かめます。ただし「自動判定」を選ぶと、料金がかかるものを除いて、これらも公式ツールのAIが決めます。AIからは、この設定を変えられません。</p>
       {phone ? (
         <><div class="size">{on ? <><span>有効になっています</span><button class="sub" onClick={() => hub.clearTrust().catch(onError)}>すべて解除</button></> : <span>使っていません（PCの設定で選べます）</span>}</div>
           {on && <div class="trust">{trust.services.map((x) => <p class="check" key={x}>{SERVICES[x].label}<small>{TRUST_REACH[x]}</small></p>)}</div>}</>
       ) : (
         <div class="trust">
+          {!(on && trust.kinds.includes('auto') && trust.kinds.includes('orio')) && <div class="size"><button class="go" onClick={() => set({ services: [...new Set([...trust.services, ...EASY.services])], kinds: [...new Set([...trust.kinds, ...EASY.kinds])], current: true })}>確認を減らす（まとめて選ぶ）</button></div>}
           <fieldset><legend>任せるAI</legend>{(Object.keys(SERVICES) as ServiceId[]).map((x) => (
             <label class="check" key={x}><input type="checkbox" checked={trust.services.includes(x)} onChange={() => set({ services: toggle(trust.services, x) })} />{SERVICES[x].label}<small>{TRUST_REACH[x]}</small></label>
           ))}</fieldset>

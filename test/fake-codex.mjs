@@ -6,6 +6,7 @@ let stubborn = false
 const sandboxes = []
 let desk = null
 const picks = []
+let later = ''
 /** 「道具:名前 {引数}」と書かれていたら、Orioの受け口を本当に呼ぶ */
 async function useDesk(text) {
   const replies = []
@@ -40,6 +41,10 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
     if (text.includes('モデルは')) return say(picks.join(' '))
     // 頼まれるたびに、頼み返し続ける
     if (text.includes('頼み合い')) return void useDesk(`道具:send_to_task ${JSON.stringify({ task: /番号 (\w{8})/.exec(text)[1], message: '頼み合い' })}`)
+    // 計画が了承されたら、書かれていた道具を使う
+    if (text.includes('あとで:')) { later = text.split('あとで:')[1]; return say('[[PLAN]]\n頼みます') }
+    if (later && text.includes('了承')) { const tool = later; later = ''; return void useDesk(`道具:${tool}`) }
+    if (text.includes('判定は')) return say(params.approvalsReviewer ?? 'なし')
     if (text.includes('道具:')) return void useDesk(text)
     if (text.includes('落ちて')) process.exit(3)
     if (text.includes('待って')) return

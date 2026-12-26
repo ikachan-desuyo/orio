@@ -38,6 +38,8 @@ export interface Message {
   ask: boolean
   /** 計画の段階から頼まれたもの。受け取った側も、変更せずに調べるだけにする */
   careful: boolean
+  /** ユーザーが了承した計画の続きとして頼まれたもの。受け取った側は、計画を出し直さずに始める */
+  go?: boolean
 }
 export interface TextItem extends Base { type: 'text'; text: string }
 export interface ToolItem extends Base {
@@ -106,22 +108,24 @@ export interface Session extends SessionMeta { items: Item[] }
 
 /**
  * 任せる操作の種類。read: 読む・検索する / edit: 作る・変える（削除と移動は含めない）
+ * auto: コマンドなどの確認を、公式ツールの自動判定に任せる
  * commands: ユーザーが書いたClaude Codeの許可の規則に合うコマンド / image: 画像を作る / orio: 任せたフォルダーのタスクを読む・頼む・画面に出す
  */
-export type TrustKind = 'read' | 'edit' | 'commands' | 'image' | 'orio'
+export type TrustKind = 'read' | 'edit' | 'auto' | 'commands' | 'image' | 'orio'
 export const TRUST_KINDS: Record<TrustKind, { label: string; hint: string }> = {
   read: { label: 'ファイルを読む・検索する', hint: '範囲の中のファイルを読むときに確かめません' },
   edit: { label: 'ファイルを作る・変える', hint: '削除と移動は、いつも確かめます' },
+  auto: { label: 'コマンドなどの確認を、AIの自動判定に任せる', hint: 'Claude CodeとCodexの公式の機能です。安全かどうかをAIが見て進め、危ないと見たものは止めるか、確かめます。見落とすことがあり、範囲の外に触れるものも進むことがあります' },
   commands: { label: '決めたコマンド（Claude Code）', hint: '下に書いた規則に合うコマンドだけを、確かめずに動かします' },
   image: { label: '画像を作る', hint: '範囲の中に保存するときに確かめません' },
-  orio: { label: 'ほかのタスクとのやり取り', hint: '範囲の中のフォルダーのタスクを読む・頼む・画面に出すときに確かめません' },
+  orio: { label: 'ほかのタスクとのやり取り', hint: '範囲の中のフォルダーのタスクを読む・頼む・画面に出すときに確かめません。了承した計画の続きで頼まれたタスクは、計画を出し直さずに始めます' },
 }
 /** AIごとに、任せる範囲が効くところ。公式の設定で渡せるものだけを使う */
 export const TRUST_REACH: Record<ServiceId, string> = {
-  claude: '範囲内の読む・作る・変えるを確かめません。追加フォルダーは作業場所に足します。コマンドは、下に書いた規則に合うものだけです。',
-  codex: '範囲内の変更を確かめません。追加フォルダーはサンドボックスの書き込み先に足します。サンドボックスの中のコマンドは元から確かめません。通信は開けません。',
-  venice: 'Codexと同じです。料金の確認は残ります。あなたのCodexの規則は効きません。',
-  gemini: '範囲内の読む・検索する・編集するを確かめません。追加フォルダーは作業場所に足します。コマンドはいつも確かめます。',
+  claude: '範囲内の読む・作る・変えるを確かめません。追加フォルダーは作業場所に足します。コマンドは、自動判定に任せるか、下に書いた規則に合うものだけです。',
+  codex: '範囲内の変更を確かめません。追加フォルダーはサンドボックスの書き込み先に足します。サンドボックスの中のコマンドは元から確かめません。その外に出るものは、自動判定に任せられます。',
+  venice: 'Codexと同じですが、自動判定は使えません。料金の確認は残ります。あなたのCodexの規則は効きません。',
+  gemini: '範囲内の読む・検索する・編集するを確かめません。追加フォルダーは作業場所に足します。コマンドはいつも確かめます（自動判定は使えません）。',
 }
 /** 確かめずに進めてよい範囲。ユーザーだけが変えられ、AIの道具からは変えられない */
 export interface TrustSettings {
@@ -189,6 +193,8 @@ export type HubEvent =
   | { type: 'item'; session: string; item: Item }
   | { type: 'removeItem'; session: string; id: string }
   | { type: 'deleted'; session: string }
+  /** フォルダーの中か、Gitの記録が変わった */
+  | { type: 'files'; folder: string }
   | { type: 'settings'; settings: Settings }
   | { type: 'services'; services: ServiceState[] }
   /** 画像を作る様子が変わった。folder は、画像が増えたフォルダー */

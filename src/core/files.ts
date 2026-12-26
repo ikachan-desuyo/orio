@@ -225,6 +225,9 @@ async function countNew(folder: string, name: string): Promise<Lines> {
   } catch { return none }
 }
 
+/** Gitの記録の置き場。Gitで管理していなければ空 */
+export const gitDir = (folder: string) => git(folder, ['rev-parse', '--absolute-git-dir']).then((x) => path.resolve(x.toString().trim()), () => '')
+
 export async function changes(folder: string): Promise<Changes> {
   let prefix: string
   try { prefix = (await git(folder, ['rev-parse', '--show-prefix'])).toString().trim() } catch (error) { return { files: [], note: gitProblem(error) } }

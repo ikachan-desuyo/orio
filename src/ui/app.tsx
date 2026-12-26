@@ -305,6 +305,8 @@ function App() {
     bridge.onEvent((event) => {
       if (event.type === 'settings') setApp((x) => x && { ...x, settings: event.settings })
       if (event.type === 'show' && event.session === place.current.session) respond.current(event.show)
+      // Orioの外でファイルが変わったり、コミットされたりしたとき
+      if (event.type === 'files' && event.folder === place.current.folder) setVersion((x) => x + 1)
       if (event.type === 'services') setApp((x) => x && { ...x, services: event.services })
       if (event.type === 'draw') { setDrawing((x) => ({ busy: event.busy, made: x.made + (event.folder ? 1 : 0) })); if (event.folder) changed() }
       if (event.type === 'work') setApp((x) => x && { ...x, works: [...x.works.filter((w) => w.id !== event.work.id), event.work] })
@@ -612,6 +614,8 @@ function App() {
     bar.onpointerup = () => { bar.onpointermove = null; setWidth((x) => { localStorage.setItem('viewer', String(x)); return x }) }
   }
   const showTab = (name: typeof tab) => { setTab(name); setListOff(false); setOnList(true); if (narrow) { setShown(null); setGraph(false) } }
+  /** 狭い画面では、履歴が一覧の代わりに出る */
+  const on = (name: typeof tab) => tab === name && !(narrow && graph)
   const marks = useMemo(() => marksOf(changes), [changes])
   respond.current = ({ view, path, line, text, task, zoom: to }) => {
     if (to && !phone) zoom(to)
@@ -722,13 +726,13 @@ function App() {
       ) : (
         <div class={`body ${narrow ? (shown || graph ? 'see-view' : onList ? 'see-list' : 'see-main') : listOff ? 'nolist' : ''}`}>
           <nav class="rail">
-            <button aria-pressed={tab === 'work'} onClick={() => showTab('work')}><Icon name="work" />作業</button>
-            <button aria-pressed={tab === 'files'} onClick={() => showTab('files')}><Icon name="files" />ファイル</button>
+            <button aria-pressed={on('work')} onClick={() => showTab('work')}><Icon name="work" />作業</button>
+            <button aria-pressed={on('files')} onClick={() => showTab('files')}><Icon name="files" />ファイル</button>
             {/* PCでは上の検索欄から探す。スマホには上の欄がないので、ここに置く */}
-            {phone && <button aria-pressed={tab === 'search'} onClick={showSearch}><Icon name="search" />検索</button>}
-            <button aria-pressed={tab === 'changes'} onClick={() => showTab('changes')}><Icon name="changes" />変更{!!changes?.files.length && <span class="num" aria-label={`${changes.files.length}個`}>{changes.files.length > 99 ? '99+' : changes.files.length}</span>}</button>
+            {phone && <button aria-pressed={on('search')} onClick={showSearch}><Icon name="search" />検索</button>}
+            <button aria-pressed={on('changes')} onClick={() => showTab('changes')}><Icon name="changes" />変更{!!changes?.files.length && <span class="num" aria-label={`${changes.files.length}個`}>{changes.files.length > 99 ? '99+' : changes.files.length}</span>}</button>
             <button aria-pressed={graph} onClick={toggleGraph}><Icon name="history" />履歴</button>
-            <button aria-pressed={tab === 'draw'} onClick={() => showTab('draw')}><Icon name="image" />画像</button>
+            <button aria-pressed={on('draw')} onClick={() => showTab('draw')}><Icon name="image" />画像</button>
             <button class="end" title="すべてのAIの利用枠の残り" onClick={() => setDialog('limits')}><Icon name="gauge" />残量</button>
             {!phone && <><button title="Ctrl+J" aria-pressed={termOpen} onClick={toggleTerm}><Icon name="term" /><small>ターミナル</small></button>
               <button onClick={() => setDialog('phone')}><Icon name="phone" />スマホ</button></>}

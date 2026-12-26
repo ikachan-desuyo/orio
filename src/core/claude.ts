@@ -12,7 +12,8 @@ import { searchPlaces, trusted } from './trust.ts'
 type Json = Record<string, any>
 type Query = typeof import('@anthropic-ai/claude-agent-sdk').query
 
-const INSTRUCTIONS = '返答は、ユーザーが別の言語を求めない限り日本語で書いてください。'
+const INSTRUCTIONS = `返答は、ユーザーが別の言語を求めない限り日本語で書いてください。
+ファイルの変更は、sed や python などのコマンドではなく、Edit と Write で行ってください（コマンドは、そのたびにユーザーの許可を待つことがあります）。`
 const PLAN_INSTRUCTIONS = `まず、依頼が「調べる・読む・説明する」だけで答えられるものか、状態を変える操作（ファイルの作成・変更・削除、インストール、送信など）が必要なものかを見分けてください。
 - 調べて答えるだけの依頼なら、必要なものを読んで、そのまま返答で答えてください。計画ファイルは書かず、ExitPlanMode も呼ばないでください。
 - 状態を変える操作が必要な依頼なら、先に必要なだけ調べ、計画ファイルに、何をどう変えるか、影響範囲、確認の方法、元に戻せない操作の有無を日本語で簡潔に書き、ExitPlanMode を呼んでください。計画の内容を返答で繰り返す必要はありません。
@@ -117,10 +118,13 @@ export class ClaudeAdapter implements Adapter {
     // 任せた範囲は、Claude Code の公式の設定で渡す。計画の段階では渡さない
     const trust = run.stage === 'plan' ? null : run.trust
     const extra = trust?.kinds.includes('edit') ? trust.extra : []
+    // 自動判定に任せても、任せる範囲の設定などは書き換えさせない。.claude は公式ツールが自分で守る
+    const guard = trust?.auto ? trust.protect.filter((x) => !/[\\/]\.claude(\.json)?$/.test(x)).map((x) => `Edit(//${x.replace(/^([a-z]):/i, (_, d: string) => d.toLowerCase()).replaceAll('\\', '/')}/**)`) : []
+    const allowed = [...(trust?.rules ?? []), ...(trust?.auto ? [`mcp__${DESK}`] : [])]
     const options: Options = {
       cwd: folder, pathToClaudeCodeExecutable: executable, abortController: abort, canUseTool,
       env: childEnv({ CLAUDE_AGENT_SDK_CLIENT_APP: 'orio/0.1.0', MCP_TOOL_TIMEOUT: '1800000' }),
-      permissionMode: run.stage === 'plan' ? 'plan' : run.stage === 'execute' ? 'acceptEdits' : 'default',
+      permissionMode: run.stage === 'plan' ? 'plan' : trust?.auto ? 'auto' : run.stage === 'execute' ? 'acceptEdits' : 'default',
       includePartialMessages: true,
       ...(run.stage === 'plan' ? { planModeInstructions: PLAN_INSTRUCTIONS } : {}),
       systemPrompt: { type: 'preset', preset: 'claude_code', append: `${INSTRUCTIONS}\n\n${run.brief}`.trim() },
@@ -129,7 +133,8 @@ export class ClaudeAdapter implements Adapter {
       ...(run.model ? { model: run.model } : {}),
       ...(run.effort ? { effort: run.effort as Options['effort'] } : {}),
       ...(extra.length ? { additionalDirectories: extra } : {}),
-      ...(trust?.rules.length ? { allowedTools: trust.rules } : {}),
+      ...(allowed.length ? { allowedTools: allowed } : {}),
+      ...(trust?.auto ? { askWhenAutoModeCannotCheck: true, disallowedTools: guard } : {}),
       ...(run.desk ? { mcpServers: { [DESK]: { type: 'http', url: run.desk.url, headers: { Authorization: run.desk.authorization } } } } : {}),
     }
     const session = query({ prompt: prompt(), options })

@@ -5,7 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import http from 'node:http'
 import { after, test } from 'node:test'
-import { checkRule, childEnv, ClaudeAdapter, CodexAdapter, commandRisk, Desk, GeminiAdapter, groupModels, Hub, isInside, layout, Painter, PhoneServer, readableCommand, resolveTrust, searchPlaces, stripMark, takeLoras, tree, trusted, VeniceAdapter } from '../dist/core.mjs'
+import { checkRule, childEnv, ClaudeAdapter, CodexAdapter, commandRisk, Desk, GeminiAdapter, groupModels, Hub, isInside, isNoise, layout, Painter, PhoneServer, readableCommand, resolveTrust, searchPlaces, stripMark, takeLoras, tree, trusted, VeniceAdapter } from '../dist/core.mjs'
 
 const temp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'orio-test-')))
 const hubs = []
@@ -1222,6 +1222,78 @@ test('任せる範囲: Claude は公式の設定で渡し、範囲の中の読�
   assert.equal(calls[2].additionalDirectories, undefined)
   assert.equal(calls[2].allowedTools, undefined)
   assert.deepEqual(seen, ['deny'])
+})
+
+test('任せる範囲: 自動判定は、範囲の中のタスクだけを公式の機能に任せ、Orioの設定は守る', async () => {
+  const { query, calls } = fakeClaude(async function* () { yield { type: 'result', is_error: false } })
+  const { hub, folder, root } = setup('trust-auto', query)
+  const claude = hub.createSession(folder, 'claude', 'ask').id, codex = hub.createSession(folder, 'codex', 'ask').id
+  const judge = async () => { await hub.send(codex, '判定は'); return (await settled(hub, codex)).items.at(-1).text }
+  const go = async () => { await hub.send(claude, 'やって'); await settled(hub, claude); return calls.at(-1) }
+  assert.equal((await go()).permissionMode, 'default')
+  assert.equal(await judge(), 'なし')
+
+  hub.setTrust({ services: ['claude', 'codex'], kinds: ['auto'], current: true })
+  const auto = await go()
+  assert.equal(auto.permissionMode, 'auto')
+  assert.ok(auto.askWhenAutoModeCannotCheck)
+  assert.ok(auto.disallowedTools.some((x) => /^Edit\(\/\/[a-z]\/.*\/trust-auto\/data\/\*\*\)$/.test(x)), String(auto.disallowedTools))
+  assert.equal(await judge(), 'auto_review')
+  // 計画の段階では任せない
+  hub.setMode(claude, 'plan')
+  assert.equal((await go()).permissionMode, 'plan')
+  hub.setMode(claude, 'ask')
+
+  // 作業フォルダーが範囲の外なら任せない
+  const extra = path.join(root, 'extra')
+  fs.mkdirSync(extra)
+  hub.setTrust({ current: false, folders: [extra] })
+  assert.equal((await go()).permissionMode, 'default')
+  assert.equal(await judge(), 'user')
+  for (const x of ['gemini', 'venice']) assert.ok(!resolveTrust({ ...TRUST_OFF, services: [x], kinds: ['auto'], current: true }, x, folder, path.join(root, 'data')).auto)
+})
+
+test('任せる範囲: 了承した計画の続きで頼んだタスクは、計画を出し直さない', async () => {
+  const { hub, folder } = setup('trust-go')
+  const boss = hub.createSession(folder, 'codex', 'plan').id
+  const ask = async (title) => {
+    await hub.send(boss, `あとで:create_task ${JSON.stringify({ service: 'gemini', title, message: '計画して' })}`)
+    const plan = (await settled(hub, boss)).items.findLast((x) => x.type === 'plan')
+    hub.approvePlan(boss, plan.id)
+    const made = await until(() => hub.state().sessions.find((x) => x.title === title))
+    return until(() => { const x = hub.getSession(made.id); return hub.busy === 0 && x.items.length > 1 && x })
+  }
+  assert.equal((await ask('前')).items.at(-1).type, 'plan')
+  hub.setTrust({ services: ['codex'], kinds: ['orio'], current: true })
+  const done = await ask('後')
+  assert.ok(!done.items.some((x) => x.type === 'plan'), kinds(done))
+  // 計画の段階から頼んだものは、任せていても調べるだけ
+  await hub.send(boss, `道具:create_task ${JSON.stringify({ service: 'gemini', title: '調べ', message: '計画して' })}`)
+  const made = await until(() => hub.state().sessions.find((x) => x.title === '調べ'))
+  await until(() => hub.busy === 0 && hub.getSession(made.id).items.at(-1)?.type === 'plan')
+})
+
+test('Orioの外での変更とコミットを、開いている画面に知らせる', async () => {
+  assert.deepEqual(['a.txt', '.git/index', '.git\\refs\\heads\\main', '.git/objects/ab', '.git/index.lock', 'x/node_modules/y'].map(isNoise), [false, false, false, true, true, true])
+  const { hub, folder } = setup('watch')
+  const git = (...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd: folder, stdio: 'ignore' })
+  git('init')
+  // リポジトリの途中のフォルダーを開いても、コミットに気付く
+  const inner = hub.openFolder((fs.mkdirSync(path.join(folder, 'inner')), path.join(folder, 'inner')))
+  let count = 0
+  hub.listen((event) => { if (event.type === 'files' && event.folder === inner) count++ })
+  await hub.changes(inner)
+  await new Promise((r) => setTimeout(r, 500))
+  fs.writeFileSync(path.join(inner, 'a.txt'), 'x')
+  await until(() => count === 1)
+  assert.equal((await hub.changes(inner)).files.length, 1)
+  await new Promise((r) => setTimeout(r, 1300))
+  // 件数を調べること自体では、知らせが出ない（読み直しが止まらなくなるのを防ぐ）
+  assert.equal(count, 1)
+  git('add', '.')
+  git('commit', '-m', 'x')
+  await until(() => count >= 2)
+  assert.equal((await hub.changes(inner)).files.length, 0)
 })
 
 test('任せる範囲: Codex は書き込める場所を足し、範囲の中の変更だけを確かめない', async () => {

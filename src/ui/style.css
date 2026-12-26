@@ -210,10 +210,10 @@ button.commit:hover,.commit[aria-expanded=true]{background:var(--soft)}
 .phone textarea,.phone input{font-size:16px}.phone .icon{width:44px;height:44px}.phone .chip,.phone .seg button{min-height:40px}.phone .send{width:46px;height:42px}.phone .go,.phone .sub{min-height:46px}.phone .file>button{min-height:42px}
 .phone .file{height:42px}.phone .file .put{display:block}.phone .shot .x{width:30px;height:30px}
 .narrow .body{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr)}
-.narrow .see-list{grid-template-rows:minmax(0,1fr) auto}
+.narrow .see-list,.narrow .see-view{grid-template-rows:minmax(0,1fr) auto}
 .narrow .rail{flex-direction:row;order:2;padding:0 0 env(safe-area-inset-bottom);border-top:1px solid var(--line)}.narrow .rail button{flex:1;height:58px;font-size:12px}
 .narrow .list{border:0}.narrow .task{padding:11px 12px}.narrow .new{min-height:46px}
-.narrow .see-list .work,.narrow .see-main>.rail,.narrow .see-main>.list,.narrow .see-view>.rail,.narrow .see-view>.list,.narrow .see-view .main{display:none}
+.narrow .see-list .work,.narrow .see-main>.rail,.narrow .see-main>.list,.narrow .see-view>.list,.narrow .see-view .main{display:none}
 .narrow .see-view .side{flex:1}.narrow .see-main .side{display:none}
 .narrow .head{padding-left:6px}.narrow .head span{display:none}.narrow .feed{padding:14px}.narrow .me{margin-left:8%;max-width:92%}
 .narrow .comp{padding:0 10px calc(10px + env(safe-area-inset-bottom))}

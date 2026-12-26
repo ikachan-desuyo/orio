@@ -55,6 +55,8 @@ export class CodexAdapter implements Adapter {
   #waiting = new Map<number, { resolve(value: any): void; reject(error: Error): void }>()
   #active = new Map<string, Active>()
   #loaded = new Set<string>()
+  /** 自動判定に任せている会話 */
+  #reviewed = new Set<string>()
   #forced = new WeakSet<ChildProcess>()
 
   /** これまでに使った量の合計。会話ごと */
@@ -213,6 +215,10 @@ export class CodexAdapter implements Adapter {
     const text = run.stage === 'plan' ? PLAN_PROMPT + run.text : run.stage === 'execute' ? GO_AHEAD : run.text
     // 任せたフォルダーは、Codex の公式のサンドボックスで書き込める場所に足す。通信は開けない
     const roots = run.stage !== 'plan' && run.trust?.kinds.includes('edit') ? run.trust.extra : []
+    // サンドボックスの外に出る許可を、公式の自動判定に任せるか。指定は次の回にも残るので、解除したら戻す。任せていなければCodexの設定のまま
+    const auto = run.stage !== 'plan' && !!run.trust?.auto
+    const reviewer = auto ? { approvalsReviewer: 'auto_review' } : this.#reviewed.has(thread) ? { approvalsReviewer: 'user' } : {}
+    if (auto) this.#reviewed.add(thread); else this.#reviewed.delete(thread)
     const finished = Promise.withResolvers<void>()
     const active: Active = {
       spent: { input: 0, cached: 0, output: 0 }, run, turn: '', texts: new Map(), last: '', outputs: new Map(), files: new Map(),
@@ -227,6 +233,7 @@ export class CodexAdapter implements Adapter {
     try {
       const started = await this.#request('turn/start', {
         threadId: thread, cwd: run.folder, approvalPolicy: settings.approvalPolicy, ...pick,
+        ...reviewer,
         sandboxPolicy: run.stage === 'plan'
           ? { type: 'readOnly', networkAccess: false }
           : { type: 'workspaceWrite', writableRoots: roots, networkAccess: false, excludeTmpdirEnvVar: false, excludeSlashTmp: false },

@@ -8,11 +8,12 @@ import {
 import type { Adapter, Sink, Stage } from './adapter.ts'
 import { DESK, Desk } from './desk.ts'
 import { DRAW_DEFAULTS, ENGINES, Painter } from './draw.ts'
-import { allFiles, changes, commit, createFile, diff, HIDDEN, history, locate, readFile, renameFile, saveNew, search, writeFile } from './files.ts'
+import { allFiles, changes, commit, createFile, diff, gitDir, HIDDEN, history, locate, readFile, renameFile, saveNew, search, writeFile } from './files.ts'
 import { act, touchesFiles } from './git.ts'
 import { fileRisk, isInside } from './risk.ts'
 import { Store } from './store.ts'
 import { findTool } from './tools.ts'
+import { watchFolder } from './watch.ts'
 import { checkTrust, resolveTrust, trusted, TRUST_DEFAULTS } from './trust.ts'
 
 type NewItem<T> = T extends Item ? Omit<T, 'id' | 'at'> : never
@@ -24,6 +25,8 @@ const NEW_TASK = '新しいタスク'
 const MAX_RELAYS = 30
 /** AIが増やしてよい、1つの作業の中のタスクの数 */
 const MAX_TASKS = 20
+/** 同時に見張るフォルダー。PCとスマホで別のフォルダーを見ていることがある */
+const MAX_WATCHES = 4
 const MAX_MESSAGE = 20_000
 const STATUS = { idle: '手が空いている', running: '作業中', waiting: 'ユーザーの確認待ち' }
 const choice = (model: unknown, effort: unknown) => {
@@ -42,6 +45,8 @@ export class Hub implements HubApi {
   #desk = new Desk((id, tool, input) => this.#tool(id, tool, input), () => this.painter.ready(this.#store.settings.draw))
   #models = new Map<ServiceId, { at: number; list: Promise<ModelInfo[]> }>()
   #root: string
+  /** 画面が見ているフォルダーの見張り。新しいものが後ろ */
+  #watches = new Map<string, () => void>()
 
   constructor(root: string, private adapters: Record<ServiceId, Adapter>, private find: (id: Exclude<ServiceId, 'venice'>) => string | null = findTool, private painter = new Painter(path.join(root, 'draw'))) {
     this.painter.changed = (busy) => this.#emit({ type: 'draw', busy })
@@ -181,7 +186,18 @@ export class Hub implements HubApi {
     return full
   }
 
-  forgetFolder(folder: string) { this.#updateSettings({ recent: this.#store.settings.recent.filter((x) => x !== folder) }) }
+  /** 変更の件数を尋ねたフォルダーは、画面が見ているので、変わったら知らせる */
+  #watch(folder: string) {
+    const known = this.#watches.get(folder)
+    if (known) { this.#watches.delete(folder); this.#watches.set(folder, known); return }
+    let gone = false, stop = () => {}
+    this.#watches.set(folder, () => { gone = true; stop() })
+    void gitDir(folder).then((git) => { if (!gone) stop = watchFolder(folder, git, () => this.#emit({ type: 'files', folder })) })
+    for (const old of [...this.#watches.keys()].slice(0, -MAX_WATCHES)) this.#unwatch(old)
+  }
+  #unwatch(folder: string) { this.#watches.get(folder)?.(); this.#watches.delete(folder) }
+
+  forgetFolder(folder: string) { this.#unwatch(folder); this.#updateSettings({ recent: this.#store.settings.recent.filter((x) => x !== folder) }) }
 
   #known(folder: string) { if (!this.#store.settings.recent.includes(folder)) throw new Error('開いていないフォルダーです。') }
   async allFiles(folder: string) { this.#known(folder); return allFiles(folder) }
@@ -200,7 +216,7 @@ export class Hub implements HubApi {
     this.#git.add(folder)
     try { return await act(folder, action) } finally { this.#git.delete(folder) }
   }
-  async changes(folder: string) { this.#known(folder); return changes(folder) }
+  async changes(folder: string) { this.#known(folder); this.#watch(folder); return changes(folder) }
   async diff(folder: string, relative: string, from?: string, hash?: string) { this.#known(folder); return diff(folder, relative, from, hash) }
   async history(folder: string, count: number) { this.#known(folder); return history(folder, count) }
   async commit(folder: string, hash: string) { this.#known(folder); return commit(folder, hash) }
@@ -447,7 +463,7 @@ export class Hub implements HubApi {
     this.#patch(id, { inbox: [], askers })
     for (const x of inbox) this.#put(id, { type: 'user', text: x.text, images: [], from: x.from, reply: x.reply })
     const text = inbox.map((x) => `【Orioのタスク「${x.from.title}」（${SERVICES[x.from.service].label}、番号 ${x.from.id.slice(0, 8)}）からの${x.reply ? '返事' : '伝言'}】\n${x.text}${x.ask ? '\n\n（この伝言への返事は、あなたの最後の返答がそのまま相手に届きます）' : ''}`).join('\n\n')
-    this.#start(id, meta.mode === 'plan' || inbox.some((x) => x.careful) ? 'plan' : 'ask', text, [])
+    this.#start(id, inbox.some((x) => x.careful) || (meta.mode === 'plan' && !inbox.every((x) => x.go)) ? 'plan' : 'ask', text, [])
   }
 
   /** 返事を待っている相手 */
@@ -534,7 +550,9 @@ export class Hub implements HubApi {
     const show = (request: ShowRequest) => this.#emit({ type: 'show', session: id, show: request })
     const line = (x: SessionMeta) => `- 番号 ${x.id.slice(0, 8)}「${x.title}」${x.id === id ? '（あなた自身）' : ''} ${SERVICES[x.service].label}${x.model ? `（${x.model}）` : ''}${x.lead ? '、まとめ役' : ''}${x.pinned ? '、ピン留め' : ''}、${STATUS[x.status]}${x.held ? '（止められている）' : ''}`
     const message = () => { const text = String(input.message ?? '').trim(); if (!text) throw new Error('message が空です。'); return text }
-    const post = (to: string) => this.#post(to, { from: this.#sender(me), text: message(), reply: false, ask: true, careful })
+    // ユーザーが了承した計画の続きなら、頼まれた側でもう一度計画を確かめない
+    const goes = (folder: string) => running.stage === 'execute' && trusted(trust, 'orio', [folder], me.folder)
+    const post = (to: SessionMeta) => this.#post(to.id, { from: this.#sender(me), text: message(), reply: false, ask: true, careful, ...(goes(to.folder) && { go: true }) })
     const later = '返事は、終わったあとで自動で届きます。待たずに、今の返答を終えてください。'
     switch (name) {
       case 'list_tasks': {
@@ -551,7 +569,7 @@ export class Hub implements HubApi {
         const to = find()
         message()
         await away(to, 'ほかのフォルダーのタスクに頼む')
-        post(to.id)
+        post(to)
         return to.held ? 'ユーザーが止めているタスクなので、伝言を置いておきました。ユーザーが再開すると届きます。' : `「${to.title}」に送りました。${later}`
       }
       case 'create_task': {
@@ -569,7 +587,7 @@ export class Hub implements HubApi {
         if (why.length) await confirm(`${SERVICES[service].label}のタスクを立てる`, `「${title}」${text && `\n${text}`}\n\n${why.join('。')}。`, false, folder)
         const made = this.#create(folder, service, me.mode, work?.id, { title })
         if (fresh) this.renameWork(made.work, String(input.work_title ?? '').trim() || title)
-        if (text) post(made.id)
+        if (text) post(made)
         return `タスク「${made.title}」（番号 ${made.id.slice(0, 8)}）を立て${text ? `て、頼みました。${later}` : 'ました。'}`
       }
       case 'update_task': {
@@ -785,6 +803,7 @@ export class Hub implements HubApi {
   }
 
   close() {
+    for (const folder of [...this.#watches.keys()]) this.#unwatch(folder)
     this.#desk.close()
     this.painter.close()
     for (const adapter of Object.values(this.adapters)) adapter.close()
