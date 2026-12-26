@@ -16,6 +16,10 @@ export interface ShellApi {
   termStart(folder: string, cols: number, rows: number): string
   termWrite(id: string, data: string): void
   termResize(id: string, cols: number, rows: number): void
+  /** ターミナルを1つだけ終える */
+  termClose(id: string): void
+  /** クリップボードの文字。画面側の読み取りは許可していないので、こちらで読む */
+  clipboardText(): Promise<string>
   phoneState(): Promise<PhoneState>
   phoneEnable(): Promise<void>
   phoneDisable(): Promise<void>

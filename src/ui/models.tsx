@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks'
-import { SERVICES, type ModelInfo, type ServiceId, type ServiceLimits } from '../shared.ts'
+import { SERVICES, type ModelInfo, type ServiceId, type ServiceLimits, type ServiceState } from '../shared.ts'
 import { hub } from './api.ts'
 import { Dialog, Icon } from './parts.tsx'
+import { summarizeQuota } from './quota-format.mts'
 
 const EFFORTS: Record<string, string> = { none: 'なし', minimal: '最小', low: '低', medium: '中', high: '高', xhigh: 'より高い', max: '最大' }
 
@@ -116,38 +117,74 @@ const until = (time: number) => {
   const left = minutes < 60 ? `${minutes}分後` : minutes < 1440 ? `${Math.floor(minutes / 60)}時間${minutes % 60}分後` : `${Math.floor(minutes / 1440)}日${Math.floor((minutes % 1440) / 60)}時間後`
   return `${left}（${new Date(time).toLocaleString('ja', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })}）に戻ります`
 }
+
+export type QuotaReading = { at: number; list: ServiceLimits[] | null; busy: boolean; error: string }
+const quotaTone = (left: number) => left <= 10 ? 'out' : left <= 30 ? 'low' : ''
+const sidebarServices: ServiceId[] = ['codex', 'claude', 'gemini']
+
+export function LimitsCard({ quota, services, onRefresh, onDetails }: {
+  quota: QuotaReading; services: ServiceState[]; onRefresh(): void; onDetails(): void
+}) {
+  const [now, setNow] = useState(Date.now)
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 60_000)
+    return () => clearInterval(timer)
+  }, [])
+  const ids = [...sidebarServices, ...(quota.list ?? []).filter((x) =>
+    !SERVICES[x.service].metered && !sidebarServices.includes(x.service) && x.limits.length > 0).map((x) => x.service)]
+  return <section class="quota-card" aria-labelledby="quota-title">
+    <div class="quota-head">
+      <h2 id="quota-title">利用枠の残量</h2>
+      <button type="button" disabled={quota.busy} onClick={onRefresh}>{quota.busy ? '更新中' : '更新'}</button>
+      <button type="button" onClick={onDetails}>詳細</button>
+    </div>
+    <div aria-busy={quota.busy}>
+      {ids.map((id) => {
+        const { label, color } = SERVICES[id]
+        const service = services.find((x) => x.id === id)
+        const usage = quota.list?.find((x) => x.service === id)
+        const summary = summarizeQuota(usage, Math.max(now, quota.at))
+        return <div key={id} class={`limit quota-row ${summary ? quotaTone(summary.left) : ''}`}>
+          <span><i class="th" style={{ background: color }} />{label}</span>
+          {summary ? <>
+            <b>残り {Math.round(summary.left)}%</b>
+            <div class="meter" role="meter" aria-label={`${label}の利用枠の残り`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(summary.left)}>
+              <i style={{ width: `${summary.left}%` }} />
+            </div>
+            {summary.reset && <small>{summary.reset}</small>}
+          </> : <span class="quota-status" title={usage?.note || (service?.found === false ? service.hint : quota.error)}>
+            {service?.found === false ? '未導入' : quota.list ? '取得できません' : '確認中…'}
+          </span>}
+        </div>
+      })}
+    </div>
+    {quota.error && <p class="quota-status" role="status" title={quota.error}>利用枠を取得できませんでした</p>}
+  </section>
+}
+
 /** すべてのサービスの利用枠の残り */
-export function LimitsDialog({ onClose }: { onClose(): void }) {
-  const [all, setAll] = useState<ServiceLimits[] | null>(null)
-  const [at, setAt] = useState(0)
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
-  const load = () => {
-    setBusy(true)
-    setError('')
-    hub.limits().then((x) => { setAll(x); setAt(Date.now()) }, (e: Error) => setError(e.message)).finally(() => setBusy(false))
-  }
-  useEffect(load, [])
+export function LimitsDialog({ quota, onRefresh, onClose }: { quota: QuotaReading; onRefresh(): void; onClose(): void }) {
+  const { list, at, busy, error } = quota
   return (
     <Dialog kind="limits" label="利用枠の残り" onClose={onClose}>
       <div class="top">
         <h2>利用枠の残り</h2>
         <div class="limits-actions">
-          <button class="icon" title="調べ直す" aria-label="調べ直す" disabled={busy} onClick={load}><Icon name="reload" /></button>
+          <button class="icon" title="調べ直す" aria-label="調べ直す" disabled={busy} onClick={onRefresh}><Icon name="reload" /></button>
           <button class="icon" title="閉じる" aria-label="閉じる" onClick={onClose}><Icon name="x" /></button>
         </div>
       </div>
       {error && <div class="warn">{error}</div>}
       <div aria-busy={busy}>
         {(Object.keys(SERVICES) as ServiceId[]).map((id) => {
-          const x = all?.find((s) => s.service === id)
+          const x = list?.find((s) => s.service === id)
           return <section key={id}>
             <h3><i class="th" style={{ background: SERVICES[id].color }} />{SERVICES[id].label}</h3>
             {!x && !error && <p class="lead">調べています…</p>}
             {x?.note && <p class="lead">{x.note}</p>}
             {x?.limits.map((l) => {
               const left = Math.max(0, Math.min(100, 100 - l.used))
-              return <div class={`limit ${left <= 10 ? 'out' : left <= 30 ? 'low' : ''}`} key={l.label}>
+              return <div class={`limit ${quotaTone(left)}`} key={l.label}>
                 <span>{l.label}</span><b>残り{Math.round(left)}%</b>
                 <div class="meter" role="meter" aria-label={`${SERVICES[id].label} ${l.label}の残り`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(left)}><i style={{ width: `${left}%` }} /></div>
                 {l.resetsAt && l.used > 0 && <small>{until(l.resetsAt)}</small>}

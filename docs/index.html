@@ -21,6 +21,7 @@
       </a>
       <nav class="site-nav" aria-label="ページ内ナビゲーション">
         <a href="#preview">画面見本</a>
+        <a href="#mobile">スマホ連携</a>
         <a href="#features">できること</a>
         <a href="#services">対応AI</a>
         <a href="#safety">安心設計</a>
@@ -135,27 +136,43 @@
 
           <!-- 本体グリッド -->
           <div class="win-body">
-            <!-- 左アイコンバー -->
+            <!-- 左アイコンバー（実物 Orio と同一配置） -->
             <div class="win-rail" role="tablist" aria-label="画面見本のタブ">
               <button type="button" class="rail-btn" role="tab" id="tab-work" data-tab="work" aria-selected="true" aria-controls="panel-work">
                 <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H9l-5 4z"/></svg>
                 <span>作業</span>
               </button>
+              <div class="rail-btn rail-static" aria-hidden="true" title="ファイル一覧と内蔵エディター（Ctrl+Shift+E）">
+                <svg class="i" viewBox="0 0 24 24"><path d="M3 6h6l2 2h10v11H3z"/></svg>
+                <span>ファイル</span>
+              </div>
               <button type="button" class="rail-btn" role="tab" id="tab-changes" data-tab="changes" aria-selected="false" aria-controls="panel-changes">
                 <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4v12M3 12l4 4 4-4M17 20V8M13 12l4-4 4 4"/></svg>
                 <span class="rail-badge" aria-label="変更4件">4</span>
                 <span>変更</span>
               </button>
+              <div class="rail-btn rail-static" aria-hidden="true" title="ブランチグラフ付きのコミット履歴">
+                <svg class="i" viewBox="0 0 24 24"><path d="M7 8v8M7 8a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM7 20a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM17 10a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM17 10c0 4-10 2-10 6"/></svg>
+                <span>履歴</span>
+              </div>
               <button type="button" class="rail-btn" role="tab" id="tab-draw" data-tab="draw" aria-selected="false" aria-controls="panel-draw">
                 <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v14H4zM4 16l5-5 4 4 3-3 4 4M15 9v.01"/></svg>
                 <span>画像</span>
               </button>
-              <button type="button" class="rail-btn" role="tab" id="tab-phone" data-tab="phone" aria-selected="false" aria-controls="panel-phone">
+              <div class="rail-spacer" aria-hidden="true"></div>
+              <div class="rail-btn rail-static" aria-hidden="true" title="すべてのAIの利用枠の残りを確認">
+                <svg class="i" viewBox="0 0 24 24"><path d="M4 18a9 9 0 1 1 16 0M12 15l4-5M12 15v.01"/></svg>
+                <span>残量</span>
+              </div>
+              <div class="rail-btn rail-static" aria-hidden="true" title="内蔵ターミナルを出す・隠す（Ctrl+J）">
+                <svg class="i" viewBox="0 0 24 24"><path d="M4 5h16v14H4zM7 9l3 3-3 3M12 15h5"/></svg>
+                <small>ターミナル</small>
+              </div>
+              <button type="button" class="rail-btn" role="tab" id="tab-phone" data-tab="phone" aria-selected="false" aria-controls="panel-phone" title="PC側のスマホ連携設定・QRコード">
                 <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3h8v18H8zM11 18h2"/></svg>
                 <span>スマホ</span>
               </button>
-              <div class="rail-spacer" aria-hidden="true"></div>
-              <div class="rail-btn rail-static" aria-hidden="true" title="履歴・ファイル・残量・設定も左バーから開けます">
+              <div class="rail-btn rail-static" aria-hidden="true" title="配色・任せる範囲・サービス連携などの設定（Ctrl+,）">
                 <svg class="i" viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 17h3M11 17h9M15 5a2 2 0 1 0 0 4 2 2 0 0 0 0-4zM9 15a2 2 0 1 0 0 4 2 2 0 0 0 0-4z"/></svg>
                 <span>設定</span>
               </div>
@@ -166,8 +183,16 @@
               <!-- 作業 サイドバー -->
               <div class="tab-panel" data-side-panel="work">
                 <div class="side-head">
-                  <b>product-site</b>
-                  <small>作業一覧</small>
+                  <b title="C:\work\product-site">product-site</b>
+                  <span class="side-icon-btn" title="別のフォルダーに切り替える" aria-hidden="true">
+                    <svg class="i" viewBox="0 0 24 24"><path d="M4 8h14l-4-4M20 16H6l4 4"/></svg>
+                  </span>
+                </div>
+                <div class="side-new-wrap">
+                  <span class="side-new-btn" title="新しい作業を始める（Ctrl+N）" aria-hidden="true">
+                    <svg class="i" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+                    <span>新しい作業</span>
+                  </span>
                 </div>
                 <div class="side-scroll">
                   <div class="work-group-title">
@@ -210,8 +235,13 @@
 
                   <div class="quota-box" aria-label="利用枠の残量見本">
                     <div class="quota-head">
-                      <b>利用枠の残量</b>
-                      <span>確認しても減りません</span>
+                      <div>
+                        <b>利用枠の残量</b>
+                        <small id="quota-status-note">確認しても減りません</small>
+                      </div>
+                      <button type="button" class="quota-refresh" id="quota-refresh-btn" title="利用枠の残りを更新" aria-label="利用枠の残りを更新">
+                        <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12a7 7 0 1 1-2-5l2 2M19 4v5h-5"/></svg>
+                      </button>
                     </div>
                     <div class="quota-row">
                       <div class="quota-meta">
@@ -244,8 +274,13 @@
               <!-- 変更 サイドバー -->
               <div class="tab-panel" data-side-panel="changes" hidden>
                 <div class="side-head">
-                  <b>変更されたファイル</b>
-                  <small>4件</small>
+                  <b>product-site</b>
+                  <span class="side-head-right">
+                    <small>変更 4件</small>
+                    <span class="side-icon-btn" title="別のフォルダーに切り替える" aria-hidden="true">
+                      <svg class="i" viewBox="0 0 24 24"><path d="M4 8h14l-4-4M20 16H6l4 4"/></svg>
+                    </span>
+                  </span>
                 </div>
                 <div class="side-scroll" role="group" aria-label="変更ファイル一覧">
                   <button type="button" class="change-item" data-diff-file="pricing" aria-pressed="true">
@@ -274,8 +309,13 @@
               <!-- 画像 サイドバー -->
               <div class="tab-panel" data-side-panel="draw" hidden>
                 <div class="side-head">
-                  <b>ローカル画像生成</b>
-                  <small>ComfyUI</small>
+                  <b>product-site</b>
+                  <span class="side-head-right">
+                    <small>ComfyUI</small>
+                    <span class="side-icon-btn" title="別のフォルダーに切り替える" aria-hidden="true">
+                      <svg class="i" viewBox="0 0 24 24"><path d="M4 8h14l-4-4M20 16H6l4 4"/></svg>
+                    </span>
+                  </span>
                 </div>
                 <div class="side-scroll">
                   <div class="draw-form">
@@ -314,39 +354,32 @@
                 </div>
               </div>
 
-              <!-- スマホ サイドバー -->
+              <!-- スマホ サイドバー（PC側設定サマリー） -->
               <div class="tab-panel" data-side-panel="phone" hidden>
                 <div class="side-head">
-                  <b>スマホ連携</b>
+                  <b>スマホ連携（PC設定）</b>
                   <small>Tailscale</small>
                 </div>
                 <div class="side-scroll">
                   <div class="phone-info-card">
-                    <div><strong style="color:var(--ok)">● 接続中</strong>（8443番中継）</div>
+                    <div><strong style="color:var(--ok)">● 中継中</strong>（8443番ポート）</div>
                     <div class="url">https://my-pc.tailnet.ts.net:8443</div>
-                    <div class="qr-mini">
-                      <svg class="qr-box" viewBox="0 0 21 21" aria-hidden="true">
-                        <path fill="#171517" d="M0 0h7v7H0zM1 1v5h5V1zM2 2h3v3H2zM14 0h7v7h-7zM15 1v5h5V1zM16 2h3v3h-3zM0 14h7v7H0zM1 15v5h5v-5zM2 16h3v3H2zM9 1h2v2H9zM9 5h2v3H9zM12 3h1v4h-1zM8 9h3v2H8zM12 9h3v3h-3zM16 9h2v2h-2zM19 9h2v3h-2zM9 13h2v3H9zM12 14h3v2h-3zM16 13h3v3h-3zM9 18h4v3H9zM15 18h2v3h-2zM18 17h3v4h-3z"/>
-                      </svg>
-                      <div style="color:var(--mute);font-size:11.5px;line-height:1.5">
-                        同じTailscaleにつないだスマホでQRコードを読むだけで登録できます。
-                      </div>
-                    </div>
+                    <p style="font-size:11.5px;color:var(--mute);line-height:1.6">
+                      同じ Tailscale 内の登録済みスマホからのみアクセスできます。ポート開放は不要です。
+                    </p>
                   </div>
 
-                  <div class="toggle-list" role="group" aria-label="スマホ通知の見本設定">
-                    <button type="button" class="toggle-row" data-phone-toggle="approval" aria-pressed="true">
-                      <span>許可待ちを通知</span>
-                      <span class="toggle-pill">オン</span>
-                    </button>
-                    <button type="button" class="toggle-row" data-phone-toggle="done" aria-pressed="false">
-                      <span>作業完了・確認待ち</span>
-                      <span class="toggle-pill off">オフ</span>
-                    </button>
+                  <div class="phone-info-card" style="margin-top:10px">
+                    <div style="font-weight:700;font-size:12px">プライバシー保護</div>
+                    <p style="font-size:11.5px;color:var(--mute);line-height:1.6">
+                      プッシュ通知にはタスク名やコードを含めず、「Orioで許可待ちがあります」などの定型文だけを送ります。
+                    </p>
                   </div>
-                  <p style="margin-top:10px;font-size:11.5px;color:var(--mute);line-height:1.6">
-                    プッシュ通知にはタスク名やコードを送らず、「Orioで許可待ちがあります」などの定型文だけが届きます。
-                  </p>
+
+                  <a class="side-jump-link" href="#mobile">
+                    <span>スマホ側の画面見本を見る</span>
+                    <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M6 13l6 6 6-6"/></svg>
+                  </a>
                 </div>
               </div>
             </aside>
@@ -357,10 +390,21 @@
               <div class="tab-panel" id="panel-work" role="tabpanel" aria-labelledby="tab-work" data-main-panel="work">
                 <div class="main-head">
                   <div class="main-title">
-                    <span class="th" id="work-head-color" style="background:var(--svc-claude)"></span>
+                    <span class="main-path">公開ページの改善<svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg></span>
                     <span id="work-head-title">全体進行と確認</span>
                   </div>
-                  <div class="main-meta" id="work-head-meta">Claude Code ・ 計画を確認</div>
+                  <div class="main-head-actions">
+                    <div class="main-meta">
+                      <span class="th" id="work-head-color" style="background:var(--svc-claude)"></span>
+                      <span id="work-head-meta">Claude Code</span>
+                    </div>
+                    <span class="head-icon-btn" title="完了して閉じる（会話は完了済みに残ります）" aria-hidden="true">
+                      <svg class="i" viewBox="0 0 24 24"><path d="M5 12l5 5 9-10"/></svg>
+                    </span>
+                    <span class="head-icon-btn" title="このタスクを消す" aria-hidden="true">
+                      <svg class="i" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></svg>
+                    </span>
+                  </div>
                 </div>
 
                 <!-- タスク1: まとめ役 -->
@@ -464,9 +508,13 @@
                 </div>
 
                 <div class="composer" aria-hidden="true">
-                  <div class="composer-placeholder">メッセージを入力、または画像を貼り付け（Ctrl+V）</div>
+                  <div class="composer-placeholder">依頼を書く（Enterで送信、Shift+Enterで改行・画像は Ctrl+V で貼り付け）</div>
                   <div class="composer-row">
+                    <span class="ui-icon-btn" title="画像を選ぶ">
+                      <svg class="i" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+                    </span>
                     <span class="ui-chip">モデル・考える深さ</span>
+                    <span class="composer-sep"></span>
                     <span class="ui-chip active">計画を確認</span>
                     <span class="ui-chip">すぐ始める</span>
                     <span class="ui-send">
@@ -500,15 +548,38 @@
                   <div class="diff-code" id="diff-code-body" role="region" aria-label="差分表示"></div>
                 </div>
 
-                <div class="term-pane" aria-label="ターミナル出力見本">
+                <div class="term-pane" aria-label="複数ターミナル出力見本">
                   <div class="term-head">
-                    <span>ターミナル（PowerShell）</span>
-                    <span>Ctrl+J</span>
+                    <div class="term-head-left">
+                      <span class="term-tab-label">ターミナル</span>
+                      <kbd>Ctrl+J</kbd>
+                    </div>
+                    <div class="term-head-actions">
+                      <button type="button" class="term-icon-btn" id="term-add-btn" title="新しいターミナルを追加" aria-label="新しいターミナルを追加">
+                        <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+                      </button>
+                      <span class="term-icon-btn term-icon-static" title="現在のターミナルを終了" aria-hidden="true">
+                        <svg class="i" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></svg>
+                      </span>
+                    </div>
                   </div>
-                  <div class="term-out"><span class="term-dim">PS C:\work\product-site&gt;</span> npm test
+                  <div class="term-body">
+                    <div class="term-out" id="term-output-body"><span class="term-dim">PS C:\work\product-site&gt;</span> npm test
 <span class="term-ok">PASS</span> tests/pricing.test.ts (14 tests)
 <span class="term-ok">PASS</span> tests/layout.test.ts (8 tests)
 <span class="term-dim">Tests: 22 passed, 0 failed  •  Elapsed 1.84s</span></div>
+                    <div class="term-list" id="term-session-list" role="group" aria-label="開いているターミナル一覧">
+                      <button type="button" class="term-item" data-term-id="ps1" aria-pressed="true">
+                        <span class="term-prompt" aria-hidden="true">&gt;_</span>
+                        <span>powershell</span>
+                      </button>
+                      <button type="button" class="term-item" data-term-id="ps2" aria-pressed="false">
+                        <span class="term-prompt" aria-hidden="true">&gt;_</span>
+                        <span>powershell</span>
+                        <small>dev</small>
+                      </button>
+                    </div>
+                  </div>
                 </div>
               </div>
 
@@ -548,52 +619,57 @@
                 </div>
               </div>
 
-              <!-- スマホ メイン -->
+              <!-- スマホ メイン（PC側のスマホ連携設定・QRコード画面） -->
               <div class="tab-panel" id="panel-phone" role="tabpanel" aria-labelledby="tab-phone" data-main-panel="phone" hidden>
                 <div class="main-head">
                   <div class="main-title">
-                    <span>外出先からの確認・許可（スマホ画面イメージ）</span>
+                    <span>スマホ連携の設定（PC側）</span>
                   </div>
-                  <div class="main-meta">Tailscale 経由</div>
+                  <div class="main-meta">Tailscale ・ 8443番中継</div>
                 </div>
-                <div class="phone-stage">
-                  <div class="phone-shell">
-                    <div class="phone-screen">
-                      <div class="phone-status">
-                        <span>18:42</span>
-                        <span>Tailscale ・ 5G</span>
-                      </div>
-                      <div class="phone-push">
-                        <img src="logo.svg" alt="" width="24" height="24">
-                        <div>
-                          <strong>Orio</strong>
-                          <small>Orioで許可待ちがあります</small>
+                <div class="pc-phone-panel">
+                  <div class="pc-phone-card">
+                    <div class="pc-phone-qr-wrap">
+                      <svg class="qr-box qr-large" viewBox="0 0 21 21" aria-label="スマホ登録用QRコード見本">
+                        <path fill="#171517" d="M0 0h7v7H0zM1 1v5h5V1zM2 2h3v3H2zM14 0h7v7h-7zM15 1v5h5V1zM16 2h3v3h-3zM0 14h7v7H0zM1 15v5h5v-5zM2 16h3v3H2zM9 1h2v2H9zM9 5h2v3H9zM12 3h1v4h-1zM8 9h3v2H8zM12 9h3v3h-3zM16 9h2v2h-2zM19 9h2v3h-2zM9 13h2v3H9zM12 14h3v2h-3zM16 13h3v3h-3zM9 18h4v3H9zM15 18h2v3h-2zM18 17h3v4h-3z"/>
+                      </svg>
+                      <div class="pc-phone-qr-info">
+                        <h3>スマホのカメラで読み取って登録</h3>
+                        <p>読み取れないときは、スマホで <code>https://my-pc.tailnet.ts.net:8443</code> を開いて下の番号を入力します。</p>
+                        <div class="pair-code-row">
+                          <strong class="pair-code" id="pc-pair-code">K7M2-9P4Q</strong>
+                          <span class="pair-note">10分間・1台のみ有効</span>
                         </div>
-                      </div>
-                      <div class="phone-waitbar" id="phone-waitbar">
-                        <i class="dot"></i>
-                        <span id="phone-waitbar-text">許可待ち 1件</span>
-                      </div>
-                      <div class="approval-card" id="phone-approval-card">
-                        <div class="task-sub" style="margin-top:0">
-                          <span class="th" style="background:var(--svc-codex)"></span>
-                          <span>Codex ・ 料金表の整理とテスト</span>
-                        </div>
-                        <h4>コマンドの実行を許可しますか？</h4>
-                        <div class="approval-cmd">npm run build:preview</div>
-                        <div class="approval-acts" id="phone-approval-acts">
-                          <button type="button" class="btn-go" data-phone-action="once">今回だけ許可</button>
-                          <button type="button" class="btn-sub" data-phone-action="session">この会話で許可</button>
-                          <button type="button" class="btn-sub" data-phone-action="no">拒否</button>
-                        </div>
-                      </div>
-                      <div class="phone-nav" aria-hidden="true">
-                        <span class="active">作業</span>
-                        <span>変更</span>
-                        <span>履歴</span>
-                        <span>設定</span>
                       </div>
                     </div>
+                  </div>
+
+                  <div class="pc-phone-devices">
+                    <div class="pc-phone-subhead">登録済みのスマホ</div>
+                    <div class="device-row">
+                      <div>
+                        <b>iPhone 16 Pro</b>
+                        <small>最後に使った日時：今日 18:40</small>
+                      </div>
+                      <span class="head-icon-btn" title="登録を消す" aria-hidden="true">
+                        <svg class="i" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></svg>
+                      </span>
+                    </div>
+                    <div class="device-row">
+                      <div>
+                        <b>Pixel 9</b>
+                        <small>最後に使った日時：昨日 22:15</small>
+                      </div>
+                      <span class="head-icon-btn" title="登録を消す" aria-hidden="true">
+                        <svg class="i" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></svg>
+                      </span>
+                    </div>
+                  </div>
+
+                  <div class="pc-phone-acts">
+                    <button type="button" class="btn-go" id="pc-reissue-qr">新しい登録番号を発行</button>
+                    <a class="btn-sub" href="#mobile">スマホ画面の見本へ ↓</a>
+                    <span class="pc-phone-footnote">窓を閉じても裏で動き続けます（PCスリープ中は接続不可）。</span>
                   </div>
                 </div>
               </div>
@@ -601,7 +677,281 @@
           </div>
         </div>
 
-        <p class="mockup-caption">画面の見本です。上の配色や左のタブを押すと切り替わります。中の作業内容と残量は架空の例です。</p>
+        <p class="mockup-caption">画面の見本です。上の配色や左のタブ、タスク一覧・ターミナルを押すと切り替わります。中の作業内容と残量は架空の例です。</p>
+      </div>
+    </section>
+
+    <!-- 独立セクション：スマホ連携（外出先からの操作） -->
+    <section id="mobile" class="section mobile-showcase" aria-labelledby="mobile-heading">
+      <div class="wrap">
+        <div class="section-head">
+          <div>
+            <span class="section-kicker">Tailscale で自宅 PC に安全接続</span>
+            <h2 id="mobile-heading">外出先からも、スマホで Orio</h2>
+          </div>
+          <p>
+            自宅の PC で動かした AI の続きを、移動中や席を離れた先からそのまま確認。
+            上部の「許可待ち」バーからのワンタップ承認・拒否、完了プッシュ通知、タスク一覧や PC フォルダーの新規作成まで、同じ和色パレットのスマホ画面で操作できます。
+          </p>
+        </div>
+
+        <div class="mobile-layout">
+          <!-- 左：実物そっくりのスマホ画面フレームモック -->
+          <div class="mobile-stage">
+            <div class="mobile-device" aria-label="スマホ版 Orio の操作見本">
+              <div class="mobile-notch" aria-hidden="true"></div>
+              <div class="mobile-screen">
+                <!-- ステータスバー -->
+                <div class="phone-status">
+                  <span>18:42</span>
+                  <span class="phone-conn"><i class="ok-dot"></i>Tailscale ・ 5G</span>
+                </div>
+
+                <!-- プッシュ通知バナー（タップで該当画面へ） -->
+                <button type="button" class="phone-push" id="mobile-push-banner" title="通知を押して該当画面を開く">
+                  <img src="logo.svg" alt="" width="26" height="26">
+                  <div class="phone-push-text">
+                    <strong id="mobile-push-title">Orio</strong>
+                    <small id="mobile-push-body">Orioで許可待ちがあります</small>
+                  </div>
+                  <span class="phone-push-time" id="mobile-push-time">たった今</span>
+                </button>
+
+                <!-- 実物同様の「許可待ち」バー -->
+                <button type="button" class="phone-waitbar" id="mobile-waitbar">
+                  <i class="dot"></i>
+                  <span id="mobile-waitbar-text">許可待ち 1件</span>
+                  <span class="phone-waitbar-cta">確認する</span>
+                </button>
+
+                <!-- 画面本体（タブで切替） -->
+                <div class="mobile-viewport">
+                  <!-- 1. 許可待ち画面 -->
+                  <div class="mobile-view" data-mobile-view="approval">
+                    <div class="mobile-view-head">
+                      <b>許可待ち</b>
+                      <small id="mobile-approval-count">1件</small>
+                    </div>
+                    <div class="approval-card" id="mobile-approval-card">
+                      <div class="task-sub" style="margin-top:0">
+                        <span class="th" style="background:var(--svc-codex)"></span>
+                        <span>Codex ・ 料金表の整理とテスト</span>
+                      </div>
+                      <h4>コマンドを実行：許可しますか？</h4>
+                      <div class="approval-cmd">npm run build:preview</div>
+                      <div class="approval-acts" id="mobile-approval-acts">
+                        <button type="button" class="btn-go" data-mobile-action="once">許可する</button>
+                        <button type="button" class="btn-sub" data-mobile-action="session">今回の作業中は許可</button>
+                        <button type="button" class="btn-sub" data-mobile-action="no">許可しない</button>
+                      </div>
+                    </div>
+                    <div class="mobile-safe-note">
+                      削除やフォルダー外への操作は、スマホでは誤操作を防ぐため二重確認が入ります。
+                    </div>
+                  </div>
+
+                  <!-- 2. 作業・タスク一覧画面 -->
+                  <div class="mobile-view" data-mobile-view="tasks" hidden>
+                    <div class="mobile-where">
+                      <b>product-site</b>
+                      <button type="button" class="mobile-where-btn" data-mobile-goto="folders" title="別のフォルダーに切り替える">
+                        <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h14l-4-4M20 16H6l4 4"/></svg>
+                      </button>
+                    </div>
+                    <div class="mobile-task-list" role="group" aria-label="スマホ版タスク一覧">
+                      <button type="button" class="mobile-task-card" data-mobile-task="lead" aria-pressed="true">
+                        <div class="task-btn-top">
+                          <span class="lead-tag">まとめ役</span>
+                          <b>全体進行と確認</b>
+                        </div>
+                        <div class="task-sub">
+                          <span class="th" style="background:var(--svc-claude)"></span>
+                          <span>Claude Code</span>
+                          <span class="status-run">連携中</span>
+                        </div>
+                      </button>
+                      <button type="button" class="mobile-task-card" data-mobile-task="codex" aria-pressed="false">
+                        <div class="task-btn-top">
+                          <b>料金表の整理とテスト</b>
+                        </div>
+                        <div class="task-sub">
+                          <span class="th" style="background:var(--svc-codex)"></span>
+                          <span>Codex</span>
+                          <span class="status-wait" id="mobile-codex-status">許可待ち</span>
+                        </div>
+                      </button>
+                      <button type="button" class="mobile-task-card" data-mobile-task="gemini" aria-pressed="false">
+                        <div class="task-btn-top">
+                          <b>スマホ幅の表示確認</b>
+                        </div>
+                        <div class="task-sub">
+                          <span class="th" style="background:var(--svc-gemini)"></span>
+                          <span>Gemini</span>
+                          <span>完了</span>
+                        </div>
+                      </button>
+                    </div>
+                    <div class="mobile-task-preview" id="mobile-task-preview">
+                      <b>全体進行と確認</b>
+                      <p>Gemini の調査結果を受け取りました。Codex のビルド確認が終わり次第まとめます。</p>
+                    </div>
+                  </div>
+
+                  <!-- 3. PCフォルダー選択・新規作成画面 -->
+                  <div class="mobile-view" data-mobile-view="folders" hidden>
+                    <div class="mobile-view-head">
+                      <b>フォルダーを選ぶ</b>
+                      <small>自宅 PC</small>
+                    </div>
+                    <div class="mobile-folder-path">
+                      <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h6l2 2h10v11H3z"/></svg>
+                      <span>C:\work</span>
+                    </div>
+                    <div class="mobile-folder-list" id="mobile-folder-list" role="group" aria-label="PC内のフォルダー一覧">
+                      <button type="button" class="mobile-folder-row" data-mobile-folder="product-site" aria-pressed="true">
+                        <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h6l2 2h10v11H3z"/></svg>
+                        <span>product-site</span>
+                        <svg class="i chev-r" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg>
+                      </button>
+                      <button type="button" class="mobile-folder-row" data-mobile-folder="orio" aria-pressed="false">
+                        <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h6l2 2h10v11H3z"/></svg>
+                        <span>orio</span>
+                        <svg class="i chev-r" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg>
+                      </button>
+                      <button type="button" class="mobile-folder-row" data-mobile-folder="docs-notes" aria-pressed="false">
+                        <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h6l2 2h10v11H3z"/></svg>
+                        <span>docs-notes</span>
+                        <svg class="i chev-r" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg>
+                      </button>
+                    </div>
+                    <form class="mobile-new-folder" id="mobile-new-folder-form" hidden>
+                      <input type="text" id="mobile-new-folder-input" placeholder="新しいフォルダー名（例: demo-app）" maxlength="32" aria-label="新しいフォルダーの名前">
+                      <button type="submit" class="btn-go">作る</button>
+                    </form>
+                    <div class="mobile-folder-acts">
+                      <button type="button" class="btn-sub" id="mobile-folder-create-btn">ここに新しく作る</button>
+                      <button type="button" class="btn-go" id="mobile-folder-open-btn">このフォルダーを開く</button>
+                    </div>
+                    <div class="mobile-folder-note" id="mobile-folder-note">選択中：C:\work\product-site</div>
+                  </div>
+
+                  <!-- 4. 通知・安全設定画面 -->
+                  <div class="mobile-view" data-mobile-view="notify" hidden>
+                    <div class="mobile-view-head">
+                      <b>通知と安全設定</b>
+                      <small>スマホ側</small>
+                    </div>
+                    <div class="toggle-list" style="margin-top:0" role="group" aria-label="スマホプッシュ通知の見本設定">
+                      <button type="button" class="toggle-row" data-phone-toggle="approval" aria-pressed="true">
+                        <span>許可待ちを通知</span>
+                        <span class="toggle-pill">オン</span>
+                      </button>
+                      <button type="button" class="toggle-row" data-phone-toggle="done" aria-pressed="true">
+                        <span>作業の完了と確認待ち</span>
+                        <span class="toggle-pill">オン</span>
+                      </button>
+                    </div>
+                    <div class="mobile-safe-note">
+                      <strong>定型文のみ通知</strong>：外部の配信経路にはタスク名やコードを送らず、スマホで Orio を開いてから内容を確認します。
+                    </div>
+                    <div class="mobile-safe-note">
+                      <strong>権限は広げられません</strong>：スマホから任せる範囲を広げることはできず、「すべて解除」のみ行えます。
+                    </div>
+                  </div>
+                </div>
+
+                <!-- 実物同様の下部タブバー -->
+                <div class="phone-nav" role="tablist" aria-label="スマホ画面の切り替え">
+                  <button type="button" class="phone-nav-btn" role="tab" data-mobile-tab="approval" aria-selected="true">
+                    <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12l5 5 9-10"/></svg>
+                    <span>許可待ち</span>
+                  </button>
+                  <button type="button" class="phone-nav-btn" role="tab" data-mobile-tab="tasks" aria-selected="false">
+                    <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H9l-5 4z"/></svg>
+                    <span>作業</span>
+                  </button>
+                  <button type="button" class="phone-nav-btn" role="tab" data-mobile-tab="folders" aria-selected="false">
+                    <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h6l2 2h10v11H3z"/></svg>
+                    <span>フォルダー</span>
+                  </button>
+                  <button type="button" class="phone-nav-btn" role="tab" data-mobile-tab="notify" aria-selected="false">
+                    <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M17 7h3M4 17h3M11 17h9M15 5a2 2 0 1 0 0 4 2 2 0 0 0 0-4zM9 15a2 2 0 1 0 0 4 2 2 0 0 0 0-4z"/></svg>
+                    <span>通知設定</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div class="mobile-palette-sync">
+              <span>パレット連動：</span>
+              <div class="palette-pills compact" role="group" aria-label="スマホ見本の配色切り替え">
+                <button type="button" class="palette-pill" data-palette="budou" aria-pressed="false">
+                  <span class="swatch" aria-hidden="true"><i style="background:#472232"></i><i style="background:#c8db7c"></i></span>
+                  <span>葡萄</span>
+                </button>
+                <button type="button" class="palette-pill" data-palette="shinryoku" aria-pressed="true">
+                  <span class="swatch" aria-hidden="true"><i style="background:#17403b"></i><i style="background:#f3d9a0"></i></span>
+                  <span>深緑</span>
+                </button>
+                <button type="button" class="palette-pill" data-palette="miru" aria-pressed="false">
+                  <span class="swatch" aria-hidden="true"><i style="background:#3d401d"></i><i style="background:#f3a3b4"></i></span>
+                  <span>海松</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <!-- 右：外出先からできることリスト（クリックで左のスマホ画面を切り替え） -->
+          <div class="mobile-points">
+            <button type="button" class="mobile-point" data-mobile-jump="approval" aria-pressed="true">
+              <div class="mobile-point-head">
+                <span class="mobile-point-icon" aria-hidden="true">
+                  <svg class="i" viewBox="0 0 24 24"><path d="M5 12l5 5 9-10"/></svg>
+                </span>
+                <h3>「許可待ち」バーからワンタップ承認・拒否</h3>
+              </div>
+              <p>どの画面を見ていても上部に「許可待ち」バーを表示。コマンド内容を確認してワンタップで承認・拒否でき、削除やフォルダー外への操作は二重確認で守ります。</p>
+            </button>
+
+            <button type="button" class="mobile-point" data-mobile-jump="notify" aria-pressed="false">
+              <div class="mobile-point-head">
+                <span class="mobile-point-icon" aria-hidden="true">
+                  <svg class="i" viewBox="0 0 24 24"><path d="M8 3h8v18H8zM11 18h2"/></svg>
+                </span>
+                <h3>作業完了・許可待ちのプッシュ通知</h3>
+              </div>
+              <p>長いテストや並行タスクが終わったらスマホにお知らせ。外部の配信経路にはタスク名やコードを含めず、定型文だけを届けるプライバシー重視の仕組みです。</p>
+            </button>
+
+            <button type="button" class="mobile-point" data-mobile-jump="tasks" aria-pressed="false">
+              <div class="mobile-point-head">
+                <span class="mobile-point-icon" aria-hidden="true">
+                  <svg class="i" viewBox="0 0 24 24"><path d="M4 5h16v11H9l-5 4z"/></svg>
+                </span>
+                <h3>タスク一覧の確認・進行チェック</h3>
+              </div>
+              <p>複数AIの作業状況やまとめ役の報告をスマホからひと目で確認。計画の了承や追加の指示も、そのまま会話画面から送れます。</p>
+            </button>
+
+            <button type="button" class="mobile-point" data-mobile-jump="folders" aria-pressed="false">
+              <div class="mobile-point-head">
+                <span class="mobile-point-icon" aria-hidden="true">
+                  <svg class="i" viewBox="0 0 24 24"><path d="M3 6h6l2 2h10v11H3z"/></svg>
+                </span>
+                <h3>PC フォルダーの選択・新規作成</h3>
+              </div>
+              <p>自宅 PC のフォルダー一覧をスマホからたどって作業場所を切り替え可能。外出先で思いついた試作用の新しいフォルダーも、その場で作って始められます。</p>
+            </button>
+
+            <div class="mobile-trust-box">
+              <div class="mobile-trust-title">
+                <span class="ok-dot-inline" aria-hidden="true"></span>
+                <strong>Tailscale による安全な自宅 PC 接続</strong>
+              </div>
+              <p>ルーターのポート開放やクラウドへのソースコード送信は不要です。同じ Tailscale ネットワークにつないだ端末のうち、QRコードで登録したスマホだけが自宅 PC の Orio へ直接つながります。</p>
+            </div>
+          </div>
+        </div>
       </div>
     </section>
 

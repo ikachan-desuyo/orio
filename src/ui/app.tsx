@@ -1,7 +1,8 @@
 import { render } from 'preact'
 import type { ComponentType } from 'preact'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks'
-import { DRAW_NUMBERS, DRAW_PRESETS, leftOf, LOW_LEFT, pickService, SERVICES, type AppState, type ModelChoice, type ServiceLimits, type PendingApproval, type DrawEngine, type DrawNumber, type DrawSize, type DrawState, type FileEntry, type Mode, type Palette, type ServiceId, type ShowRequest, type Session, type SessionMeta, type Work, type ChangedFile, type Changes } from '../shared.ts'
+import { resolveMarkdownLink } from '../file-links.mts'
+import { DRAW_NUMBERS, DRAW_PRESETS, leftOf, LOW_LEFT, pickService, SERVICES, type AppState, type ModelChoice, type PendingApproval, type DrawEngine, type DrawNumber, type DrawSize, type DrawState, type FileEntry, type Mode, type Palette, type ServiceId, type ShowRequest, type Session, type SessionMeta, type Work, type ChangedFile, type Changes } from '../shared.ts'
 import { bridge, hub, phone, shell } from './api.ts'
 import { DRAW_FORM, drawOptions, DrawPane, type DrawForm } from './draw.tsx'
 import { FolderPicker } from './folders.tsx'
@@ -11,7 +12,7 @@ import { MAX_IMAGES, readImage, type Draft } from './images.ts'
 import { keyName, ShortcutList, type Shortcut } from './keys.tsx'
 import { Form, Menu, type Field, type FormSpec, type MenuAt, type MenuItem, type OpenMenu } from './menu.tsx'
 import { LinksDialog } from './links.tsx'
-import { LimitsDialog, ModelPicker } from './models.tsx'
+import { LimitsCard, LimitsDialog, ModelPicker, type QuotaReading } from './models.tsx'
 import { ConversationItems, Dialog, Icon, type Act } from './parts.tsx'
 import { Pairing, PhoneSettings, PushSettings } from './phone.tsx'
 import { register } from './push.ts'
@@ -156,8 +157,8 @@ function App() {
   const [target, setTarget] = useState('')
   /** 自動選択がオンのとき、この新しいタスクだけ手で選んだもの。設定は変えない */
   const [override, setOverride] = useState<{ service?: ServiceId; model?: ModelChoice & { for: ServiceId } }>({})
-  /** 新しいタスクの画面で見せる利用枠。list が null なら確かめている途中 */
-  const [quota, setQuota] = useState<{ at: number; list: ServiceLimits[] | null; error: string }>({ at: 0, list: null, error: '' })
+  const [quota, setQuota] = useState<QuotaReading>({ at: 0, list: null, busy: false, error: '' })
+  const quotaInFlight = useRef(false)
   const [picture, setPicture] = useState('')
   const [toast, setToast] = useState('')
   const [dropping, setDropping] = useState(false)
@@ -525,13 +526,23 @@ function App() {
   useEffect(() => { if (folder && !phone) input.current?.focus() }, [key])
 
   const running = !!current && current.status !== 'idle' && !(current.status === 'waiting' && current.items.at(-1)?.type === 'plan')
-  // 新しいタスクの画面では、利用枠の残りを見せる。2分の間はOrioの控えを使い、確かめるたびに公式ツールを動かさない
   const starting = !current && !!folder
-  const checkQuota = (recent = true) => {
-    setQuota((x) => ({ ...x, list: null, error: '' }))
-    hub.limits(recent).then((list) => setQuota({ at: Date.now(), list, error: '' }), (e: Error) => setQuota({ at: Date.now(), list: [], error: e.message }))
-  }
-  useEffect(() => { if (starting && Date.now() - quota.at > 120_000) checkQuota() }, [starting, folder])
+  const ready = !!app, sidebarQuota = !phone && !narrow && tab === 'work' && !listOff
+  const quotaDialog = dialog === 'limits'
+  const checkQuota = useCallback((fresh = false) => {
+    if (quotaInFlight.current) return
+    quotaInFlight.current = true
+    setQuota((x) => ({ ...x, busy: true, error: '' }))
+    // hub.limits の引数は recent。普段は2分の控えを使い、手動更新で調べ直す。
+    void hub.limits(!fresh).then(
+      (list) => setQuota({ at: Date.now(), list, busy: false, error: '' }),
+      (e: Error) => setQuota({ at: 0, list: [], busy: false, error: e.message }),
+    ).finally(() => { quotaInFlight.current = false })
+  }, [])
+  useEffect(() => {
+    if (ready && (starting || sidebarQuota || (!phone && !folder))) checkQuota()
+  }, [ready, starting, sidebarQuota, folder, checkQuota])
+  useEffect(() => { if (quotaDialog) checkQuota() }, [quotaDialog, checkQuota])
   // 手で選んだものは、その新しいタスクだけに使う
   useEffect(() => setOverride({}), [folder, target])
   const usableIds = (app?.services ?? []).filter((x) => x.found).map((x) => x.id)
@@ -702,13 +713,9 @@ function App() {
     ]
   }
   const follow = (href: string) => {
-    if (/^https?:/i.test(href)) { if (phone) window.open(href, '_blank', 'noopener'); else shell.openLink(href).catch(fail) }
-    else if (href && !href.startsWith('#')) {
-      let file = href
-      try { file = decodeURIComponent(href) } catch { /* 元のまま使う */ }
-      const [, name = '', line] = /^(.*?)(?:(?:#L|:)(\d+).*)?$/.exec(file.replace(/^\/(?=[a-z]:)/i, ''))!
-      openFile(name.toLowerCase().startsWith(folder.toLowerCase().replaceAll('\\', '/') + '/') || name.toLowerCase().startsWith(folder.toLowerCase() + '\\') ? name.slice(folder.length + 1) : name, Number(line) || undefined)
-    }
+    const link = resolveMarkdownLink(folder, href)
+    if (link?.kind === 'external') { if (phone) window.open(link.href, '_blank', 'noopener'); else shell.openLink(link.href).catch(fail) }
+    if (link?.kind === 'file') openFile(link.path, link.line)
   }
   const fresh = (to = '') => { wanted.current = ''; setTarget(to); setOverride({}); setCurrent(null); setOnList(false); setShown(null); uncover(); input.current?.focus() }
   const openFile = (path: string, line?: number) => setShown({ path, mode: 'text', line })
@@ -869,6 +876,7 @@ function App() {
                 <WorkList key={folder} groups={groups} current={current?.id ?? ''} target={target} onOpen={openSession} onNew={fresh} onPin={pin} onMenu={showMenu} workMenu={workMenu} taskMenu={taskMenu} />
                 {!groups.length && <p class="empty">このフォルダーでの作業はまだありません。</p>}
               </div>
+              {sidebarQuota && <LimitsCard quota={quota} services={app.services} onRefresh={() => checkQuota(true)} onDetails={() => setDialog('limits')} />}
             </> : tab === 'files' ? <div class="scroll" onContextMenu={(e) => { if (e.target === e.currentTarget) showMenu(e, fileMenu(null)) }}><Files onMenu={(e, x) => showMenu(e, fileMenu(x))} key={folder} folder={folder} active={shown && !shown.commit ? shown.path : ''} marks={marks} version={version} onOpen={openFile} onInsert={(x) => { uncover(); insert(x); setOnList(false) }} /></div>
               : tab === 'draw' ? <DrawPane key={folder} folder={folder} settings={app.settings.draw} form={drawForm} busy={drawing.busy} made={drawing.made} active={shown?.path ?? ''} onForm={setDrawForm} onOpen={openFile} onInsert={(x) => { uncover(); insert(x); setOnList(false) }} onSettings={drawSettings} onError={fail} />
               : tab === 'search' ? <SearchPane folder={folder} text={query} onText={setQuery} onOpen={openFile} />
@@ -926,7 +934,7 @@ function App() {
                   : auto?.service ? `サービスは自動で選びます。${auto.note}` : `サービスを自動で選べません。${auto?.note ?? ''}${quota.list ? `手で選んでください（今は${SERVICES[service].label}）。` : ''}`)}
                 {app.settings.autoModel && (ownModel ? 'モデルは、手で選んだものを使います。' : 'モデルは、そのサービスの標準を使います。')}</span>
                 {(override.service || ownModel) && <button class="link" onClick={() => setOverride({})}>自動に戻す</button>}
-                {app.settings.autoService && <button class="link" disabled={!quota.list} onClick={() => checkQuota(false)}>残りを調べ直す</button>}
+                {app.settings.autoService && <button class="link" disabled={quota.busy} onClick={() => checkQuota(true)}>残りを調べ直す</button>}
               </div>}
               <div class="row"><div class="opts">
                 <button class="icon" title="画像を選ぶ" aria-label="画像を選ぶ" onClick={() => picker.current!.click()}><Icon name="plus" /></button>
@@ -955,7 +963,7 @@ function App() {
               {shown && <Viewer wide={!narrow && (graph || shown.full) ? wide : null} onWide={turnWide} folder={folder} shown={shown} version={version} onMode={(mode) => setShown({ ...shown, mode })} onClose={() => setShown(null)} onSaved={changed} onDraft={() => redraw((x) => x + 1)} />}</div>
           </>}
           </div>
-          {Pane && <div class="terms" hidden={!termOpen}>{terms.map((x) => <Pane.view key={x} folder={x} palette={palette} visible={termOpen && x === folder} onError={fail} />)}</div>}
+          {Pane && <div class="terms" hidden={!termOpen}>{terms.map((x) => <Pane.view key={x} folder={x} palette={palette} visible={termOpen && x === folder} onError={fail} onHide={() => setTermOpen(false)} onOpen={openFile} onLink={(url: string) => { shell.openLink(url).catch(fail) }} />)}</div>}
           </div>
         </div>
       )}
@@ -986,7 +994,7 @@ function App() {
           <h3>画像を作るソフト</h3><p class="lead">変更は、PCの「画像」の歯車から行います。</p></>}</Dialog>}
       {dialog === 'phone' && <Dialog label="スマホ連携" onClose={() => closed('phone')}><PhoneSettings onError={fail} /></Dialog>}
       {dialog === 'folders' && <FolderPicker onClose={() => closed('folders')} onOpen={(x) => { setDialog(null); void openFolder(x) }} />}
-      {dialog === 'limits' && <LimitsDialog onClose={() => closed('limits')} />}
+      {dialog === 'limits' && <LimitsDialog quota={quota} onRefresh={() => checkQuota(true)} onClose={() => closed('limits')} />}
       {dialog === 'links' && <LinksDialog folder={folder} onClose={() => closed('links')} onForm={setForm} onNote={setToast} onVenice={(keep) => { setDialog(null); if (keep) veniceKey(); else dropVenice() }} />}
       {waitList && <WaitingList pending={waitList.focus ? pending : waiting} focus={waitList.focus} missed={waitList.missed} onClose={() => setWaitList(null)} onReload={() => { reloadPending()?.catch(fail) }} onError={fail}
         onOpenTask={(id) => { const x = app.sessions.find((s) => s.id === id); setWaitList(null); if (x) void openSession(x); else setToast('このタスクは、もうありません。') }} />}

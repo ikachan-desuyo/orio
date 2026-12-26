@@ -3,6 +3,7 @@ import { marked } from 'marked'
 import { createContext, type ComponentChildren } from 'preact'
 import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks'
 import { resolveMarkdownImage } from '../file-images.mts'
+import { resolveMarkdownLink } from '../file-links.mts'
 import { SERVICES, type SessionMeta, type UserItem } from '../shared.ts'
 import type { ApprovalItem, Item, PlanItem, QuestionItem, ToolItem } from '../shared.ts'
 import { hub, phone } from './api.ts'
@@ -23,6 +24,11 @@ export function Markdown({ text, folder, onLink, onImage }: MarkdownProps & { te
   const { html, images } = useMemo(() => {
     const images: { href: string; alt: string; title: string | null }[] = []
     const renderer = new marked.Renderer()
+    const renderLink = renderer.link
+    renderer.link = function (token) {
+      const link = resolveMarkdownLink(folder, token.href)
+      return link ? renderLink.call(this, { ...token, href: link.href }) : this.parser.parseInline(token.tokens)
+    }
     // Markdown に書かれた URL は img の src に入れず、読み込み対象を番号で参照する。
     renderer.image = function ({ href, text, tokens, title }) {
       const alt = tokens ? this.parser.parseInline(tokens, this.parser.textRenderer) : text
@@ -34,7 +40,7 @@ export function Markdown({ text, folder, onLink, onImage }: MarkdownProps & { te
       FORBID_ATTR: ['style', 'id', 'class', 'poster'],
     })
     return { html, images }
-  }, [text])
+  }, [text, folder])
 
   // 返答が追記されても、同じ画像をファイルから毎回読み直さない。
   const reads = useMemo(() => new Map<string, Promise<string>>(), [folder])
@@ -83,8 +89,8 @@ export function Markdown({ text, folder, onLink, onImage }: MarkdownProps & { te
   }, [folder, html, images, onImage, reads])
 
   return <div ref={ref} class="md" onClick={(e) => {
-    const link = (e.target as Element).closest('a')
-    if (link) { e.preventDefault(); onLink(link.getAttribute('href') ?? '') }
+    const link = (e.target as Element).closest('a[href]')
+    if (link) { e.preventDefault(); onLink(link.getAttribute('href')!) }
   }} dangerouslySetInnerHTML={{ __html: html }} />
 }
 

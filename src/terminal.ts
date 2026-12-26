@@ -1,4 +1,4 @@
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import path from 'node:path'
 import * as pty from 'node-pty'
 
@@ -19,6 +19,14 @@ export class Terminals {
   }
   write(id: string, data: string) { this.#all.get(id)?.write(data) }
   resize(id: string, cols: number, rows: number) { if (cols > 1 && rows > 1) this.#all.get(id)?.resize(cols, rows) }
+  /** 1つだけ終える。中で動いているコマンドも一緒に止める。画面を止めないよう、待たない */
+  closeOne(id: string) {
+    const terminal = this.#all.get(id)
+    if (!terminal) return
+    this.#all.delete(id)
+    const kill = spawn('taskkill', ['/PID', String(terminal.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' })
+    kill.on('error', () => { try { terminal.kill() } catch { /* もう終わっている */ } })
+  }
   close() {
     for (const terminal of this.#all.values()) spawnSync('taskkill', ['/PID', String(terminal.pid), '/T', '/F'], { windowsHide: true, timeout: 5000 })
     this.#all.clear()

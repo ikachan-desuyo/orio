@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { Script } from 'node:vm'
-import { app, BrowserWindow, dialog, ipcMain, Menu, Notification, powerSaveBlocker, safeStorage, shell, Tray } from 'electron'
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, Notification, powerSaveBlocker, safeStorage, shell, Tray } from 'electron'
 import QRCode from 'qrcode'
 import type { Reply, ShellApi } from './bridge.ts'
 import type { AttentionKind, HubEvent } from './shared.ts'
@@ -113,6 +113,8 @@ const shellApi: ShellApi = {
   },
   termWrite: (id, data) => terminals.write(id, data),
   termResize: (id, cols, rows) => terminals.resize(id, cols, rows),
+  termClose: (id) => terminals.closeOne(id),
+  clipboardText: () => clipboard.readText(),
   async phoneState() { return { enabled: phone.enabled, url: phone.publicOrigin, problem: phoneProblem, devices: phone.devices } },
   async phoneEnable() {
     try { await openPhone() } catch (error) { if (!phone.enabled) await phone.stop(); throw error }

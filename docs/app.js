@@ -50,17 +50,17 @@
   const TASK_META = {
     lead: {
       title: '全体進行と確認',
-      meta: 'Claude Code ・ 計画を確認',
+      meta: 'Claude Code',
       color: 'var(--svc-claude)',
     },
     codex: {
       title: '料金表の整理とテスト',
-      meta: 'Codex ・ すぐ始める',
+      meta: 'Codex',
       color: 'var(--svc-codex)',
     },
     gemini: {
       title: 'スマホ幅の表示確認',
-      meta: 'Gemini ・ 計画を確認（調査のみ）',
+      meta: 'Gemini',
       color: 'var(--svc-gemini)',
     },
   };
@@ -88,6 +88,24 @@
   taskButtons.forEach((btn) => {
     btn.addEventListener('click', () => setTask(btn.dataset.taskSelect));
   });
+
+  // 利用枠残量カードの控えめな更新ボタン
+  const quotaRefreshBtn = document.getElementById('quota-refresh-btn');
+  const quotaStatusNote = document.getElementById('quota-status-note');
+  if (quotaRefreshBtn) {
+    let quotaTimer = 0;
+    quotaRefreshBtn.addEventListener('click', () => {
+      quotaRefreshBtn.classList.remove('spinning');
+      void quotaRefreshBtn.offsetWidth;
+      quotaRefreshBtn.classList.add('spinning');
+      if (quotaStatusNote) quotaStatusNote.textContent = 'たった今 更新しました';
+      window.clearTimeout(quotaTimer);
+      quotaTimer = window.setTimeout(() => {
+        quotaRefreshBtn.classList.remove('spinning');
+        if (quotaStatusNote) quotaStatusNote.textContent = '確認しても減りません';
+      }, 2200);
+    });
+  }
 
   // コマンド実行の英語経過時間ライブ更新（Orio本体の formatElapsed に準拠）
   function formatElapsed(totalSeconds) {
@@ -228,6 +246,51 @@
 
   renderDiff('pricing');
 
+  // 4.5 変更タブ下部：VS Code 風複数ターミナルの切り替え・追加
+  const TERM_SESSIONS = {
+    ps1: `<span class="term-dim">PS C:\\work\\product-site&gt;</span> npm test\n<span class="term-ok">PASS</span> tests/pricing.test.ts (14 tests)\n<span class="term-ok">PASS</span> tests/layout.test.ts (8 tests)\n<span class="term-dim">Tests: 22 passed, 0 failed  •  Elapsed 1.84s</span>`,
+    ps2: `<span class="term-dim">PS C:\\work\\product-site&gt;</span> npm run dev\n<span class="term-ok">READY</span> Local preview running at http://localhost:4173/\n<span class="term-dim">watching src/components, src/styles ...</span>`,
+  };
+  const termOutputBody = document.getElementById('term-output-body');
+  const termSessionList = document.getElementById('term-session-list');
+  const termAddBtn = document.getElementById('term-add-btn');
+  let extraTermCount = 2;
+
+  function selectTerminal(id) {
+    if (!termSessionList || !termOutputBody || !TERM_SESSIONS[id]) return;
+    termSessionList.querySelectorAll('[data-term-id]').forEach((btn) => {
+      btn.setAttribute('aria-pressed', String(btn.dataset.termId === id));
+    });
+    termOutputBody.innerHTML = TERM_SESSIONS[id];
+  }
+
+  if (termSessionList) {
+    termSessionList.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-term-id]');
+      if (btn) selectTerminal(btn.dataset.termId);
+    });
+  }
+
+  if (termAddBtn && termSessionList) {
+    termAddBtn.addEventListener('click', () => {
+      if (extraTermCount >= 4) {
+        selectTerminal(`ps${extraTermCount}`);
+        return;
+      }
+      extraTermCount += 1;
+      const id = `ps${extraTermCount}`;
+      TERM_SESSIONS[id] = `<span class="term-dim">PS C:\\work\\product-site&gt;</span> git status --short\n M src/components/pricing.ts\n M src/styles/layout.css\n<span class="term-ok">??</span> tests/pricing.test.ts`;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'term-item';
+      btn.dataset.termId = id;
+      btn.setAttribute('aria-pressed', 'false');
+      btn.innerHTML = `<span class="term-prompt" aria-hidden="true">&gt;_</span><span>powershell</span><small>#${extraTermCount}</small>`;
+      termSessionList.append(btn);
+      selectTerminal(id);
+    });
+  }
+
   // 5. 画像タブ：比率プリセット・サムネイル・見本SVGアート切り替え
   const ARTWORKS = [
     {
@@ -344,7 +407,47 @@
 
   renderArt(0);
 
-  // 6. スマホタブ：通知トグル & 許可待ちカードのインタラクティブ操作
+  // 6. PC画面見本「スマホ」タブ：ペアリング番号の再発行デモ
+  const PAIR_CODES = ['K7M2-9P4Q', 'R4N8-2V6T', 'H3W9-5C8M', 'F6Y2-8B4K'];
+  let pairIndex = 0;
+  const pcPairCode = document.getElementById('pc-pair-code');
+  const pcReissueBtn = document.getElementById('pc-reissue-qr');
+  if (pcReissueBtn && pcPairCode) {
+    pcReissueBtn.addEventListener('click', () => {
+      pairIndex = (pairIndex + 1) % PAIR_CODES.length;
+      pcPairCode.textContent = PAIR_CODES[pairIndex];
+    });
+  }
+
+  // 7. 独立「スマホ連携」セクション（#mobile）：モック内インタラクション
+  const mobileTabBtns = document.querySelectorAll('[data-mobile-tab]');
+  const mobileViews = document.querySelectorAll('[data-mobile-view]');
+  const mobileJumpBtns = document.querySelectorAll('[data-mobile-jump]');
+  const mobileGotoBtns = document.querySelectorAll('[data-mobile-goto]');
+
+  function setMobileTab(name) {
+    mobileTabBtns.forEach((btn) => {
+      btn.setAttribute('aria-selected', String(btn.dataset.mobileTab === name));
+    });
+    mobileViews.forEach((view) => {
+      view.hidden = view.dataset.mobileView !== name;
+    });
+    mobileJumpBtns.forEach((btn) => {
+      btn.setAttribute('aria-pressed', String(btn.dataset.mobileJump === name));
+    });
+  }
+
+  mobileTabBtns.forEach((btn) => {
+    btn.addEventListener('click', () => setMobileTab(btn.dataset.mobileTab));
+  });
+  mobileJumpBtns.forEach((btn) => {
+    btn.addEventListener('click', () => setMobileTab(btn.dataset.mobileJump));
+  });
+  mobileGotoBtns.forEach((btn) => {
+    btn.addEventListener('click', () => setMobileTab(btn.dataset.mobileGoto));
+  });
+
+  // 通知トグル（スマホ通知設定ビュー）
   const phoneToggles = document.querySelectorAll('[data-phone-toggle]');
   phoneToggles.forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -358,40 +461,178 @@
     });
   });
 
-  const approvalCard = document.getElementById('phone-approval-card');
-  const approvalActs = document.getElementById('phone-approval-acts');
-  const waitbar = document.getElementById('phone-waitbar');
-  const waitbarText = document.getElementById('phone-waitbar-text');
-  const initialActsHtml = approvalActs ? approvalActs.innerHTML : '';
+  // 許可待ちバー・プッシュ通知バナー・ワンタップ承認／拒否
+  const mobileWaitbar = document.getElementById('mobile-waitbar');
+  const mobileWaitbarText = document.getElementById('mobile-waitbar-text');
+  const mobilePushBanner = document.getElementById('mobile-push-banner');
+  const mobilePushBody = document.getElementById('mobile-push-body');
+  const mobileApprovalCount = document.getElementById('mobile-approval-count');
+  const mobileApprovalCard = document.getElementById('mobile-approval-card');
+  const mobileApprovalActs = document.getElementById('mobile-approval-acts');
+  const mobileCodexStatus = document.getElementById('mobile-codex-status');
+  const initialMobileActsHtml = mobileApprovalActs ? mobileApprovalActs.innerHTML : '';
+  let mobileApprovalResolved = false;
 
-  function bindPhoneActions() {
-    if (!approvalActs) return;
-    approvalActs.querySelectorAll('[data-phone-action]').forEach((btn) => {
+  if (mobileWaitbar) {
+    mobileWaitbar.addEventListener('click', () => setMobileTab('approval'));
+  }
+  if (mobilePushBanner) {
+    mobilePushBanner.addEventListener('click', () => {
+      setMobileTab(mobileApprovalResolved ? 'tasks' : 'approval');
+    });
+  }
+
+  function bindMobileApprovalActions() {
+    if (!mobileApprovalActs) return;
+    mobileApprovalActs.querySelectorAll('[data-mobile-action]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        const action = btn.dataset.phoneAction;
+        const action = btn.dataset.mobileAction;
+        const approved = action !== 'no';
         const label =
           action === 'once'
-            ? '今回だけ許可しました（PC側で続行します）'
+            ? '許可しました（PC側でビルドを続行します）'
             : action === 'session'
-              ? 'この会話で許可しました'
-              : '実行を拒否しました';
+              ? '今回の作業中は許可しました'
+              : '許可しませんでした（実行を中止）';
 
-        if (approvalCard) approvalCard.classList.add('resolved');
-        if (waitbar) waitbar.hidden = true;
-        approvalActs.innerHTML = `<span style="font-size:12px;color:var(--mute);flex:1">${label}</span><button type="button" class="btn-sub" id="phone-reset-btn">戻す</button>`;
-        const resetBtn = document.getElementById('phone-reset-btn');
+        mobileApprovalResolved = true;
+        if (mobileApprovalCard) mobileApprovalCard.classList.add('resolved');
+        if (mobileWaitbar) mobileWaitbar.hidden = true;
+        if (mobileApprovalCount) mobileApprovalCount.textContent = '0件';
+        if (mobilePushBanner && mobilePushBody) {
+          mobilePushBanner.classList.toggle('done-push', approved);
+          mobilePushBody.textContent = approved
+            ? 'Orioで作業が終わりました'
+            : 'Orioで確認待ちがあります';
+        }
+        if (mobileCodexStatus) {
+          mobileCodexStatus.textContent = approved ? '完了' : '停止中';
+          mobileCodexStatus.className = approved ? 'status-run' : '';
+        }
+
+        mobileApprovalActs.innerHTML = `<span style="font-size:12px;color:var(--mute);flex:1">${label}</span><button type="button" class="btn-sub" id="mobile-approval-reset">元に戻す</button>`;
+        const resetBtn = document.getElementById('mobile-approval-reset');
         if (resetBtn) {
           resetBtn.addEventListener('click', () => {
-            if (approvalCard) approvalCard.classList.remove('resolved');
-            if (waitbar) waitbar.hidden = false;
-            if (waitbarText) waitbarText.textContent = '許可待ち 1件';
-            approvalActs.innerHTML = initialActsHtml;
-            bindPhoneActions();
+            mobileApprovalResolved = false;
+            if (mobileApprovalCard) mobileApprovalCard.classList.remove('resolved');
+            if (mobileWaitbar) mobileWaitbar.hidden = false;
+            if (mobileWaitbarText) mobileWaitbarText.textContent = '許可待ち 1件';
+            if (mobileApprovalCount) mobileApprovalCount.textContent = '1件';
+            if (mobilePushBanner && mobilePushBody) {
+              mobilePushBanner.classList.remove('done-push');
+              mobilePushBody.textContent = 'Orioで許可待ちがあります';
+            }
+            if (mobileCodexStatus) {
+              mobileCodexStatus.textContent = '許可待ち';
+              mobileCodexStatus.className = 'status-wait';
+            }
+            mobileApprovalActs.innerHTML = initialMobileActsHtml;
+            bindMobileApprovalActions();
           });
         }
       });
     });
   }
 
-  bindPhoneActions();
+  bindMobileApprovalActions();
+
+  // スマホモック：タスク一覧の選択プレビュー
+  const MOBILE_TASK_PREVIEWS = {
+    lead: {
+      title: '全体進行と確認',
+      text: 'Gemini の調査結果を受け取りました。Codex のビルド確認が終わり次第まとめます。',
+    },
+    codex: {
+      title: '料金表の整理とテスト',
+      text: '全14件のテストが通過しました。公開前ビルド（npm run build:preview）の実行許可を待っています。',
+    },
+    gemini: {
+      title: 'スマホ幅の表示確認',
+      text: '幅 375px で横はみ出しを起こす箇所を特定し、まとめ役へ返答を送信済みです。',
+    },
+  };
+  const mobileTaskBtns = document.querySelectorAll('[data-mobile-task]');
+  const mobileTaskPreview = document.getElementById('mobile-task-preview');
+
+  mobileTaskBtns.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const id = btn.dataset.mobileTask;
+      const info = MOBILE_TASK_PREVIEWS[id];
+      if (!info) return;
+      mobileTaskBtns.forEach((b) => b.setAttribute('aria-pressed', String(b === btn)));
+      if (mobileTaskPreview) {
+        mobileTaskPreview.innerHTML = '';
+        const b = document.createElement('b');
+        b.textContent = info.title;
+        const p = document.createElement('p');
+        p.textContent = info.text;
+        mobileTaskPreview.append(b, p);
+      }
+    });
+  });
+
+  // スマホモック：PCフォルダーの選択・新規作成
+  const mobileFolderList = document.getElementById('mobile-folder-list');
+  const mobileFolderNote = document.getElementById('mobile-folder-note');
+  const mobileFolderCreateBtn = document.getElementById('mobile-folder-create-btn');
+  const mobileFolderOpenBtn = document.getElementById('mobile-folder-open-btn');
+  const mobileNewFolderForm = document.getElementById('mobile-new-folder-form');
+  const mobileNewFolderInput = document.getElementById('mobile-new-folder-input');
+  let selectedFolder = 'product-site';
+
+  function selectMobileFolder(name) {
+    selectedFolder = name;
+    if (mobileFolderList) {
+      mobileFolderList.querySelectorAll('[data-mobile-folder]').forEach((row) => {
+        row.setAttribute('aria-pressed', String(row.dataset.mobileFolder === name));
+      });
+    }
+    if (mobileFolderNote) {
+      mobileFolderNote.textContent = `選択中：C:\\work\\${name}`;
+    }
+  }
+
+  if (mobileFolderList) {
+    mobileFolderList.addEventListener('click', (e) => {
+      const row = e.target.closest('[data-mobile-folder]');
+      if (row) selectMobileFolder(row.dataset.mobileFolder);
+    });
+  }
+
+  if (mobileFolderCreateBtn && mobileNewFolderForm && mobileNewFolderInput) {
+    mobileFolderCreateBtn.addEventListener('click', () => {
+      mobileNewFolderForm.hidden = !mobileNewFolderForm.hidden;
+      if (!mobileNewFolderForm.hidden) mobileNewFolderInput.focus();
+    });
+
+    mobileNewFolderForm.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const raw = mobileNewFolderInput.value.trim().replace(/[\\/:*?"<>|]/g, '');
+      const folderName = raw || 'new-project';
+      if (mobileFolderList && !mobileFolderList.querySelector(`[data-mobile-folder="${CSS.escape(folderName)}"]`)) {
+        const row = document.createElement('button');
+        row.type = 'button';
+        row.className = 'mobile-folder-row';
+        row.dataset.mobileFolder = folderName;
+        row.setAttribute('aria-pressed', 'false');
+        row.innerHTML = '<svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h6l2 2h10v11H3z"/></svg><span></span><svg class="i chev-r" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg>';
+        const span = row.querySelector('span');
+        if (span) span.textContent = folderName;
+        mobileFolderList.prepend(row);
+      }
+      selectMobileFolder(folderName);
+      if (mobileFolderNote) mobileFolderNote.textContent = `作成して選択：C:\\work\\${folderName}`;
+      mobileNewFolderInput.value = '';
+      mobileNewFolderForm.hidden = true;
+    });
+  }
+
+  if (mobileFolderOpenBtn) {
+    mobileFolderOpenBtn.addEventListener('click', () => {
+      const whereTitle = document.querySelector('.mobile-where b');
+      if (whereTitle) whereTitle.textContent = selectedFolder;
+      setMobileTab('tasks');
+    });
+  }
 })();
