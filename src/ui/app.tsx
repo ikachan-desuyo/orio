@@ -1,7 +1,7 @@
 import { render } from 'preact'
 import type { ComponentType } from 'preact'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks'
-import { SERVICES, type AppState, type PendingApproval, type DrawEngine, type DrawState, type FileEntry, type Mode, type Palette, type ServiceId, type ShowRequest, type Session, type SessionMeta, type Work, type ChangedFile, type Changes } from '../shared.ts'
+import { leftOf, LOW_LEFT, pickService, SERVICES, type AppState, type ModelChoice, type ServiceLimits, type PendingApproval, type DrawEngine, type DrawState, type FileEntry, type Mode, type Palette, type ServiceId, type ShowRequest, type Session, type SessionMeta, type Work, type ChangedFile, type Changes } from '../shared.ts'
 import { bridge, hub, phone, shell } from './api.ts'
 import { DRAW_FORM, DrawPane, type DrawForm } from './draw.tsx'
 import { FolderPicker } from './folders.tsx'
@@ -10,6 +10,7 @@ import { HistoryPane } from './history.tsx'
 import { MAX_IMAGES, readImage, type Draft } from './images.ts'
 import { keyName, ShortcutList, type Shortcut } from './keys.tsx'
 import { Form, Menu, type FormSpec, type MenuAt, type MenuItem, type OpenMenu } from './menu.tsx'
+import { LinksDialog } from './links.tsx'
 import { LimitsDialog, ModelPicker } from './models.tsx'
 import { ConversationItems, Dialog, Icon, type Act } from './parts.tsx'
 import { Pairing, PhoneSettings, PushSettings } from './phone.tsx'
@@ -139,13 +140,17 @@ function App() {
   const [drawForm, setDrawForm] = useState<DrawForm>(DRAW_FORM)
   const [drawing, setDrawing] = useState({ busy: '', made: 0 })
   const [drafts, setDrafts] = useState<Record<string, DraftBox>>({})
-  const [dialog, setDialog] = useState<FinderKind | 'keys' | 'settings' | 'phone' | 'limits' | 'folders' | null>(null)
+  const [dialog, setDialog] = useState<FinderKind | 'keys' | 'settings' | 'phone' | 'limits' | 'folders' | 'links' | null>(null)
   const [menu, setMenu] = useState<MenuAt | null>(null)
   /** 控えの有無は画面の外に置いてあるので、変わったら描き直す */
   const [, redraw] = useState(0)
   const [form, setForm] = useState<FormSpec | null>(null)
   /** 新しいタスクを足す作業。空なら、新しい作業を作る */
   const [target, setTarget] = useState('')
+  /** 自動選択がオンのとき、この新しいタスクだけ手で選んだもの。設定は変えない */
+  const [override, setOverride] = useState<{ service?: ServiceId; model?: ModelChoice & { for: ServiceId } }>({})
+  /** 新しいタスクの画面で見せる利用枠。list が null なら確かめている途中 */
+  const [quota, setQuota] = useState<{ at: number; list: ServiceLimits[] | null; error: string }>({ at: 0, list: null, error: '' })
   const [picture, setPicture] = useState('')
   const [toast, setToast] = useState('')
   const [dropping, setDropping] = useState(false)
@@ -470,10 +475,40 @@ function App() {
   useEffect(() => { if (folder && !phone) input.current?.focus() }, [key])
 
   const running = !!current && current.status !== 'idle' && !(current.status === 'waiting' && current.items.at(-1)?.type === 'plan')
-  const service = current?.service ?? app?.settings.service ?? 'claude'
+  // 新しいタスクの画面では、利用枠の残りを見せる。2分の間はOrioの控えを使い、確かめるたびに公式ツールを動かさない
+  const starting = !current && !!folder
+  const checkQuota = (recent = true) => {
+    setQuota((x) => ({ ...x, list: null, error: '' }))
+    hub.limits(recent).then((list) => setQuota({ at: Date.now(), list, error: '' }), (e: Error) => setQuota({ at: Date.now(), list: [], error: e.message }))
+  }
+  useEffect(() => { if (starting && Date.now() - quota.at > 120_000) checkQuota() }, [starting, folder])
+  // 手で選んだものは、その新しいタスクだけに使う
+  useEffect(() => setOverride({}), [folder, target])
+  const usableIds = (app?.services ?? []).filter((x) => x.found).map((x) => x.id)
+  const auto = !current && app?.settings.autoService ? (quota.list ? pickService(quota.list, usableIds, app.settings.service) : { service: null, note: '利用枠を確かめています…' }) : null
+  const service = current?.service ?? override.service ?? auto?.service ?? app?.settings.service ?? 'claude'
   const mode = current?.mode ?? app?.settings.mode ?? 'plan'
-  const picked = current ?? { model: '', effort: '', ...app?.settings.models[service] }
+  const ownModel = override.model?.for === service ? override.model : undefined
+  const picked = current ?? ownModel ?? (app?.settings.autoModel ? { model: '', effort: '' } : { model: '', effort: '', ...app?.settings.models[service] })
   const missing = app?.services.find((x) => x.id === service && !x.found)
+  /** 新しいタスクの画面の、サービスごとの残りの見せ方。確かめられないものは「未確認」とし、十分とは扱わない */
+  const quotaOf = (id: ServiceId): { text: string; tone: string; hint: string } => {
+    if (SERVICES[id].metered) return { text: '従量課金', tone: '', hint: '使った分だけ料金がかかります。自動では選びません' }
+    if (!quota.list) return { text: '確認中', tone: '', hint: '利用枠を確かめています' }
+    const x = quota.list.find((s) => s.service === id), left = leftOf(x)
+    if (left === null) return { text: '未確認', tone: 'unknown', hint: x?.note || quota.error || '利用枠を確かめられませんでした' }
+    return { text: `残り${Math.round(left)}%`, tone: left <= 10 ? 'out' : left <= 30 ? 'low' : '', hint: x!.limits.map((l) => `${l.label} 残り${Math.round(Math.max(0, 100 - l.used))}%`).join('、') }
+  }
+  /** 新しいタスクのサービスを選ぶ。自動選択がオンなら、設定は変えずに、このタスクだけに効かせる */
+  const chooseService = (id: ServiceId) => {
+    if (app?.settings.autoService) setOverride((x) => ({ ...x, service: id }))
+    else hub.setSettings({ service: id }).catch(fail)
+  }
+  const chooseModel = (model: string, effort: string) => {
+    if (current) hub.setModel(current.id, model, effort).catch(fail)
+    else if (app?.settings.autoModel) setOverride((x) => ({ ...x, model: { model, effort, for: service } }))
+    else hub.setSettings({ models: { [service]: { model, effort } } }).catch(fail)
+  }
 
   const send = async () => {
     if (running || sending || missing || (!draft.text.trim() && !draft.images.length)) return
@@ -482,7 +517,9 @@ function App() {
     try {
       let id = current?.id
       if (!id) {
-        const meta = await hub.createSession(folder, service, mode, target || undefined)
+        // 画面に見えているサービスとモデルで、最初の依頼から始める
+        const meta = await hub.createSession(folder, service, mode, target || undefined, undefined, { model: picked.model, effort: picked.effort })
+        setOverride({})
         id = meta.id
         await openSession(meta)
       }
@@ -610,7 +647,7 @@ function App() {
       openFile(name.toLowerCase().startsWith(folder.toLowerCase().replaceAll('\\', '/') + '/') || name.toLowerCase().startsWith(folder.toLowerCase() + '\\') ? name.slice(folder.length + 1) : name, Number(line) || undefined)
     }
   }
-  const fresh = (to = '') => { wanted.current = ''; setTarget(to); setCurrent(null); setOnList(false); setShown(null); uncover(); input.current?.focus() }
+  const fresh = (to = '') => { wanted.current = ''; setTarget(to); setOverride({}); setCurrent(null); setOnList(false); setShown(null); uncover(); input.current?.focus() }
   const openFile = (path: string, line?: number) => setShown({ path, mode: 'text', line })
   const openChange = (x: ChangedFile) => setShown({ path: x.path, from: x.from, mode: 'diff', full: true })
   const leave = () => { wanted.current = ''; setCurrent(null); setFolder(''); setShown(null); setGraph(false) }
@@ -701,9 +738,10 @@ function App() {
   const actions: Command[] = [
     ...shortcuts.current.filter((x) => x.label && x.ready !== false).map((x) => ({ label: x.label, note: x.keys[0] ?? '', run: x.run })),
     ...(folder && !phone ? [{ label: '新しいファイル', note: '', run: () => { fileMenu(null)[0]?.run() } }] : []),
-    { label: '利用枠の残りを見る', note: 'Codex、Claude Code、Gemini', run: () => setDialog('limits') },
+    { label: '利用枠の残りを見る', note: '各AIとVenice', run: () => setDialog('limits') },
     ...(folder ? [{ label: 'チームで始める', note: 'まとめ役と、AIごとのタスク', run: makeTeam }] : []),
     { label: 'スマホ連携', note: '', run: () => setDialog('phone') },
+    { label: 'サービス連携', note: 'ログイン・アカウント・Git', run: () => setDialog('links') },
     { label: '配色を選ぶ', note: '設定', run: () => setDialog('settings') },
   ]
   const recents: Command[] = app.settings.recent.map((x) => ({ label: base(x), note: 'フォルダー', run: () => { void openFolder(x) } }))
@@ -724,14 +762,16 @@ function App() {
       {!folder ? (
         <div class="body start"><main class="hello"><div>
           <div class="hello-brand"><img src="logo.svg" alt="" /><Wordmark large /></div><h1>フォルダーを開いて始める</h1>
-          <p class="lead">Codex、Claude Code、Geminiが、そのフォルダーの中で作業します。</p>
+          <p class="lead">Codex、Claude Code、Gemini、Copilot、Muse Codeが、そのフォルダーの中で作業します。</p>
           {!phone && <><button class="go" onClick={pick}>フォルダーを開く</button><p class="lead">窓にフォルダーを落としても開けます。</p></>}
           {phone && <><button class="go" onClick={() => setDialog('folders')}>フォルダーを選ぶ・新しく作る</button><p class="lead">PCの中のフォルダーから選べます。</p></>}
           {app.settings.recent.length > 0 && <h2>最近開いたフォルダー</h2>}
           {app.settings.recent.map((x) => (
             <div class="recent" key={x}><button onClick={() => openFolder(x)}>{base(x)}<small>{x}</small></button><button class="icon" hidden={phone} title="一覧から外す" aria-label={`${base(x)}を一覧から外す`} onClick={() => hub.forgetFolder(x).catch(fail)}><Icon name="x" /></button></div>
           ))}
-          {app.services.filter((x) => !x.found && !SERVICES[x.id].metered).map((x) => <div class="warn" key={x.id}>{x.hint}</div>)}
+          <h2>サービス連携</h2>
+          <p class="lead">{(() => { const off = app.services.filter((x) => !x.found); return off.length ? `まだ使えないもの: ${off.map((x) => x.label).join('、')}。` : 'すべてのAIの公式ツールが見つかりました。' })()}ログイン、アカウントの切り替え、Gitの名前とGitHubのアカウントは、ここで確かめられます。</p>
+          <button class="sub" onClick={() => setDialog('links')}>サービス連携を開く</button>
         </div></main></div>
       ) : (
         <div class={`body ${narrow ? (shown || graph ? 'see-view' : onList ? 'see-list' : 'see-main') : listOff ? 'nolist' : ''}`}>
@@ -809,14 +849,23 @@ function App() {
               <textarea ref={input} aria-label="依頼を入力" placeholder={running ? '作業中です。次の依頼を書いておけます' : current?.items.at(-1)?.type === 'plan' && current.status === 'waiting' ? '計画の直してほしいところを書く' : phone ? '依頼を書く' : '依頼を書く（Enterで送信、Shift+Enterで改行）'}
                 value={draft.text} onInput={(e) => { const text = e.currentTarget.value; edit((x) => ({ ...x, text })) }}
                 onKeyDown={(e) => { if (e.key === 'Enter' && !phone && !e.shiftKey && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); void send() } }} />
-              {missing && <div class="warn">{missing.hint}{missing.id === 'venice' && !phone && /キー/.test(missing.hint) && <> <button class="link" onClick={veniceKey}>キーを登録する</button></>}</div>}
+              {missing && <div class="warn">{missing.hint}{missing.id === 'venice' && !phone && /キー/.test(missing.hint) ? <> <button class="link" onClick={veniceKey}>キーを登録する</button></> : <> <button class="link" onClick={() => setDialog('links')}>サービス連携を開く</button></>}</div>}
+              {!current && (app.settings.autoService || app.settings.autoModel) && <div class="picking" role="status">
+                <span>{app.settings.autoService && (override.service
+                  ? `サービスは、この新しいタスクだけ手で${SERVICES[service].label}を選んでいます。`
+                  : auto?.service ? `サービスは自動で選びます。${auto.note}` : `サービスを自動で選べません。${auto?.note ?? ''}${quota.list ? `手で選んでください（今は${SERVICES[service].label}）。` : ''}`)}
+                {app.settings.autoModel && (ownModel ? 'モデルは、手で選んだものを使います。' : 'モデルは、そのサービスの標準を使います。')}</span>
+                {(override.service || ownModel) && <button class="link" onClick={() => setOverride({})}>自動に戻す</button>}
+                {app.settings.autoService && <button class="link" disabled={!quota.list} onClick={() => checkQuota(false)}>残りを調べ直す</button>}
+              </div>}
               <div class="row"><div class="opts">
                 <button class="icon" title="画像を選ぶ" aria-label="画像を選ぶ" onClick={() => picker.current!.click()}><Icon name="plus" /></button>
                 <input ref={picker} type="file" accept="image/*" multiple hidden onChange={(e) => { const files = [...(e.currentTarget.files ?? [])]; e.currentTarget.value = ''; void addFiles(files) }} />
-                {!current && app.services.map((x) => (
-                  <button key={x.id} class="chip" aria-pressed={x.id === service} onClick={() => hub.setSettings({ service: x.id }).catch(fail)}><Thread id={x.id} />{x.label}</button>
-                ))}
-                {!missing && <ModelPicker service={service} model={picked.model} effort={picked.effort} disabled={running} narrow={narrow} onLimits={() => setDialog('limits')} onChange={(model, effort) => (current ? hub.setModel(current.id, model, effort) : hub.setSettings({ models: { [service]: { model, effort } } })).catch(fail)} />}
+                {!current && app.services.map((x) => {
+                  const left = quotaOf(x.id)
+                  return <button key={x.id} class="chip" aria-pressed={x.id === service} title={left.hint} onClick={() => chooseService(x.id)}><Thread id={x.id} />{x.label}{left.text && <small class={`left ${left.tone}`}>{left.text}</small>}</button>
+                })}
+                {!missing && <ModelPicker service={service} model={picked.model} effort={picked.effort} disabled={running} narrow={narrow} onLimits={() => setDialog('limits')} onChange={chooseModel} />}
                 <span class="sep" />
                 <span class="modes">{(Object.keys(MODES) as Mode[]).map((x) => (
                   <button key={x} class="chip" title={MODES[x].hint} aria-pressed={x === mode} disabled={running}
@@ -849,6 +898,12 @@ function App() {
         <h3>配色</h3><div class="pals">{(Object.keys(PALETTES) as Palette[]).map((x) => (
         <button key={x} aria-pressed={x === palette} onClick={() => hub.setSettings({ palette: x }).catch(fail)}><i class="sw" style={{ background: `linear-gradient(90deg,${PALETTES[x].colors[0]} 50%,${PALETTES[x].colors[1]} 50%)` }} />{PALETTES[x].label}</button>
       ))}</div>
+        <h3>新しいタスクのAI</h3>
+        <label class="check"><input type="checkbox" checked={app.settings.autoService} onChange={(e) => hub.setSettings({ autoService: e.currentTarget.checked }).catch(fail)} />サービスを自動選択<small>利用枠の短期・週間の残りを確かめられたAIから、残りの多いものを選びます。残り{LOW_LEFT}%以下のものと、確かめられないもの、従量課金のものは選びません。比べられないときは、手で選びます。</small></label>
+        <label class="check"><input type="checkbox" checked={app.settings.autoModel} onChange={(e) => hub.setSettings({ autoModel: e.currentTarget.checked }).catch(fail)} />モデルを自動選択<small>選んだAIの標準のモデルを使います。</small></label>
+        <p class="lead">オンでも、新しいタスクの画面でタスクごとに手で選び直せます。今あるタスクは切り替えません。</p>
+        <h3>サービス連携</h3><p class="lead">各AI、Venice、Git・GitHubの、インストールとログインの様子、最初の手順、アカウントの切り替え。</p>
+        <button class="sub" onClick={() => setDialog('links')}>サービス連携を開く</button>
         <TrustPanel trust={app.settings.trust} onError={fail} />
         {!phone && <><h3>Venice（従量課金）</h3><div class="size"><button class="sub" onClick={() => { setDialog(null); veniceKey() }}>{veniceReady ? 'APIキーを変える' : 'APIキーを登録する'}</button>{veniceReady && <button class="sub" onClick={() => { setDialog(null); dropVenice() }}>登録を消す</button>}<button class="link" onClick={() => shell.openLink('https://venice.ai/settings/api')}>キーを作るページを開く</button></div></>}
         {!phone && <><h3>キー操作</h3><button class="sub" onClick={() => setDialog('keys')}>キー操作の一覧を見る</button></>}
@@ -858,6 +913,7 @@ function App() {
       {dialog === 'phone' && <Dialog label="スマホ連携" onClose={() => closed('phone')}><PhoneSettings onError={fail} /></Dialog>}
       {dialog === 'folders' && <FolderPicker onClose={() => closed('folders')} onOpen={(x) => { setDialog(null); void openFolder(x) }} />}
       {dialog === 'limits' && <LimitsDialog onClose={() => closed('limits')} />}
+      {dialog === 'links' && <LinksDialog folder={folder} onClose={() => closed('links')} onForm={setForm} onNote={setToast} onVenice={(keep) => { setDialog(null); if (keep) veniceKey(); else dropVenice() }} />}
       {waitList && <WaitingList pending={pending} focus={waitList.focus} missed={waitList.missed} onClose={() => setWaitList(null)} onReload={() => { reloadPending()?.catch(fail) }} onError={fail}
         onOpenTask={(id) => { const x = app.sessions.find((s) => s.id === id); setWaitList(null); if (x) void openSession(x); else setToast('このタスクは、もうありません。') }} />}
       {form && <Form key={form.title} spec={form} onClose={() => setForm((x) => (x === form ? null : x))} />}

@@ -21,9 +21,9 @@ export interface Trust {
 
 export const TRUST_DEFAULTS: TrustSettings = { services: [], current: false, folders: [], kinds: [], claudeRules: [] }
 const KINDS: TrustKind[] = ['read', 'edit', 'auto', 'commands', 'image', 'orio']
-const SERVICE_IDS: ServiceId[] = ['codex', 'claude', 'gemini', 'venice']
+const SERVICE_IDS: ServiceId[] = ['codex', 'claude', 'gemini', 'venice', 'copilot', 'muse']
 /** どのフォルダーの中でも、許可の設定やGitの中身なので、自動では触らせない */
-const GUARDED = new Set(['.git', '.claude', '.codex', '.gemini', '.agents'])
+const GUARDED = new Set(['.git', '.claude', '.codex', '.gemini', '.agents', '.copilot', '.github', '.muse'])
 const MAX_FOLDERS = 30
 const MAX_RULES = 50
 

@@ -55,8 +55,12 @@ const plain = (content: unknown): string =>
 export class ClaudeAdapter implements Adapter {
   #running = new Set<{ close(): void }>()
 
+  /**
+   * @param wait 返答の後も、バックグラウンドの処理の終わりを待つ長さの上限
+   * @param grace バックグラウンドの処理が終わった後、続きの返答が始まるのを待つ長さ
+   */
   constructor(private load: () => Promise<Query> = async () => (await import('@anthropic-ai/claude-agent-sdk')).query,
-    private find = () => findTool('claude')) {}
+    private find = () => findTool('claude'), private wait = 30 * 60_000, private grace = 15_000) {}
 
   async run(run: Run): Promise<{ plan: string | null }> {
     const { sink, folder, signal } = run
@@ -123,7 +127,8 @@ export class ClaudeAdapter implements Adapter {
     const allowed = [...(trust?.rules ?? []), ...(trust?.auto ? [`mcp__${DESK}`] : [])]
     const options: Options = {
       cwd: folder, pathToClaudeCodeExecutable: executable, abortController: abort, canUseTool,
-      env: childEnv({ CLAUDE_AGENT_SDK_CLIENT_APP: 'orio/0.1.0', MCP_TOOL_TIMEOUT: '1800000' }),
+      // 返答とバックグラウンドの処理がすべて終わったこと（session_state_changed の idle）を知らせてもらう
+      env: childEnv({ CLAUDE_AGENT_SDK_CLIENT_APP: 'orio/0.1.0', MCP_TOOL_TIMEOUT: '1800000', CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: '1' }),
       permissionMode: run.stage === 'plan' ? 'plan' : trust?.auto ? 'auto' : run.stage === 'execute' ? 'acceptEdits' : 'default',
       includePartialMessages: true,
       ...(run.stage === 'plan' ? { planModeInstructions: PLAN_INSTRUCTIONS } : {}),
@@ -147,10 +152,46 @@ export class ClaudeAdapter implements Adapter {
 
     const live = new Map<number, { key: string; text: string }>()
     let message = ''
+    // 返答の後もバックグラウンドの処理が残っていれば、閉じずに待つ。
+    // 閉じると Claude Code ごと止まり、処理の完了を受けて続きを返す機会がなくなるため
+    const background = new Set<string>()
+    let answered = false
+    let closedByUs = false
+    let ceiling: NodeJS.Timeout | undefined
+    let quiet: NodeJS.Timeout | undefined
+    const finish = (note?: string) => {
+      if (closedByUs) return
+      closedByUs = true
+      if (note) sink.notice(note)
+      ended.resolve()
+      session.close()
+    }
+    const settle = () => {
+      clearTimeout(quiet)
+      // 処理が終わっても続きの返答が始まらなければ、そこで終える（idle が届かない版への備え）
+      if (answered && !background.size) quiet = setTimeout(() => finish(), this.grace)
+    }
     try {
       for await (const event of session as AsyncIterable<Json>) {
+        if (closedByUs) break
         if (event.session_id && event.type === 'system' && event.subtype === 'init') sink.ref(event.session_id)
+        if (event.type === 'system' && event.subtype === 'background_tasks_changed') {
+          background.clear()
+          for (const task of (event.tasks ?? []) as Json[]) if (!task.ambient) background.add(task.task_id)
+          settle()
+        } else if (event.type === 'system' && event.subtype === 'task_started' && event.is_backgrounded) {
+          background.add(event.task_id)
+        } else if (event.type === 'system' && event.subtype === 'task_updated' && event.patch?.is_backgrounded) {
+          background.add(event.task_id)
+        } else if (event.type === 'system' && event.subtype === 'task_notification') {
+          background.delete(event.task_id)
+          settle()
+        } else if (event.type === 'system' && event.subtype === 'session_state_changed') {
+          if (event.state === 'idle' && answered && !background.size) { ended.resolve(); break }
+          if (event.state === 'running') clearTimeout(quiet)
+        }
         if (event.type === 'stream_event' && !event.parent_tool_use_id) {
+          clearTimeout(quiet)
           const e = event.event
           if (e.type === 'message_start') { message = e.message.id; live.clear() }
           else if (e.type === 'content_block_start' && e.content_block.type === 'text') live.set(e.index, { key: `${message}:${e.index}`, text: '' })
@@ -177,15 +218,20 @@ export class ClaudeAdapter implements Adapter {
         } else if (event.type === 'system' && event.subtype === 'compact_boundary') {
           sink.notice('会話が長くなったため、Claudeがここまでの内容を要約しました。')
         } else if (event.type === 'result') {
-          ended.resolve()
-          if (event.is_error && plan === null && !signal.aborted) throw new Error((event.errors?.join('\n') || event.result || 'Claude Codeの処理が失敗しました。') as string)
-          break
+          if (event.is_error && plan === null && !signal.aborted) { ended.resolve(); throw new Error((event.errors?.join('\n') || event.result || 'Claude Codeの処理が失敗しました。') as string) }
+          if (plan !== null || signal.aborted || !background.size) { ended.resolve(); break }
+          // 処理が終わると Claude Code が自分で続きの返答を始めるので、入力を開いたまま待つ
+          answered = true
+          sink.activity(`バックグラウンドの処理（${background.size}件）の終わりを待っています`)
+          ceiling ??= setTimeout(() => finish('バックグラウンドの処理が長く終わらないため、待つのをやめて止めました。'), this.wait)
         }
       }
     } catch (error) {
-      if (plan === null && !signal.aborted) throw errors.trim() && error instanceof Error ? new Error(`${error.message}\n${errors.trim()}`) : error
+      if (plan === null && !signal.aborted && !closedByUs) throw errors.trim() && error instanceof Error ? new Error(`${error.message}\n${errors.trim()}`) : error
     } finally {
       clearTimeout(timer)
+      clearTimeout(ceiling)
+      clearTimeout(quiet)
       signal.removeEventListener('abort', stop)
       ended.resolve()
       session.close()

@@ -51,6 +51,10 @@ export interface Adapter {
   /** 従量課金のサービスの、残高の説明 */
   balance?(): Promise<string>
   setKey?(key: string): Promise<string>
+  /** 最後に会話を始められたか。公式に状態だけを確かめる方法がないサービスで、ログインの手がかりにする */
+  seen?: { ok: boolean; at: number } | null
+  /** 公式の決まりで、ログインの様子だけを読む。signedIn が null なら分からない */
+  account?(): Promise<{ signedIn: boolean | null; who: string; note: string }>
   close(): void
 }
 

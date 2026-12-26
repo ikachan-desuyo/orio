@@ -1,6 +1,6 @@
 // 画面と中心部分の両方で使う型。スマホの画面を足すときも、ここの形をそのまま使う。
 
-export type ServiceId = 'codex' | 'claude' | 'gemini' | 'venice'
+export type ServiceId = 'codex' | 'claude' | 'gemini' | 'venice' | 'copilot' | 'muse'
 /** plan: 変更の前に計画を見せて了承を待つ / ask: すぐ始めて、必要なところで許可を求める */
 export type Mode = 'plan' | 'ask'
 export type Palette = 'shinryoku' | 'budou' | 'miru'
@@ -9,6 +9,9 @@ export const SERVICES: Record<ServiceId, { label: string; color: string; /** 使
   codex: { label: 'Codex', color: '#3f8f7a' },
   claude: { label: 'Claude Code', color: '#d9774b' },
   gemini: { label: 'Gemini', color: '#5b8def' },
+  copilot: { label: 'Copilot', color: '#8a8f98' },
+  // APIキーでのログインは従量課金になるので、勝手に始めないように扱う
+  muse: { label: 'Muse Code', color: '#3d7fd6', metered: true },
   venice: { label: 'Venice', color: '#b07cc6', metered: true },
 }
 
@@ -128,6 +131,8 @@ export const TRUST_REACH: Record<ServiceId, string> = {
   codex: '範囲内の変更を確かめません。追加フォルダーはサンドボックスの書き込み先に足します。サンドボックスの中のコマンドは元から確かめません。その外に出るものは、自動判定に任せられます。',
   venice: 'Codexと同じですが、自動判定は使えません。料金の確認は残ります。あなたのCodexの規則は効きません。',
   gemini: '範囲内の読む・検索する・編集するを確かめません。追加フォルダーは作業場所に足します。コマンドはいつも確かめます（自動判定は使えません）。',
+  copilot: '範囲内の読む・検索する・編集するを確かめません。追加フォルダーは公式の --add-dir で足します。コマンドはいつも確かめます（自動判定は使えません）。',
+  muse: '範囲内の読む・検索する・編集するを確かめません。コマンドはいつも確かめます（自動判定は使えません）。',
 }
 /** 確かめずに進めてよい範囲。ユーザーだけが変えられ、AIの道具からは変えられない */
 export interface TrustSettings {
@@ -141,8 +146,60 @@ export interface TrustSettings {
   /** Claude Code の許可の規則。例 Bash(npm run test:*) */
   claudeRules: string[]
 }
-export interface Settings { palette: Palette; service: ServiceId; mode: Mode; recent: string[]; models: Partial<Record<ServiceId, ModelChoice>>; draw: DrawSettings; trust: TrustSettings }
+export interface Settings {
+  palette: Palette; service: ServiceId; mode: Mode; recent: string[]; models: Partial<Record<ServiceId, ModelChoice>>; draw: DrawSettings; trust: TrustSettings
+  /** 新しいタスクのサービスを、利用枠の残りで選ぶ。タスクごとに手で変えられる */
+  autoService: boolean
+  /** 新しいタスクのモデルを、そのサービスの標準にする。タスクごとに手で変えられる */
+  autoModel: boolean
+}
+
+/** 自動で選ぶとき、これ以下の残り（%）のサービスは避ける */
+export const LOW_LEFT = 20
+/** 確かめられた利用枠のうち、一番少ない残り（%）。確かめられなければ null */
+export function leftOf(x: ServiceLimits | undefined): number | null {
+  const left = (x?.limits ?? []).filter((l) => Number.isFinite(l.used)).map((l) => Math.max(0, Math.min(100, 100 - l.used)))
+  return left.length ? Math.min(...left) : null
+}
+/**
+ * 利用枠の残りで、新しいタスクのサービスを選ぶ。従量課金のものと、枠を確かめられないものは選ばない。
+ * service が null なら、比べられないか、どれも残りが少ないので、手で選んでもらう
+ */
+export function pickService(all: ServiceLimits[], usable: ServiceId[], prefer?: ServiceId): { service: ServiceId | null; note: string } {
+  const known = usable.filter((x) => !SERVICES[x].metered).map((id) => ({ id, left: leftOf(all.find((s) => s.service === id)) }))
+    .filter((x): x is { id: ServiceId; left: number } => x.left !== null)
+  if (!known.length) return { service: null, note: '利用枠を確かめられたサービスがないため、自動では選べません。' }
+  const enough = known.filter((x) => x.left > LOW_LEFT)
+  const list = known.map((x) => `${SERVICES[x.id].label} 残り${Math.round(x.left)}%`).join('、')
+  if (!enough.length) return { service: null, note: `確かめられたサービスは、どれも残りが少なくなっています（${list}）。` }
+  // 同じくらいなら、前に使ったものを選ぶ
+  const best = enough.reduce((a, b) => (b.left > a.left || (b.left === a.left && b.id === prefer) ? b : a))
+  return { service: best.id, note: `${SERVICES[best.id].label}を選びました（${list}）。` }
+}
 export interface ServiceState { id: ServiceId; label: string; found: boolean; hint: string }
+
+/** サービス連携の画面に並べるもの */
+export type LinkId = ServiceId | 'git' | 'github'
+/** missing: 入っていない / signedOut: ログインしていない / ready: 使える / unknown: 公式の方法で確かめられない */
+export type LinkState = 'missing' | 'signedOut' | 'ready' | 'unknown'
+/** PCで、公式ツールのログインなどを新しい窓で開く操作。中身はOrioの側で決めたものだけで、画面からコマンドは渡せない */
+export type LinkActionId = 'login' | 'logout' | 'switch' | 'key'
+export interface LinkAction { id: LinkActionId; label: string; /** 新しい窓で動かすコマンド。見せるためのもの */ command: string; /** 押す前に確かめる言葉。空なら確かめない */ confirm: string; hint: string }
+export interface LinkStatus {
+  id: LinkId; label: string; state: LinkState
+  /** 状態の説明。どうやって確かめたかも書く */
+  note: string
+  /** 見つかった本体の場所 */
+  tool: string
+  /** 意味の違うものを分けて並べる。Gitのコミットの名前と、GitHubのアカウントなど */
+  facts: { label: string; value: string; hint?: string }[]
+  /** 最初にすること */
+  steps: string[]
+  actions: LinkAction[]
+  /** 入れ方などの公式のページ */
+  docs: string
+}
+export interface Links { at: number; folder: string; links: LinkStatus[] }
 export interface AppState { settings: Settings; services: ServiceState[]; works: Work[]; sessions: SessionMeta[] }
 /** フォルダーを選ぶ画面の1階層。problem は、そのフォルダーを開けない理由 */
 export interface Places { path: string; parent: string; problem: string; folders: { name: string; path: string }[]; more: boolean }
@@ -230,7 +287,7 @@ export interface HubApi {
   diff(folder: string, path: string, from?: string, commit?: string): Promise<FileDiff>
   history(folder: string, count: number): Promise<History>
   commit(folder: string, hash: string): Promise<CommitDetail>
-  setSettings(patch: Partial<Pick<Settings, 'palette' | 'service' | 'mode' | 'models'>>): void
+  setSettings(patch: Partial<Pick<Settings, 'palette' | 'service' | 'mode' | 'models' | 'autoService' | 'autoModel'>>): void
   /** 任せる範囲を変える。PCの画面からだけ呼べる */
   setTrust(patch: Partial<TrustSettings>): void
   /** 任せる範囲をすべて解除する。スマホからも呼べる */
@@ -244,10 +301,12 @@ export interface HubApi {
   cancelDraw(): Promise<void>
   /** Orioが起動した画像生成ソフトを止める */
   quitDraw(): void
-  /** すべてのサービスの、利用枠の残り */
-  limits(): Promise<ServiceLimits[]>
-  /** work を渡さなければ、新しい作業を作ってその中に入れる */
-  createSession(folder: string, service: ServiceId, mode: Mode, work?: string, lead?: boolean): SessionMeta
+  /** すべてのサービスの、利用枠の残り。recent なら、少し前に確かめた控えがあればそれを返す */
+  limits(recent?: boolean): Promise<ServiceLimits[]>
+  /** サービス連携の様子。公式の読み取りだけの確かめ方を使い、ログインの情報そのものは読まない。folder を渡すと、そのフォルダーのGitの設定も見る */
+  links(folder?: string, fresh?: boolean): Promise<Links>
+  /** work を渡さなければ、新しい作業を作ってその中に入れる。model を渡さなければ、設定で選んであるモデル */
+  createSession(folder: string, service: ServiceId, mode: Mode, work?: string, lead?: boolean, model?: ModelChoice): SessionMeta
   /** まとめ役と、使えるAIごとのタスクをそろえた作業を作る。返すのはまとめ役 */
   createTeam(folder: string, mode: Mode): SessionMeta
   /** VeniceのAPIキーを確かめて登録する。空なら登録を消す。返すのは残高の説明 */

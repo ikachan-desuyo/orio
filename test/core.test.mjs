@@ -5,21 +5,21 @@ import os from 'node:os'
 import path from 'node:path'
 import http from 'node:http'
 import { after, test } from 'node:test'
-import { checkRule, childEnv, ClaudeAdapter, CodexAdapter, commandRisk, Desk, GeminiAdapter, groupModels, Hub, isInside, isNoise, layout, Painter, PhoneServer, readableCommand, resolveTrust, searchPlaces, stripMark, takeLoras, tree, trusted, VeniceAdapter } from '../dist/core.mjs'
+import { checkRule, childEnv, ClaudeAdapter, CodexAdapter, commandRisk, Desk, GeminiAdapter, groupModels, Hub, isInside, isNoise, layout, Painter, PhoneServer, pickService, readableCommand, resolveTrust, searchPlaces, stripMark, takeLoras, tree, trusted, VeniceAdapter } from '../dist/core.mjs'
 
 const temp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'orio-test-')))
 const hubs = []
 after(() => { for (const hub of hubs) hub.close(); fs.rmSync(temp, { recursive: true, force: true }) })
 const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
 
-function setup(name, claudeQuery, painter) {
+function setup(name, claudeQuery, painter, claudeWaits = []) {
   const root = path.join(temp, name)
   const folder = path.join(root, 'work')
   fs.mkdirSync(folder, { recursive: true })
   const make = () => {
     const hub = new Hub(path.join(root, 'data'), {
       codex: new CodexAdapter(() => ({ file: process.execPath, args: [path.resolve('test/fake-codex.mjs')] }), 300),
-      claude: new ClaudeAdapter(async () => claudeQuery, () => 'claude.exe'),
+      claude: new ClaudeAdapter(async () => claudeQuery, () => 'claude.exe', ...claudeWaits),
       gemini: new GeminiAdapter(() => ({ file: process.execPath, args: [path.resolve('test/fake-gemini.mjs')] }), 300),
     }, () => 'x', painter ?? new Painter(path.join(root, 'draw'), { comfy: 'http://127.0.0.1:9', webui: 'http://127.0.0.1:9' }, []))
     hubs.push(hub)
@@ -59,6 +59,20 @@ test('コマンドの注意点を見つける', () => {
   assert.equal(at('"C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "ls"').outside.length, 0)
   for (const x of ['rm -rf dist', 'Remove-Item x', 'cd a && del x', 'git reset --hard', 'git push --force', "python -c \"import os; os.unlink('x')\"", "powershell -Command 'rd x'"]) assert.ok(at(x).destructive, x)
   for (const x of ['git status', 'npm run format', 'echo model', 'git push']) assert.ok(!at(x).destructive, x)
+})
+
+test('新しいタスクのサービスを、確かめられた利用枠の残りで選ぶ', () => {
+  const at = (service, ...used) => ({ service, limits: used.map((x, i) => ({ label: String(i), used: x, resetsAt: null })), note: '' })
+  // Codexは5時間枠が残り13%なので避け、週間も含めて一番少ない残りで比べる
+  assert.equal(pickService([at('codex', 87, 10), at('claude', 30, 60), at('gemini', 20, 50)], ['codex', 'claude', 'gemini']).service, 'gemini')
+  // 枠の分からないものは十分と扱わない。従量課金は選ばない
+  assert.equal(pickService([at('codex', 50), at('copilot'), at('muse')], ['codex', 'copilot', 'muse']).service, 'codex')
+  assert.equal(pickService([at('copilot'), at('muse', 0)], ['copilot', 'muse']).service, null)
+  // どれも残りが少なければ、手で選んでもらう
+  assert.match(pickService([at('codex', 87), at('claude', 95)], ['codex', 'claude']).note, /少なく/)
+  assert.equal(pickService([at('codex', 87), at('claude', 95)], ['codex', 'claude']).service, null)
+  // 使えないものは選ばない
+  assert.equal(pickService([at('codex', 0), at('claude', 50)], ['claude']).service, 'claude')
 })
 
 test('APIキーを渡さない', () => {
@@ -214,12 +228,13 @@ function fakeClaude(script) {
   const calls = []
   const query = ({ prompt, options }) => {
     calls.push(options)
+    const closed = Promise.withResolvers()
     const run = (async function* () {
       const first = (await prompt[Symbol.asyncIterator]().next()).value
       yield { type: 'system', subtype: 'init', session_id: 's1' }
-      yield* script(first, options)
+      yield* script(first, options, closed.promise)
     })()
-    return Object.assign(run, { interrupt: async () => {}, close() {} })
+    return Object.assign(run, { interrupt: async () => {}, close() { closed.resolve() } })
   }
   return { query, calls }
 }
@@ -270,6 +285,54 @@ test('Claude: 質問、フォルダーの外への書き込みの許可、会話
   assert.equal(seen[0], 'image,text')
   assert.deepEqual(seen[1].updatedInput.answers, { '色は？': '青' })
   assert.equal(seen[2].updatedPermissions[0].destination, 'session')
+})
+
+test('Claude: 返答の後もバックグラウンドの処理を待ち、完了を受けた続きの返答まで受け取る', async () => {
+  const said = (session) => session.items.filter((x) => x.type === 'text').map((x) => x.text)
+  const { query, calls } = fakeClaude(async function* (first, options, closed) {
+    const kind = first.message.content
+    yield { type: 'system', subtype: 'task_started', task_id: 't1', is_backgrounded: true, description: 'テスト' }
+    yield { type: 'assistant', uuid: 'a1', message: { content: [{ type: 'text', text: '終わったら知らせます' }] } }
+    yield { type: 'result', is_error: false }
+    if (kind === '続き') {
+      // 完了の知らせを受けて、Claude Code が自分で続きの返答を始める
+      yield { type: 'system', subtype: 'task_notification', task_id: 't1', status: 'completed', output_file: '', summary: '' }
+      yield { type: 'system', subtype: 'background_tasks_changed', tasks: [] }
+      yield { type: 'assistant', uuid: 'a2', message: { content: [{ type: 'text', text: 'テストが通りました' }] } }
+      yield { type: 'result', is_error: false }
+      await closed
+    } else if (kind === '静か') {
+      // 続きの返答はなく、すべて終わった知らせだけが届く
+      yield { type: 'system', subtype: 'background_tasks_changed', tasks: [{ task_id: 'w', ambient: true }] }
+      yield { type: 'system', subtype: 'session_state_changed', state: 'idle' }
+      await closed
+    } else if (kind === '知らせなし') {
+      yield { type: 'system', subtype: 'task_notification', task_id: 't1', status: 'completed', output_file: '', summary: '' }
+      await closed
+    } else await closed
+  })
+  const { hub, folder } = setup('claude-background', query, undefined, [300, 50])
+  const { id } = hub.createSession(folder, 'claude', 'ask')
+
+  await hub.send(id, '続き')
+  let session = await settled(hub, id)
+  assert.deepEqual(said(session), ['終わったら知らせます', 'テストが通りました'])
+  assert.equal(calls[0].env.CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS, '1')
+
+  await hub.send(id, '静か')
+  session = await settled(hub, id)
+  assert.equal(session.status, 'idle')
+
+  await hub.send(id, '知らせなし')
+  session = await settled(hub, id)
+  assert.equal(session.status, 'idle')
+  assert.ok(!session.items.some((x) => x.type === 'notice'))
+
+  // いつまでも終わらない処理は、上限まで待って止める
+  await hub.send(id, '終わらない')
+  session = await settled(hub, id)
+  assert.equal(session.status, 'idle')
+  assert.match(session.items.at(-1).text, /待つのをやめて/)
 })
 
 test('Codexのコマンドは中身だけを見せ、分からない形は元のまま見せる', () => {
@@ -891,7 +954,7 @@ test('タスクどうし: 頼んだ先がさらに頼んだら、その返事を
   assert.ok(said(hub, a.id).some((x) => /消された/.test(x)))
 })
 
-test('チーム、受け口の守り、前の版の記録', async () => {
+test('チーム、受け口の守り、前の版の記録', async (t) => {
   const { hub, make, folder, root } = setup('desk')
   const lead = hub.createTeam(folder, 'ask')
   assert.ok(lead.lead && lead.pinned)
@@ -902,6 +965,7 @@ test('チーム、受け口の守り、前の版の記録', async () => {
   assert.equal(hub.state().works[0].title, '依頼')
 
   const desk = new Desk((session, tool) => `${session} ${tool}`)
+  t.after(() => desk.close())
   const { url, authorization } = await desk.access('s')
   const call = (headers, body) => fetch(url, { method: 'POST', headers, body: JSON.stringify(body) })
   assert.equal((await call({}, {})).status, 403)
@@ -910,7 +974,6 @@ test('チーム、受け口の守り、前の版の記録', async () => {
   assert.equal((await call({ authorization }, { method: 'notifications/initialized' })).status, 202)
   assert.equal((await (await call({ authorization }, { id: 1, method: 'tools/list' })).json()).result.tools.length, 11)
   assert.equal(JSON.parse(/^data: (.*)$/m.exec(await (await call({ authorization }, { id: 1, method: 'tools/call', params: { name: 'x' } })).text())[1]).result.content[0].text, 's x')
-  desk.close()
 
   hub.close()
   const file = path.join(root, 'data', 'sessions', lead.id, 'meta.json')
@@ -932,6 +995,13 @@ test('モデルと利用枠', async () => {
   assert.deepEqual(codex.limits, [{ label: '5時間', used: 12, resetsAt: 1000000 }, { label: '1週間', used: 3, resetsAt: null }])
   assert.deepEqual(claude.limits, [{ label: '5時間', used: 40, resetsAt: Date.parse('2026-01-01T00:00:00Z') }])
   assert.ok(gemini.note)
+  // 新しいタスクの画面は控えを使い、利用枠の画面は確かめ直す
+  const kept = hub.limits(true)
+  assert.equal(hub.limits(true), kept)
+  assert.notEqual(hub.limits(), kept)
+  // 画面で選んだモデルで、最初の依頼から始める
+  assert.equal(hub.createSession(folder, 'codex', 'plan', undefined, false, { model: 'm2', effort: '' }).model, 'm2')
+  assert.throws(() => hub.createSession(folder, 'codex', 'plan', undefined, false, { model: '--x', effort: '' }), /正しくありません/)
 
   assert.deepEqual(groupModels('Fetching...\ng-4-high\tG 4 (High)\r\ng-4-xhigh\tG 4 (XHigh)\ng-4-medium\tG 4 (Medium)\norch\tOrch (Neon)\n'), [
     { id: 'g-4', label: 'G 4', efforts: ['medium', 'high', 'xhigh'], effort: 'medium', standard: false }, { id: 'orch', label: 'Orch (Neon)', efforts: [], effort: '', standard: false }])
@@ -993,6 +1063,19 @@ test('AIからOrioを操作する。戻せるものはすぐ行い、重いも�
   assert.match(await use('usage_limits', {}), /Codex: 5時間 残り88%/)
   await use('create_task', { service: 'codex', title: '空' })
   assert.ok(hub.state().sessions.some((x) => x.title === '空' && x.work === a.work))
+  // サービスとモデルの指定と、自動選択
+  const task = (title) => hub.state().sessions.find((x) => x.title === title)
+  assert.match(await use('create_task', { title: '省く' }), /service を書いて/)
+  assert.match(await use('create_task', { service: 'auto', title: '自動' }), /自動選択: Codexを選びました/)
+  assert.equal(task('自動').service, 'codex')
+  await use('create_task', { service: 'codex', title: '指定', model: 'm2', effort: '' })
+  assert.equal(task('指定').model, 'm2')
+  assert.match(await use('create_task', { service: 'codex', title: '無い', model: 'nope' }), /そのモデルはありません/)
+  assert.ok(!task('無い'))
+  hub.setSettings({ autoService: true, autoModel: true, models: { codex: { model: 'm2', effort: '' } } })
+  await use('create_task', { title: '設定で' })
+  assert.deepEqual([task('設定で').service, task('設定で').model], ['codex', ''])
+  hub.setSettings({ autoService: false, autoModel: false })
 
   // 確かめるもの
   await use('update_task', { task: 'self', mode: 'ask' }, 'no')
@@ -1057,15 +1140,22 @@ test('完了したタスクを、会話を残したまま閉じて戻す', async
   assert.equal(meta(next, b.id).closed, 0)
 })
 
-test('Venice: キーを確かめて登録し、使用料を出し、AIが立てるときは確かめる', async () => {
+/** テスト用のHTTPサーバーを開き、失敗しても必ず閉じる（開いたままだとテストのプロセスが終わらない） */
+async function serve(t, handler) {
+  const server = http.createServer(handler)
+  t.after(() => { server.close(); server.closeAllConnections() })
+  await new Promise((r) => server.listen(0, '127.0.0.1', r))
+  return server
+}
+
+test('Venice: キーを確かめて登録し、使用料を出し、AIが立てるときは確かめる', async (t) => {
   const spec = (more) => ({ name: 'V', availableContextTokens: 1000, privacy: 'private', pricing: { input: { usd: 2 }, output: { usd: 4 } }, traits: [], capabilities: { supportsFunctionCalling: true, supportsResponseSchema: true }, ...more })
   const list = [{ id: 'big', model_spec: spec({ pricing: { input: { usd: 9 }, output: { usd: 9 } } }) }, { id: 'code', model_spec: spec({ traits: ['default_code'], capabilities: { supportsFunctionCalling: true, supportsResponseSchema: true, reasoningEffortOptions: ['low', 'high'], defaultReasoningEffort: 'low' } }) },
     { id: 'e2ee-x', model_spec: spec() }, { id: 'chat', model_spec: spec({ capabilities: {} }) }, { id: 'gone', model_spec: spec({ deprecation: { removesAt: '2020-01-01' } }) }]
-  const server = http.createServer((request, response) => {
+  const server = await serve(t, (request, response) => {
     if (request.url.endsWith('rate_limits')) { response.statusCode = request.headers.authorization === 'Bearer good-key-123' ? 200 : 401; return response.end(JSON.stringify({ data: { accessPermitted: true, balances: { USD: 5.5 } } })) }
     response.end(JSON.stringify({ data: list }))
   })
-  await new Promise((r) => server.listen(0, '127.0.0.1', r))
   const root = path.join(temp, 'venice'), home = path.join(root, 'home')
   fs.mkdirSync(path.join(root, 'work'), { recursive: true })
   let key = ''
@@ -1103,14 +1193,13 @@ test('Venice: キーを確かめて登録し、使用料を出し、AIが立て�
   assert.ok(!venice().found)
   await hub.send(id, 'x')
   assert.match((await settled(hub, id)).items.at(-1).text, /キーを登録/)
-  server.close(); server.closeAllConnections()
 })
 
-test('画像: ComfyUIとSD WebUIで作って保存し、AIからは許可を得て作る', async () => {
+test('画像: ComfyUIとSD WebUIで作って保存し、AIからは許可を得て作る', async (t) => {
   assert.deepEqual(takeLoras('a, <lora:x y:0.5>, b, <lora:z>'), { text: 'a, b', loras: [{ name: 'x y', weight: 0.5 }, { name: 'z', weight: 1 }] })
   const asked = [], stopped = []
   let slow = false
-  const server = http.createServer(async (request, response) => {
+  const server = await serve(t, async (request, response) => {
     let body = ''
     for await (const x of request) body += x
     const json = (x) => { response.setHeader('content-type', 'application/json'); response.end(JSON.stringify(x)) }
@@ -1122,7 +1211,6 @@ test('画像: ComfyUIとSD WebUIで作って保存し、AIからは許可を得�
     if (where === '/sdapi/v1/txt2img') { asked.push(JSON.parse(body)); return json({ images: [PNG] }) }
     json({})
   })
-  await new Promise((r) => server.listen(0, '127.0.0.1', r))
   const url = `http://127.0.0.1:${server.address().port}`
   const { hub, folder, root } = setup('draw', null, new Painter(path.join(temp, 'draw', 'log'), { comfy: url, webui: url }, [path.join(temp, 'draw', 'AI')]))
   const models = path.join(temp, 'draw', 'AI', 'ComfyUI_windows_portable', 'ComfyUI', 'models')
@@ -1182,7 +1270,6 @@ test('画像: ComfyUIとSD WebUIで作って保存し、AIからは許可を得�
   }
   await hub.send(id, ask.replace('art/tree', '../out'))
   assert.match((await settled(hub, id)).items.at(-1).text, /外には/)
-  server.close(); server.closeAllConnections()
 })
 
 // ---------------------------------------------------------------- 任せる範囲

@@ -5,7 +5,7 @@ import { DRAW_DEFAULTS } from './draw.ts'
 import { loadTrust, TRUST_DEFAULTS } from './trust.ts'
 import type { DrawSettings, Item, Session, SessionMeta, Settings, Work } from '../shared.ts'
 
-const DEFAULTS: Settings = { palette: 'shinryoku', service: 'claude', mode: 'plan', recent: [], models: {}, draw: DRAW_DEFAULTS, trust: TRUST_DEFAULTS }
+const DEFAULTS: Settings = { palette: 'shinryoku', service: 'claude', mode: 'plan', recent: [], models: {}, draw: DRAW_DEFAULTS, trust: TRUST_DEFAULTS, autoService: false, autoModel: false }
 const EXTENSIONS: Record<string, string> = { 'image/png': '.png', 'image/jpeg': '.jpg', 'image/gif': '.gif', 'image/webp': '.webp' }
 
 function writeJson(file: string, value: unknown) {

@@ -1,4 +1,6 @@
+import { execFile, spawn } from 'node:child_process'
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { app, BrowserWindow, dialog, ipcMain, Menu, powerSaveBlocker, safeStorage, shell, Tray } from 'electron'
 import QRCode from 'qrcode'
@@ -6,7 +8,11 @@ import type { Reply, ShellApi } from './bridge.ts'
 import { ClaudeAdapter } from './core/claude.ts'
 import { CodexAdapter } from './core/codex.ts'
 import { locate } from './core/files.ts'
+import { CopilotAdapter } from './core/copilot.ts'
 import { GeminiAdapter } from './core/gemini.ts'
+import { linkCommand } from './core/links.ts'
+import { MuseAdapter } from './core/muse.ts'
+import { childEnv, findTool } from './core/tools.ts'
 import { Hub, HUB_METHODS } from './core/hub.ts'
 import { PhoneServer } from './core/phone.ts'
 import { isInside } from './core/risk.ts'
@@ -120,6 +126,28 @@ const shellApi: ShellApi = {
     return { ...pairing, qr: await QRCode.toDataURL(`${phone.publicOrigin}/#pair=${pairing.code}`, { margin: 2, width: 240 }) }
   },
   phoneForget: (id) => phone.forget(id),
+  linkOpen(id, action) {
+    const { file, args } = linkCommand(id, action, findTool)
+    // 公式ツールの画面を、ユーザーが操作する新しい窓で開く。Orioは入力も出力も受け取らない
+    const line = [`"${file}"`, ...args].join(' ')
+    const child = spawn(process.env.ComSpec ?? 'cmd.exe', ['/d', '/k', `"${line}"`], { cwd: os.homedir(), env: childEnv(), detached: true, stdio: 'ignore', windowsHide: false, windowsVerbatimArguments: true })
+    child.on('error', () => {})
+    child.unref()
+  },
+  async setGitIdentity(name, email) {
+    const tool = findTool('git')
+    if (!tool) throw new Error('Gitが見つかりません。')
+    const clean = (x: unknown, what: string) => {
+      if (typeof x !== 'string' || !x.trim() || x.length > 200 || /[\r\n\0]/.test(x)) throw new Error(`${what}を正しく入れてください。`)
+      return x.trim()
+    }
+    const pairs: [string, string][] = [['user.name', clean(name, '名前')], ['user.email', clean(email, 'メール')]]
+    if (!/^[^\s@]+@[^\s@]+$/.test(pairs[1]![1])) throw new Error('メールの形が正しくありません。')
+    for (const [key, value] of pairs) {
+      await new Promise<void>((resolve, reject) => execFile(tool, ['config', '--global', key, value], { env: childEnv(), windowsHide: true, timeout: 15_000 }, (error) => (error ? reject(new Error('Gitの設定を変えられませんでした。')) : resolve())))
+    }
+    await hub.links('', true)
+  },
   startFolder() {
     const folder = startFolder
     startFolder = null
@@ -212,7 +240,7 @@ if (!app.requestSingleInstanceLock({ folder: startFolder })) {
     app.setAppUserModelId('orio')
     if (!process.argv.includes('--dev')) Menu.setApplicationMenu(null)
     const keys = await keyBox()
-    hub = new Hub(app.getPath('userData'), { codex: new CodexAdapter(), claude: new ClaudeAdapter(), gemini: new GeminiAdapter(), venice: new VeniceAdapter(path.join(app.getPath('userData'), 'venice'), keys) })
+    hub = new Hub(app.getPath('userData'), { codex: new CodexAdapter(), claude: new ClaudeAdapter(), gemini: new GeminiAdapter(), copilot: new CopilotAdapter(), muse: new MuseAdapter(), venice: new VeniceAdapter(path.join(app.getPath('userData'), 'venice'), keys) })
     phone = new PhoneServer(app.getPath('userData'), hub, path.join(__dirname, 'ui'), Number(process.env.ORIO_PORT) || undefined)
     if (phone.enabled) {
       showTray()

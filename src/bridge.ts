@@ -1,4 +1,4 @@
-import type { HubApi, HubEvent, PhoneState } from './shared.ts'
+import type { HubApi, HubEvent, LinkActionId, LinkId, PhoneState } from './shared.ts'
 
 /** パソコンの画面だけが使う機能。スマホには出さない */
 export interface ShellApi {
@@ -22,6 +22,10 @@ export interface ShellApi {
   /** 登録用の番号と、それを読み取るQRコードの画像 */
   phonePair(): Promise<{ code: string; until: number; qr: string }>
   phoneForget(id: string): void
+  /** 公式ツールのログインなどを、新しい窓で開く。動かすコマンドはOrioの側で決めたものだけ。PCの画面からだけ呼べる */
+  linkOpen(id: LinkId, action: LinkActionId): void
+  /** コミットに記録する名前とメール（git config --global）。GitHubのログインとは別 */
+  setGitIdentity(name: string, email: string): Promise<void>
 }
 
 type Async<T> = { [K in keyof T]: T[K] extends (...args: infer A) => infer R ? (...args: A) => Promise<Awaited<R>> : never }

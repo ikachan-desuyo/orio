@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import {
   type DrawRequest, type DrawSettings, SERVICES, VIEWS, type ShowRequest, type ApprovalItem, type FileEntry, type GitAction, type HubApi, type HubEvent, type ImageInput, type Item, type Message, type Mode, type ModelInfo, type PlanItem,
-  type Question, type QuestionItem, type Sender, type ServiceId, type ServiceLimits, type Session, type SessionMeta, type Settings, type ToolItem, type TrustSettings, type Work,
+  type Links, type ModelChoice, pickService, type Question, type QuestionItem, type Sender, type ServiceId, type ServiceLimits, type Session, type SessionMeta, type Settings, type ToolItem, type TrustSettings, type Work,
 } from '../shared.ts'
 import type { Adapter, Sink, Stage } from './adapter.ts'
 import { DESK, Desk } from './desk.ts'
@@ -13,13 +13,15 @@ import { act, touchesFiles } from './git.ts'
 import { browse, checkPlace, makeFolder } from './places.ts'
 import { fileRisk, isInside } from './risk.ts'
 import { Store } from './store.ts'
-import { findTool } from './tools.ts'
+import { findTool, type ToolName } from './tools.ts'
+import { checkLinks, probe as runProbe, type Probe } from './links.ts'
 import { watchFolder } from './watch.ts'
 import { checkTrust, resolveTrust, trusted, TRUST_DEFAULTS } from './trust.ts'
 
 type NewItem<T> = T extends Item ? Omit<T, 'id' | 'at'> : never
 interface Running { sink?: Sink; drawing?: boolean; stage: Stage; abort: AbortController; answers: Map<string, (value: any) => void>; finished: Promise<void> }
 
+const TOOL_NAMES: Partial<Record<ServiceId, string>> = { gemini: '（Antigravity CLI、agy）', copilot: '（GitHub Copilot CLI、copilot）', muse: '（Muse Code CLI、muse）' }
 const NEW_WORK = '新しい作業'
 const NEW_TASK = '新しいタスク'
 /** 人が何もしないまま続けてよい、タスクどうしのやり取りの回数 */
@@ -49,7 +51,10 @@ export class Hub implements HubApi {
   /** 画面が見ているフォルダーの見張り。新しいものが後ろ */
   #watches = new Map<string, () => void>()
 
-  constructor(root: string, private adapters: Record<ServiceId, Adapter>, private find: (id: Exclude<ServiceId, 'venice'>) => string | null = findTool, private painter = new Painter(path.join(root, 'draw'))) {
+  /** サービス連携の様子の控え。何度も公式ツールを動かさないようにする */
+  #links = new Map<string, { at: number; links: Promise<Links> }>()
+
+  constructor(root: string, private adapters: Partial<Record<ServiceId, Adapter>>, private find: (id: ToolName) => string | null = findTool, private painter = new Painter(path.join(root, 'draw')), private probe: Probe = runProbe) {
     this.painter.changed = (busy) => this.#emit({ type: 'draw', busy })
     this.#store = new Store(root)
     this.#root = path.resolve(root)
@@ -88,15 +93,21 @@ export class Hub implements HubApi {
   /** 使えない理由。空なら使える */
   #missing(id: ServiceId): string {
     // Veniceは、Codexの公式ツールを使ってつなぐ
-    if (this.find(id === 'venice' ? 'codex' : id) === null) return id === 'venice' ? 'Veniceを使うには、Codexの公式ツールが必要です（Codexへのログインは不要です）。' : `${SERVICES[id].label}の公式ツール${id === 'gemini' ? '（Antigravity CLI、agy）' : ''}が見つかりません。`
-    return this.adapters[id]?.missing?.() ?? ''
+    if (this.find(id === 'venice' ? 'codex' : id) === null) return id === 'venice' ? 'Veniceを使うには、Codexの公式ツールが必要です（Codexへのログインは不要です）。' : `${SERVICES[id].label}の公式ツール${TOOL_NAMES[id] ?? ''}が見つかりません。設定の「サービス連携」で入れ方を確かめてください。`
+    if (!this.adapters[id]) return `${SERVICES[id].label}は、このOrioでは使えません。`
+    return this.adapters[id].missing?.() ?? ''
+  }
+  #adapter(id: ServiceId): Adapter {
+    const adapter = this.adapters[id]
+    if (!adapter) throw new Error(`${SERVICES[id]?.label ?? id}は、このOrioでは使えません。`)
+    return adapter
   }
   #services() { return (Object.keys(SERVICES) as ServiceId[]).map((id) => { const hint = this.#missing(id); return { id, label: SERVICES[id].label, found: !hint, hint } }) }
 
   async setVeniceKey(key: string): Promise<string> {
     if (typeof key !== 'string') throw new Error('キーの形が正しくありません。')
     for (const id of this.#running.keys()) if (this.#store.get(id).service === 'venice') throw new Error('Veniceのタスクが動いています。終わってから変えてください。')
-    const note = await this.adapters.venice.setKey!(key.trim())
+    const note = await this.#adapter('venice').setKey!(key.trim())
     this.#emit({ type: 'services', services: this.#services() })
     return note
   }
@@ -107,11 +118,12 @@ export class Hub implements HubApi {
     this.#emit({ type: 'settings', settings: this.#store.settings })
   }
 
-  setSettings(patch: Partial<Pick<Settings, 'palette' | 'service' | 'mode' | 'models'>>) {
-    const { palette, service, mode } = patch
+  setSettings(patch: Partial<Pick<Settings, 'palette' | 'service' | 'mode' | 'models' | 'autoService' | 'autoModel'>>) {
+    const { palette, service, mode, autoService, autoModel } = patch
     const models = { ...this.#store.settings.models }
     for (const id of Object.keys(SERVICES) as ServiceId[]) { const x = patch.models?.[id]; if (x) models[id] = choice(x.model, x.effort) }
-    this.#updateSettings({ ...(palette && { palette }), ...(service && { service }), ...(mode && { mode }), ...(patch.models && { models }) })
+    if ((autoService !== undefined && typeof autoService !== 'boolean') || (autoModel !== undefined && typeof autoModel !== 'boolean')) throw new Error('自動選択の設定が正しくありません。')
+    this.#updateSettings({ ...(palette && { palette }), ...(service && { service }), ...(mode && { mode }), ...(patch.models && { models }), ...(autoService !== undefined && { autoService }), ...(autoModel !== undefined && { autoModel }) })
   }
 
   /** 任せる範囲。AIの道具からは呼べない。スマホからは解除だけができる */
@@ -126,7 +138,7 @@ export class Hub implements HubApi {
     if (!SERVICES[service]) throw new Error('対応していないサービスです。')
     let known = this.#models.get(service)
     if (!known || fresh || Date.now() - known.at > 600_000) {
-      known = { at: Date.now(), list: this.adapters[service].models() }
+      known = { at: Date.now(), list: this.#adapter(service).models() }
       this.#models.set(service, known)
       known.list.catch(() => this.#models.delete(service))
     }
@@ -163,19 +175,41 @@ export class Hub implements HubApi {
   cancelDraw() { return this.painter.cancel() }
   quitDraw() { this.painter.quit() }
 
-  limits(): Promise<ServiceLimits[]> {
+  /** 新しいタスクの画面とAIの道具は、2分の間は控えを使う。確かめるたびに公式ツールを動かさないようにする */
+  limits(recent = false): Promise<ServiceLimits[]> {
+    const known = this.#limits
+    if (recent === true && known && Date.now() - known.at < 120_000) return known.list
+    const list = this.#readLimits()
+    this.#limits = { at: Date.now(), list }
+    list.catch(() => { if (this.#limits?.list === list) this.#limits = null })
+    return list
+  }
+  #limits: { at: number; list: Promise<ServiceLimits[]> } | null = null
+  #readLimits(): Promise<ServiceLimits[]> {
     return Promise.all((Object.keys(SERVICES) as ServiceId[]).map(async (service) => {
       const missing = this.#missing(service)
       if (missing) return { service, limits: [], note: missing }
       let timer: NodeJS.Timeout | undefined
       try {
         const late = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('返事がないため、確認をやめました。')), 30_000) })
-        const adapter = this.adapters[service]
+        const adapter = this.#adapter(service)
         if (adapter.balance) return { service, limits: [], note: await Promise.race([adapter.balance(), late]) }
         const limits = await Promise.race([adapter.limits(), late])
         return { service, limits, note: limits.length ? '' : '利用枠の情報がありませんでした。' }
       } catch (error) { return { service, limits: [], note: (error as Error).message } } finally { clearTimeout(timer) }
     }))
+  }
+
+  /** サービス連携の様子。公式の読み取りだけの確かめ方を使う。1分は控えを返す */
+  links(folder = '', fresh = false): Promise<Links> {
+    if (typeof folder !== 'string') throw new Error('フォルダーの指定が正しくありません。')
+    if (folder) this.#known(folder)
+    const known = this.#links.get(folder)
+    if (known && !fresh && Date.now() - known.at < 60_000) return known.links
+    const links = checkLinks({ find: this.find, run: this.probe, adapters: this.adapters, venice: this.#missing('venice') }, folder).then((list) => ({ at: Date.now(), folder, links: list }))
+    this.#links.set(folder, { at: Date.now(), links })
+    links.catch(() => this.#links.delete(folder))
+    return links
   }
 
   openFolder(folder: string) {
@@ -237,8 +271,10 @@ export class Hub implements HubApi {
 
   // ---------------------------------------------------------------- 会話
 
-  createSession(folder: string, service: ServiceId, mode: Mode, workId?: string, lead?: boolean): SessionMeta {
-    const meta = this.#create(folder, service, mode, workId, lead ? { lead: true, pinned: true, title: 'まとめ役' } : {})
+  createSession(folder: string, service: ServiceId, mode: Mode, workId?: string, lead?: boolean, model?: ModelChoice): SessionMeta {
+    // 画面で選んだモデルを、最初の依頼から使う
+    const picked = model ? choice(model.model, model.effort) : {}
+    const meta = this.#create(folder, service, mode, workId, { ...picked, ...(lead ? { lead: true, pinned: true, title: 'まとめ役' } : {}) })
     this.#updateSettings({ service, mode: meta.mode })
     return meta
   }
@@ -316,6 +352,13 @@ export class Hub implements HubApi {
 
   setMode(id: string, mode: Mode) { this.#patch(id, { mode: mode === 'ask' ? 'ask' : 'plan' }) }
   setModel(id: string, model: string, effort: string) { this.#patch(id, choice(model, effort)) }
+  /** AIが書いたモデルと深さが、そのサービスで選べるものか確かめる。返すのは選ばれるモデル */
+  async #checkModel(service: ServiceId, next: ModelChoice) {
+    const list = await this.models(service), found = next.model ? list.find((x) => x.id === next.model) : list.find((x) => x.standard)
+    if (next.model && !found) throw new Error('そのモデルはありません。list_models で確かめてください。')
+    if (next.effort && found && !found.efforts.includes(next.effort)) throw new Error(`このモデルで選べる深さは ${found.efforts.join('、') || 'ありません'}。`)
+    return found
+  }
   rename(id: string, title: string) { if (title.trim()) this.#patch(id, { title: title.trim().slice(0, 80) }) }
 
   async deleteSession(id: string) {
@@ -532,7 +575,7 @@ export class Hub implements HubApi {
   }
 
   #brief(meta: SessionMeta): string {
-    const lines = [`あなたは、アプリ「Orio」の作業「${this.#store.work(meta.work).title}」の中の、タスク「${meta.title}」です。同じ作業の中のほかのタスク（Codex、Claude Code、Geminiとの別々の会話）とは、道具 ${DESK} の list_tasks、read_task、send_to_task、create_task でやり取りできます。`,
+    const lines = [`あなたは、アプリ「Orio」の作業「${this.#store.work(meta.work).title}」の中の、タスク「${meta.title}」です。同じ作業の中のほかのタスク（Codex、Claude Code、Gemini、Copilot、Muse Codeなどとの別々の会話）とは、道具 ${DESK} の list_tasks、read_task、send_to_task、create_task でやり取りできます。`,
       `- Orioの操作（ピン留め、名前、モデル、タスクや作業の追加・停止・削除、画面の表示、設定）は、${DESK} の道具で行います。頼まれたら、画面を操作したり設定ファイルを書き換えたりせず、道具を使ってください。計画の段階でも、計画を書かずにそのまま使えます。確認が必要なものは、Orioがユーザーに確かめます。`,
       '- 計画の了承、許可の返事、APIキー、スマホの登録、確かめずに任せる範囲の設定は、ユーザー本人だけができます。頼まれたら、その場所（設定の「任せる範囲」など）を案内してください。']
     if (meta.lead) {
@@ -618,10 +661,26 @@ export class Hub implements HubApi {
         return to.held ? 'ユーザーが止めているタスクなので、伝言を置いておきました。ユーザーが再開すると届きます。' : `「${to.title}」に送りました。${later}`
       }
       case 'create_task': {
-        const service = input.service as ServiceId, text = String(input.message ?? '').trim()
-        if (!SERVICES[service]) throw new Error(`service は ${Object.keys(SERVICES).join('、')} のどれかにしてください。`)
+        const text = String(input.message ?? '').trim(), { autoService, autoModel, service: last } = this.#store.settings
+        let service = input.service as ServiceId, picked = ''
+        // 省いたときは、設定の自動選択がオンのときだけ、利用枠の残りで選ぶ。auto は、設定にかかわらず残りで選ぶ
+        if (input.service === undefined || input.service === 'auto') {
+          if (input.service === undefined && !autoService) throw new Error('service を書いてください。利用枠の残りで選ぶなら auto と書きます。')
+          const usable = (Object.keys(SERVICES) as ServiceId[]).filter((x) => !SERVICES[x].metered && !this.#missing(x))
+          const pick = pickService(await this.limits(true), usable, last)
+          if (!pick.service) throw new Error(`${pick.note}service を書いて選んでください。usage_limits で残りを確かめられます。`)
+          service = pick.service
+          picked = `自動選択: ${pick.note}`
+        }
+        if (!SERVICES[service]) throw new Error(`service は ${Object.keys(SERVICES).join('、')}、auto のどれかにしてください。`)
         const missing = this.#missing(service)
         if (missing) throw new Error(missing)
+        // モデルを書かなければ、自動選択がオンならサービスの標準、オフなら設定で選んであるもの
+        let model: ModelChoice | undefined = autoModel ? { model: '', effort: '' } : undefined, found: ModelInfo | undefined
+        if (input.model !== undefined || input.effort !== undefined) {
+          model = choice(input.model ?? '', input.effort ?? '')
+          found = await this.#checkModel(service, model)
+        }
         const title = String(input.title ?? '').trim().slice(0, 80) || text.split('\n')[0]!.slice(0, 60) || NEW_TASK
         const fresh = input.work === 'new', work = fresh ? null : findWork()
         const folder = work?.folder ?? (String(input.folder ?? '').trim() || me.folder)
@@ -629,11 +688,12 @@ export class Hub implements HubApi {
         if (work && this.#mates(work.id).filter((x) => !x.closed).length >= MAX_TASKS) throw new Error('この作業のタスクが多すぎます。今あるタスクに send_to_task で頼んでください。')
         // 作業を増やし続けると、やり取りの回数の歯止めが効かなくなるので、新しい作業も確かめる
         const why = [SERVICES[service].metered && '使った分だけ料金がかかります', fresh && '新しい作業を作ります', folder !== me.folder && 'ほかのフォルダーで動きます'].filter(Boolean)
-        if (why.length) await confirm(`${SERVICES[service].label}のタスクを立てる`, `「${title}」${text && `\n${text}`}\n\n${why.join('。')}。`, false, folder)
-        const made = this.#create(folder, service, me.mode, work?.id, { title })
+        if (why.length) await confirm(`${SERVICES[service].label}のタスクを立てる`, `「${title}」${text && `\n${text}`}\n\n${why.join('。')}。${found?.detail ? `\n${found.label}: ${found.detail}` : ''}`, false, folder)
+        const made = this.#create(folder, service, me.mode, work?.id, { title, ...model })
         if (fresh) this.renameWork(made.work, String(input.work_title ?? '').trim() || title)
         if (text) post(made)
-        return `タスク「${made.title}」（番号 ${made.id.slice(0, 8)}）を立て${text ? `て、頼みました。${later}` : 'ました。'}`
+        const uses = `${SERVICES[service].label}、${made.model || '標準のモデル'}${made.effort ? `・${made.effort}` : ''}`
+        return `${picked && `${picked}\n`}タスク「${made.title}」（番号 ${made.id.slice(0, 8)}、${uses}）を立て${text ? `て、頼みました。${later}` : 'ました。'}`
       }
       case 'update_task': {
         const to = find(true), { title, pinned, model, effort, mode } = input, done: string[] = []
@@ -643,10 +703,8 @@ export class Hub implements HubApi {
         if (model !== undefined || effort !== undefined) {
           // モデルだけを変えたときは、前のモデルの深さを引き継がない
           next = choice(model ?? to.model, effort ?? (model === undefined ? to.effort : ''))
-          const list = await this.models(to.service), found = next.model ? list.find((x) => x.id === next!.model) : list.find((x) => x.standard)
-          if (next.model && !found) throw new Error('そのモデルはありません。list_models で確かめてください。')
-          if (next.effort && found && !found.efforts.includes(next.effort)) throw new Error(`このモデルで選べる深さは ${found.efforts.join('、') || 'ありません'}。`)
-          if (SERVICES[to.service].metered) await confirm('Veniceのモデルを変える', `「${to.title}」を ${found?.label ?? '標準のモデル'} に変えます。${found?.detail ?? ''}`)
+          const found = await this.#checkModel(to.service, next)
+          if (SERVICES[to.service].metered) await confirm(`${SERVICES[to.service].label}のモデルを変える`, `「${to.title}」を ${found?.label ?? '標準のモデル'} に変えます。${found?.detail ?? ''}`)
         }
         if (mode === 'ask' && to.mode !== 'ask') await confirm('計画の確認をやめる', `「${to.title}」を「すぐ始める」に変えます。次の依頼から、計画を見せずに始めます。`)
         if (typeof title === 'string' && title.trim()) { this.rename(to.id, title); done.push('名前') }
@@ -791,7 +849,9 @@ export class Hub implements HubApi {
     running.sink = this.#sink(id, running)
     try {
       running.abort.signal.throwIfAborted()
-      const done = await this.adapters[meta.service].run({
+      const missing = this.#missing(meta.service)
+      if (missing) throw new Error(missing)
+      const done = await this.#adapter(meta.service).run({
         folder: meta.folder, ref: meta.ref, stage, text, images: images.map((x) => this.#store.imagePath(id, x)),
         signal: running.abort.signal, sink: running.sink, model: meta.model, effort: meta.effort, picked: !!meta.picked, brief: desk ? this.#brief(meta) : '', desk,
         trust: stage === 'plan' ? null : this.#trust(meta),
@@ -865,7 +925,7 @@ export class Hub implements HubApi {
     for (const folder of [...this.#watches.keys()]) this.#unwatch(folder)
     this.#desk.close()
     this.painter.close()
-    for (const adapter of Object.values(this.adapters)) adapter.close()
+    for (const adapter of Object.values(this.adapters)) adapter?.close()
     this.#store.flush()
   }
 }
@@ -875,6 +935,6 @@ export const HUB_METHODS = [
   'state', 'openFolder', 'browse', 'makeFolder', 'forgetFolder', 'listFiles', 'allFiles', 'search', 'readFile', 'writeFile', 'createFile', 'renameFile', 'git', 'changes', 'diff', 'history', 'commit', 'setSettings', 'setTrust', 'clearTrust', 'createSession', 'getSession', 'setMode', 'rename',
   'pin', 'renameWork', 'deleteWork',
   'deleteSession', 'closeTask', 'reopenTask', 'send', 'approvePlan', 'resolveApproval', 'answerQuestion', 'stop', 'image', 'pendingApprovals',
-  'models', 'limits', 'createTeam', 'setVeniceKey', 'setModel', 'pass', 'deliver', 'dropInbox', 'stopWork',
+  'models', 'limits', 'links', 'createTeam', 'setVeniceKey', 'setModel', 'pass', 'deliver', 'dropInbox', 'stopWork',
   'drawState', 'setDraw', 'draw', 'cancelDraw', 'quitDraw',
 ] as const satisfies readonly (keyof HubApi)[]
