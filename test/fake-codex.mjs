@@ -45,10 +45,17 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
     if (text.includes('待って')) return
     if (text.includes('images')) return say(`[[ANSWER]]\n${params.input.filter((x) => x.type === 'localImage').length}枚`)
     if (text.includes('段階です')) return say(text.includes('変えて') ? '[[PLAN]]\n計画の本文' : text.includes('印なし') ? 'ふつうの文' : '[[ANSWER]]\n答え')
+    if (text.includes('書ける場所')) return say(JSON.stringify(params.sandboxPolicy.writableRoots ?? null))
+    if (text.includes('変更を確認')) {
+      const file = text.split('変更を確認 ')[1].trim()
+      out({ method: 'item/started', params: { threadId: 't1', turnId: 'u1', item: { type: 'fileChange', id: 'f1', status: 'inProgress', changes: [{ path: file, kind: { type: file.endsWith('消す') ? 'delete' : 'update' }, diff: '+x' }] } } })
+      return out({ id: 'a2', method: 'item/fileChange/requestApproval', params: { threadId: 't1', turnId: 'u1', itemId: 'f1' } })
+    }
     if (text.includes('確認して')) { approval = 'a1'; return out({ id: 'a1', method: 'item/commandExecution/requestApproval', params: { threadId: 't1', turnId: 'u1', itemId: 'c1', command: 'del C:\\other\\x.txt', cwd: params.cwd } }) }
     say('実行しました ' + sandboxes.join(','))
   }
   if (id === 'a1' && result) say('判断 ' + result.decision)
+  if (id === 'a2' && result) say('変更 ' + result.decision)
 })
 function end(status = 'completed') { out({ method: 'turn/completed', params: { threadId: 't1', turn: { id: 'u1', status, items: [] } } }) }
 // Veniceにつないでいるときだけ、使った量を知らせる。先に、前の回までの合計を送る

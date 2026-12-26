@@ -7,6 +7,7 @@ import { clip, GO_AHEAD, type Adapter, type Run } from './adapter.ts'
 import { DESK, deskCall } from './desk.ts'
 import { commandRisk, fileRisk } from './risk.ts'
 import { childEnv, findTool } from './tools.ts'
+import { trusted } from './trust.ts'
 
 type Json = Record<string, any>
 type Query = typeof import('@anthropic-ai/claude-agent-sdk').query
@@ -19,6 +20,7 @@ const PLAN_INSTRUCTIONS = `まず、依頼が「調べる・読む・説明す�
 /** Orioの道具の、Claudeから見た名前の頭 */
 const OWN = `mcp__${DESK}__`
 const EDITS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit'])
+const READS = new Set(['Read', 'Glob', 'Grep'])
 const MIME: Record<string, string> = { '.png': 'image/png', '.jpg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp' }
 
 function describe(folder: string, name: string, input: Json): { title: string; detail: string; risk: Risk } {
@@ -88,6 +90,14 @@ export class ClaudeAdapter implements Adapter {
       if (options.blockedPath && !shown.risk.outside.includes(options.blockedPath)) {
         shown.risk = { ...shown.risk, outside: [...shown.risk.outside, ...fileRisk(folder, [options.blockedPath]).outside] }
       }
+      // 任せた範囲の読み書きは確かめない。場所は道具の入力の値だけで決め、安全のための確認（suppressAlwaysAllowRule）は省かない
+      const kind = READS.has(name) ? 'read' : EDITS.has(name) ? 'edit' : null
+      const file = input.file_path ?? input.notebook_path ?? input.path ?? (name === 'Glob' || name === 'Grep' ? folder : undefined)
+      if (kind && run.stage !== 'plan' && !options.suppressAlwaysAllowRule && typeof file === 'string'
+        && trusted(run.trust, kind, [file, ...(options.blockedPath ? [options.blockedPath] : [])], folder)) {
+        sink.allowed({ ...shown, reason: '任せた範囲の中なので、確かめずに許可しました。' })
+        return { behavior: 'allow' }
+      }
       // 「この会話の間は許可」は、設定ファイルには書かず、この実行の中だけで効かせる
       const remember = options.suppressAlwaysAllowRule ? [] : (options.suggestions ?? []).map((x) => ({ ...x, destination: 'session' as const }))
       const answer = await sink.approve({ ...shown, reason: options.decisionReason ?? options.description ?? '', canRemember: remember.length > 0 })
@@ -104,6 +114,9 @@ export class ClaudeAdapter implements Adapter {
     }
     const abort = new AbortController()
     let errors = ''
+    // 任せた範囲は、Claude Code の公式の設定で渡す。計画の段階では渡さない
+    const trust = run.stage === 'plan' ? null : run.trust
+    const extra = trust?.kinds.includes('edit') ? trust.extra : []
     const options: Options = {
       cwd: folder, pathToClaudeCodeExecutable: executable, abortController: abort, canUseTool,
       env: childEnv({ CLAUDE_AGENT_SDK_CLIENT_APP: 'orio/0.1.0', MCP_TOOL_TIMEOUT: '1800000' }),
@@ -115,6 +128,8 @@ export class ClaudeAdapter implements Adapter {
       ...(run.ref ? { resume: run.ref } : {}),
       ...(run.model ? { model: run.model } : {}),
       ...(run.effort ? { effort: run.effort as Options['effort'] } : {}),
+      ...(extra.length ? { additionalDirectories: extra } : {}),
+      ...(trust?.rules.length ? { allowedTools: trust.rules } : {}),
       ...(run.desk ? { mcpServers: { [DESK]: { type: 'http', url: run.desk.url, headers: { Authorization: run.desk.authorization } } } } : {}),
     }
     const session = query({ prompt: prompt(), options })

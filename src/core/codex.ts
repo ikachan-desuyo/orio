@@ -6,6 +6,7 @@ import { clip, GO_AHEAD, PLAN_PROMPT, span, stripMark, type Adapter, type Run } 
 import { DESK, deskCall } from './desk.ts'
 import { commandRisk, fileRisk } from './risk.ts'
 import { childEnv, findTool } from './tools.ts'
+import { trusted } from './trust.ts'
 
 const INSTRUCTIONS = `返答は、ユーザーが別の言語を求めない限り日本語で書いてください。
 シェルが Windows PowerShell の場合、日本語を含みうる出力は文字化けするので、次の形で実行してください。
@@ -210,6 +211,8 @@ export class CodexAdapter implements Adapter {
     run.signal.throwIfAborted()
 
     const text = run.stage === 'plan' ? PLAN_PROMPT + run.text : run.stage === 'execute' ? GO_AHEAD : run.text
+    // 任せたフォルダーは、Codex の公式のサンドボックスで書き込める場所に足す。通信は開けない
+    const roots = run.stage !== 'plan' && run.trust?.kinds.includes('edit') ? run.trust.extra : []
     const finished = Promise.withResolvers<void>()
     const active: Active = {
       spent: { input: 0, cached: 0, output: 0 }, run, turn: '', texts: new Map(), last: '', outputs: new Map(), files: new Map(),
@@ -226,7 +229,7 @@ export class CodexAdapter implements Adapter {
         threadId: thread, cwd: run.folder, approvalPolicy: settings.approvalPolicy, ...pick,
         sandboxPolicy: run.stage === 'plan'
           ? { type: 'readOnly', networkAccess: false }
-          : { type: 'workspaceWrite', writableRoots: [], networkAccess: false, excludeTmpdirEnvVar: false, excludeSlashTmp: false },
+          : { type: 'workspaceWrite', writableRoots: roots, networkAccess: false, excludeTmpdirEnvVar: false, excludeSlashTmp: false },
         input: [{ type: 'text', text, text_elements: [] }, ...run.images.map((file) => ({ type: 'localImage', path: file }))],
       })
       active.turn = started.turn.id
@@ -335,10 +338,14 @@ export class CodexAdapter implements Adapter {
       case 'item/fileChange/requestApproval': {
         const changes = active.files.get(params.itemId) ?? []
         const files = [...changes.map((x) => x.path as string), ...(params.grantRoot ? [params.grantRoot] : [])]
-        return decide(await sink.approve({
-          title: 'ファイルを変更', detail: changes.map((x) => `${x.path}\n${x.diff}`).join('\n\n') || files.join('\n'), reason,
-          risk: fileRisk(folder, files, changes.some((x) => x.kind?.type === 'delete')), canRemember: true,
-        }))
+        const removes = changes.some((x) => x.kind?.type === 'delete' || x.kind?.move_path || x.kind?.movePath)
+        const request = { title: 'ファイルを変更', detail: changes.map((x) => `${x.path}\n${x.diff}`).join('\n\n') || files.join('\n'), reason, risk: fileRisk(folder, files, removes) }
+        // 変更の中身が分かり、削除・移動・書き込み先の追加を含まず、すべて任せた範囲の中なら確かめない
+        if (active.run.stage !== 'plan' && changes.length && !removes && !params.grantRoot && trusted(active.run.trust, 'edit', files, folder)) {
+          sink.allowed({ ...request, reason: '任せた範囲の中なので、確かめずに許可しました。' })
+          return { decision: 'accept' }
+        }
+        return decide(await sink.approve({ ...request, canRemember: true }))
       }
       case 'item/permissions/requestApproval': {
         const fs = params.permissions?.fileSystem

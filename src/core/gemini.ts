@@ -8,6 +8,7 @@ import { clip, GO_AHEAD, PLAN_PROMPT, stripMark, type Adapter, type Run } from '
 import { DESK, deskCall } from './desk.ts'
 import { commandRisk, fileRisk } from './risk.ts'
 import { childEnv, findTool } from './tools.ts'
+import { trusted } from './trust.ts'
 
 type Json = Record<string, any>
 const MIME: Record<string, string> = { '.png': 'image/png', '.jpg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp' }
@@ -80,7 +81,10 @@ export class GeminiAdapter implements Adapter {
     const images = await Promise.all(run.images.map(async (x) => ({ type: 'image', mimeType: MIME[path.extname(x)], data: (await fs.readFile(x)).toString('base64') })))
     signal.throwIfAborted()
 
-    const child = spawn(file, args, { cwd: folder, env: childEnv(), stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true })
+    // 任せたフォルダーは、公式の --add-dir で作業場所に足す。計画の段階では足さない
+    const trust = stage === 'plan' ? null : run.trust
+    const extra = trust && (trust.kinds.includes('read') || trust.kinds.includes('edit')) ? trust.extra.flatMap((x) => ['--add-dir', x]) : []
+    const child = spawn(file, [...args, ...extra], { cwd: folder, env: childEnv(), stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true })
     this.#children.add(child)
     child.on('exit', () => this.#children.delete(child))
     child.stdin.on('error', () => {})
@@ -149,6 +153,13 @@ export class GeminiAdapter implements Adapter {
       const once = choose('allow_once'), always = choose('allow_always')
       if (!once && !always) return no()
       if (isOwn(call)) return { outcome: { outcome: 'selected', optionId: (once ?? always)!.optionId } }
+      // 読む・検索する・書き換えるだけの道具で、届いた場所がすべて任せた範囲の中なら確かめない。コマンド、削除、移動、ウェブは確かめる
+      const kind = call.kind === 'read' || call.kind === 'search' ? 'read' : call.kind === 'edit' ? 'edit' : null
+      const places = [...new Set([...(call.locations ?? []).map((x: Json) => plainPath(String(x?.path ?? ''))), fileOf(call)].filter(Boolean))]
+      if (kind && once && trusted(trust, kind, places.length ? places : kind === 'read' ? [folder] : [], folder)) {
+        sink.allowed({ ...describe(folder, call), reason: '任せた範囲の中なので、確かめずに許可しました。' })
+        return { outcome: { outcome: 'selected', optionId: once.optionId } }
+      }
       const answer = await sink.approve({ ...describe(folder, call), reason: '', canRemember: !!always && !!once })
       if (answer === 'no' || signal.aborted) return no()
       return { outcome: { outcome: 'selected', optionId: (answer === 'session' ? always ?? once : once ?? always)!.optionId } }

@@ -1,8 +1,13 @@
 import type { Bridge, Reply } from '../bridge.ts'
-import type { HubEvent } from '../shared.ts'
+import type { HubEvent, PushState } from '../shared.ts'
 
 /** スマホ用の窓口。PC版の preload と同じ形を、HTTPで用意する */
-export const web: Bridge & { state(listener: (state: 'ok' | 'lost' | 'unpaired') => void): void; pair(code: string): Promise<void> } = (() => {
+export const web: Bridge & {
+  state(listener: (state: 'ok' | 'lost' | 'unpaired') => void): void
+  pair(code: string): Promise<void>
+  /** このスマホへの通知を調べる・切り替える */
+  push(action: 'status' | 'unsubscribe' | { subscribe: PushSubscriptionJSON }): Promise<PushState>
+} = (() => {
   const events = new Set<(event: HubEvent) => void>()
   const states = new Set<(state: 'ok' | 'lost' | 'unpaired') => void>()
   let source: EventSource | null = null
@@ -49,6 +54,17 @@ export const web: Bridge & { state(listener: (state: 'ok' | 'lost' | 'unpaired')
       const name = /iPhone|iPad|Android/.exec(navigator.userAgent)?.[0] ?? 'ブラウザー'
       const reply = await (await post('/api/pair', { code, name })).json()
       if (!reply.ok) throw new Error(reply.error)
+    },
+    async push(action) {
+      const body = typeof action === 'string' ? { do: action } : { do: 'subscribe', subscription: action.subscribe }
+      let reply: Reply
+      try {
+        const response = await post('/api/push', body)
+        if (response.status === 401) { refused = true; source?.close(); tell('unpaired') }
+        reply = await response.json()
+      } catch { reply = { ok: false, error: 'PCのOrioにつながりません。' } }
+      if (!reply.ok) throw new Error(reply.error)
+      return reply.value as PushState
     },
   }
 })()

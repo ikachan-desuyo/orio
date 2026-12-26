@@ -2,9 +2,10 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { DRAW_DEFAULTS } from './draw.ts'
+import { loadTrust, TRUST_DEFAULTS } from './trust.ts'
 import type { DrawSettings, Item, Session, SessionMeta, Settings, Work } from '../shared.ts'
 
-const DEFAULTS: Settings = { palette: 'shinryoku', service: 'claude', mode: 'plan', recent: [], models: {}, draw: DRAW_DEFAULTS }
+const DEFAULTS: Settings = { palette: 'shinryoku', service: 'claude', mode: 'plan', recent: [], models: {}, draw: DRAW_DEFAULTS, trust: TRUST_DEFAULTS }
 const EXTENSIONS: Record<string, string> = { 'image/png': '.png', 'image/jpeg': '.jpg', 'image/gif': '.gif', 'image/webp': '.webp' }
 
 function writeJson(file: string, value: unknown) {
@@ -38,6 +39,8 @@ export class Store {
       if (draw.comfyFolder === 'C:\\AI\\ComfyUI_windows_portable') draw.comfyFolder = ''
     }
     this.settings.draw = { ...DRAW_DEFAULTS, ...draw }
+    // 前の版の設定には無いので、任せない形で始める
+    this.settings.trust = loadTrust(this.settings.trust)
     if (this.settings.models.gemini) splitLevel(this.settings.models.gemini)
     for (const id of fs.readdirSync(path.join(root, 'sessions'))) {
       const meta: SessionMeta | null = readJson(path.join(root, 'sessions', id, 'meta.json'))

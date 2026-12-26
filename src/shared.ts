@@ -48,6 +48,8 @@ export interface PlanItem extends Base { type: 'plan'; text: string; status: 'wa
 export interface ApprovalItem extends Base {
   type: 'approval'; title: string; detail: string; reason: string; risk: Risk; canRemember: boolean
   status: 'waiting' | 'approved' | 'declined' | 'closed'
+  /** ユーザーが任せた範囲なので、確かめずに許可した記録 */
+  auto?: boolean
 }
 export interface QuestionItem extends Base {
   type: 'question'; questions: Question[]; answers: Record<string, string[]>
@@ -102,7 +104,38 @@ export interface DrawState { engines: { id: DrawEngine; label: string; /** 見�
 export type ModelChoice = { model: string; effort: string }
 export interface Session extends SessionMeta { items: Item[] }
 
-export interface Settings { palette: Palette; service: ServiceId; mode: Mode; recent: string[]; models: Partial<Record<ServiceId, ModelChoice>>; draw: DrawSettings }
+/**
+ * 任せる操作の種類。read: 読む・検索する / edit: 作る・変える（削除と移動は含めない）
+ * commands: ユーザーが書いたClaude Codeの許可の規則に合うコマンド / image: 画像を作る / orio: 任せたフォルダーのタスクを読む・頼む・画面に出す
+ */
+export type TrustKind = 'read' | 'edit' | 'commands' | 'image' | 'orio'
+export const TRUST_KINDS: Record<TrustKind, { label: string; hint: string }> = {
+  read: { label: 'ファイルを読む・検索する', hint: '範囲の中のファイルを読むときに確かめません' },
+  edit: { label: 'ファイルを作る・変える', hint: '削除と移動は、いつも確かめます' },
+  commands: { label: '決めたコマンド（Claude Code）', hint: '下に書いた規則に合うコマンドだけを、確かめずに動かします' },
+  image: { label: '画像を作る', hint: '範囲の中に保存するときに確かめません' },
+  orio: { label: 'ほかのタスクとのやり取り', hint: '範囲の中のフォルダーのタスクを読む・頼む・画面に出すときに確かめません' },
+}
+/** AIごとに、任せる範囲が効くところ。公式の設定で渡せるものだけを使う */
+export const TRUST_REACH: Record<ServiceId, string> = {
+  claude: '範囲内の読む・作る・変えるを確かめません。追加フォルダーは作業場所に足します。コマンドは、下に書いた規則に合うものだけです。',
+  codex: '範囲内の変更を確かめません。追加フォルダーはサンドボックスの書き込み先に足します。サンドボックスの中のコマンドは元から確かめません。通信は開けません。',
+  venice: 'Codexと同じです。料金の確認は残ります。あなたのCodexの規則は効きません。',
+  gemini: '範囲内の読む・検索する・編集するを確かめません。追加フォルダーは作業場所に足します。コマンドはいつも確かめます。',
+}
+/** 確かめずに進めてよい範囲。ユーザーだけが変えられ、AIの道具からは変えられない */
+export interface TrustSettings {
+  /** 任せるAI */
+  services: ServiceId[]
+  /** 開いている作業フォルダーを任せる */
+  current: boolean
+  /** 追加で任せるフォルダー（中の階層も含む） */
+  folders: string[]
+  kinds: TrustKind[]
+  /** Claude Code の許可の規則。例 Bash(npm run test:*) */
+  claudeRules: string[]
+}
+export interface Settings { palette: Palette; service: ServiceId; mode: Mode; recent: string[]; models: Partial<Record<ServiceId, ModelChoice>>; draw: DrawSettings; trust: TrustSettings }
 export interface ServiceState { id: ServiceId; label: string; found: boolean; hint: string }
 export interface AppState { settings: Settings; services: ServiceState[]; works: Work[]; sessions: SessionMeta[] }
 export interface FileEntry { name: string; path: string; dir: boolean }
@@ -140,6 +173,9 @@ export interface SearchHit { path: string; line: number; text: string; at: numbe
 export interface SearchResult { hits: SearchHit[]; note: string }
 export interface FileDiff { before: string; after: string; note: string }
 export interface PhoneDevice { id: string; name: string; createdAt: number; lastSeen: number }
+export interface PendingApproval { session: SessionMeta; item: ApprovalItem }
+/** スマホの通知の様子。key はブラウザーに渡す公開鍵 */
+export interface PushState { on: boolean; key: string }
 export interface PhoneState { enabled: boolean; url: string; problem: string; devices: PhoneDevice[] }
 export interface ImageInput { mime: string; data: string }
 
@@ -181,6 +217,10 @@ export interface HubApi {
   history(folder: string, count: number): Promise<History>
   commit(folder: string, hash: string): Promise<CommitDetail>
   setSettings(patch: Partial<Pick<Settings, 'palette' | 'service' | 'mode' | 'models'>>): void
+  /** 任せる範囲を変える。PCの画面からだけ呼べる */
+  setTrust(patch: Partial<TrustSettings>): void
+  /** 任せる範囲をすべて解除する。スマホからも呼べる */
+  clearTrust(): void
   /** fresh なら、控えを使わずに調べ直す */
   models(service: ServiceId, fresh?: boolean): Promise<ModelInfo[]>
   drawState(): Promise<DrawState>
@@ -217,6 +257,8 @@ export interface HubApi {
   send(id: string, text: string, images: ImageInput[]): Promise<void>
   approvePlan(id: string, item: string): void
   resolveApproval(id: string, item: string, decision: 'once' | 'session' | 'no'): void
+  /** すべてのタスクの、答えを待っている許可。古い順 */
+  pendingApprovals(): PendingApproval[]
   answerQuestion(id: string, item: string, answers: Record<string, string[]>): void
   stop(id: string): Promise<void>
   image(id: string, name: string): Promise<string>

@@ -5,7 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import http from 'node:http'
 import { after, test } from 'node:test'
-import { childEnv, ClaudeAdapter, CodexAdapter, commandRisk, Desk, GeminiAdapter, groupModels, Hub, isInside, layout, Painter, PhoneServer, readableCommand, stripMark, takeLoras, tree, VeniceAdapter } from '../dist/core.mjs'
+import { checkRule, childEnv, ClaudeAdapter, CodexAdapter, commandRisk, Desk, GeminiAdapter, groupModels, Hub, isInside, layout, Painter, PhoneServer, readableCommand, resolveTrust, stripMark, takeLoras, tree, trusted, VeniceAdapter } from '../dist/core.mjs'
 
 const temp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'orio-test-')))
 const hubs = []
@@ -29,6 +29,10 @@ function setup(name, claudeQuery, painter) {
 }
 async function until(check) {
   for (let i = 0; i < 300; i++) { const value = check(); if (value) return value; await new Promise((r) => setTimeout(r, 20)) }
+  throw new Error('時間切れ')
+}
+async function waitFor(check) {
+  for (let i = 0; i < 300; i++) { const value = await check(); if (value) return value; await new Promise((r) => setTimeout(r, 20)) }
   throw new Error('時間切れ')
 }
 const settled = (hub, id) => until(() => hub.busy === 0 && hub.getSession(id))
@@ -445,6 +449,114 @@ test('スマホ: 登録、断るべき呼び出し、知らせ、登録の取り
     server.forget(server.devices[0].id)
     await reading
     assert.equal((await post('/api/call', { method: 'state', args: [] }, { Cookie })).status, 401)
+  } finally { await server.stop() }
+})
+
+test('スマホ: 許可待ちの一覧と、許可待ちの通知', async () => {
+  const { hub, folder, root } = setup('push')
+  hub.openFolder(folder)
+  const sent = []
+  let fail = null
+  const server = new PhoneServer(path.join(root, 'data'), hub, path.resolve('dist/ui'), 18772, async (target, payload, vapid) => {
+    sent.push({ target, payload, vapid })
+    if (fail) throw fail
+  })
+  server.publicOrigin = 'https://pc.example.ts.net:8443'
+  await server.start()
+  try {
+    const at = 'http://127.0.0.1:18772'
+    const post = (url, body, headers = {}) => fetch(at + url, { method: 'POST', headers: { 'X-Orio': '1', ...headers }, body: JSON.stringify(body) })
+    assert.equal((await fetch(at + '/sw.js')).status, 200)
+    assert.equal((await post('/api/push', { do: 'status' })).status, 401)
+    const { code } = server.startPairing()
+    const Cookie = (await post('/api/pair', { code, name: 'iPhone' })).headers.get('set-cookie').split(';')[0]
+    assert.equal((await post('/api/push', { do: 'status' }, { Cookie, 'X-Orio': '' })).status, 403)
+    assert.equal((await post('/api/push', { do: 'status' }, { Cookie, Origin: 'https://evil.example' })).status, 403)
+    const push = async (body) => (await post('/api/push', body, { Cookie })).json()
+    const call = async (method, ...args) => (await post('/api/call', { method, args }, { Cookie })).json()
+    const status = await push({ do: 'status' })
+    assert.equal(status.value.on, false)
+    assert.match(status.value.key, /^[A-Za-z0-9_-]{80,}$/)
+    const keys = { p256dh: 'B' + 'x'.repeat(86), auth: 'a'.repeat(22) }
+    // 正規の配信先以外には送らない
+    for (const endpoint of ['https://evil.example.com/push', 'http://fcm.googleapis.com/fcm/send/a', 'https://fcm.googleapis.com.evil.com/a', 'https://web.push.apple.com:8443/a', 'javascript:alert(1)']) {
+      assert.equal((await push({ do: 'subscribe', subscription: { endpoint, keys } })).ok, false, endpoint)
+    }
+    assert.equal((await push({ do: 'subscribe', subscription: { endpoint: 'https://web.push.apple.com/abc', keys: { p256dh: '<script>', auth: 'a' } } })).ok, false)
+    assert.equal((await push({ do: 'subscribe', subscription: { endpoint: 'https://web.push.apple.com/abc', keys } })).value.on, true)
+    assert.equal(server.devices[0].push, undefined)
+
+    // 画面がつながっていても送る
+    const stream = await fetch(at + '/api/events', { headers: { Cookie } })
+    const reading = (async () => { for await (const _ of stream.body) {} })().catch(() => {})
+    const a = hub.createSession(folder, 'gemini', 'ask')
+    const b = hub.createSession(folder, 'gemini', 'ask')
+    hub.rename(a.id, '秘密のタスク名')
+    await hub.send(a.id, 'コマンド')
+    await hub.send(b.id, 'コマンド')
+    const list = await waitFor(async () => { const x = await call('pendingApprovals'); return x.value.length === 2 && x.value })
+    assert.deepEqual(list.map((x) => x.session.id).sort(), [a.id, b.id].sort())
+    assert.ok(list.every((x) => x.item.status === 'waiting' && x.item.detail === 'rm -rf x' && x.item.risk.destructive))
+    await until(() => sent.length === 2)
+    for (const x of sent) {
+      assert.equal(x.target.endpoint, 'https://web.push.apple.com/abc')
+      const data = JSON.parse(x.payload)
+      assert.deepEqual(Object.keys(data).sort(), ['body', 'open'])
+      assert.equal(data.body, 'Orioで許可待ちがあります')
+      assert.ok(!/秘密|rm -rf|gemini/i.test(x.payload))
+      assert.ok(list.some((p) => data.open === `${p.session.id}/${p.item.id}`))
+      assert.match(x.vapid.subject, /^mailto:/)
+    }
+    // PCで先に答えたら、スマホからの返事は断られ、一覧からも消える
+    const first = list.find((x) => x.session.id === a.id)
+    hub.resolveApproval(a.id, first.item.id, 'no')
+    const late = await call('resolveApproval', a.id, first.item.id, 'once')
+    assert.equal(late.ok, false)
+    assert.match(late.error, /もう終わっています/)
+    await until(() => hub.getSession(a.id).status === 'idle')
+    assert.deepEqual((await call('pendingApprovals')).value.map((x) => x.session.id), [b.id])
+    // スマホから答える
+    const second = list.find((x) => x.session.id === b.id)
+    assert.equal((await call('resolveApproval', b.id, second.item.id, 'no')).ok, true)
+    await settled(hub, b.id)
+    assert.deepEqual((await call('pendingApprovals')).value, [])
+    assert.equal(sent.length, 2)
+
+    // 止めたタスクの許可は残らない
+    await hub.send(a.id, 'コマンド')
+    await until(() => hub.pendingApprovals().length === 1)
+    await hub.stop(a.id)
+    assert.deepEqual(hub.pendingApprovals(), [])
+    assert.equal(sent.length, 3)
+
+    // 届け先が無くなっていたら、消す
+    fail = Object.assign(new Error('gone'), { statusCode: 410 })
+    await hub.send(a.id, 'コマンド')
+    await until(() => sent.length === 4)
+    await waitFor(async () => (await push({ do: 'status' })).value.on === false)
+    await hub.stop(a.id)
+    fail = null
+
+    // 通知をやめたら送らない
+    assert.equal((await push({ do: 'subscribe', subscription: { endpoint: 'https://fcm.googleapis.com/fcm/send/x', keys } })).value.on, true)
+    assert.equal((await push({ do: 'unsubscribe' })).value.on, false)
+    await hub.send(a.id, 'コマンド')
+    await until(() => hub.pendingApprovals().length === 1)
+    await new Promise((r) => setTimeout(r, 100))
+    assert.equal(sent.length, 4)
+    await hub.stop(a.id)
+
+    // 登録を消した端末にも送らない
+    assert.equal((await push({ do: 'subscribe', subscription: { endpoint: 'https://fcm.googleapis.com/fcm/send/x', keys } })).value.on, true)
+    server.forget(server.devices[0].id)
+    await reading
+    assert.ok(!fs.readFileSync(path.join(root, 'data', 'phone.json'), 'utf8').includes('fcm.googleapis.com'))
+    await hub.send(a.id, 'コマンド')
+    await until(() => hub.pendingApprovals().length === 1)
+    await new Promise((r) => setTimeout(r, 100))
+    assert.equal(sent.length, 4)
+    await hub.stop(a.id)
+    assert.equal((await post('/api/push', { do: 'status' }, { Cookie })).status, 401)
   } finally { await server.stop() }
 })
 
@@ -994,4 +1106,148 @@ test('画像: ComfyUIとSD WebUIで作って保存し、AIからは許可を得�
   await hub.send(id, ask.replace('art/tree', '../out'))
   assert.match((await settled(hub, id)).items.at(-1).text, /外には/)
   server.close(); server.closeAllConnections()
+})
+
+// ---------------------------------------------------------------- 任せる範囲
+
+const TRUST_OFF = { services: [], current: false, folders: [], kinds: [], claudeRules: [] }
+
+test('任せる範囲: 既定では任せず、場所・種類・守る場所・規則を見分ける', () => {
+  const root = path.join(temp, 'trust-unit'), folder = path.join(root, 'work'), data = path.join(root, 'data')
+  fs.mkdirSync(folder, { recursive: true })
+  assert.equal(resolveTrust(TRUST_OFF, 'claude', folder, data), null)
+  assert.equal(resolveTrust({ ...TRUST_OFF, services: ['codex'], current: true, kinds: ['edit'] }, 'claude', folder, data), null)
+  const trust = resolveTrust({ ...TRUST_OFF, services: ['claude'], current: true, kinds: ['edit'] }, 'claude', folder, data)
+  assert.ok(trusted(trust, 'edit', ['a.txt', path.join(folder, 'sub', 'b.txt')], folder))
+  assert.ok(!trusted(trust, 'read', ['a.txt'], folder), '任せていない種類')
+  assert.ok(!trusted(trust, 'edit', [path.join(root, 'x.txt')], folder), '範囲の外')
+  assert.ok(!trusted(trust, 'edit', ['a.txt', '..\\x.txt'], folder), '1つでも外なら確かめる')
+  for (const x of ['.git/config', '.claude/settings.json', 'sub/.codex/config.toml', '~/x']) assert.ok(!trusted(trust, 'edit', [x], folder), x)
+  assert.ok(!trusted(trust, 'edit', [], folder))
+  assert.ok(!trusted(null, 'edit', ['a.txt'], folder))
+  for (const x of ['Bash(npm run test:*)', 'Bash(npm test)', 'PowerShell(git status)', 'Bash(npm run build *)']) assert.equal(checkRule(x), '', x)
+  for (const x of ['Bash', 'Bash(*)', 'Bash(:*)', 'Bash(npm *test)', 'Bash(npm test && rm x)', 'Bash(npm test; curl x)', 'Write(*)', 'Bash(npm $(x))']) assert.ok(checkRule(x), x)
+})
+
+test('任せる範囲: 設定の確かめ、保存、解除', () => {
+  const { hub, make, folder, root } = setup('trust-settings')
+  const extra = path.join(root, 'extra')
+  fs.mkdirSync(extra)
+  assert.deepEqual(hub.state().settings.trust, TRUST_OFF)
+  assert.throws(() => hub.setTrust({ folders: [os.homedir()] }), /ホーム/)
+  assert.throws(() => hub.setTrust({ folders: [path.parse(folder).root] }), /ドライブ/)
+  assert.throws(() => hub.setTrust({ folders: [path.join(root, 'data')] }), /Orioのデータ/)
+  assert.throws(() => hub.setTrust({ folders: ['relative'] }), /ドライブから/)
+  assert.throws(() => hub.setTrust({ claudeRules: ['Bash(*)'] }), /広すぎる/)
+  assert.throws(() => hub.setTrust({ kinds: ['delete'] }), /操作/)
+  assert.throws(() => hub.setTrust({ services: ['other'] }), /AI/)
+  hub.setTrust({ services: ['claude'], kinds: ['edit'], current: true, folders: [extra], claudeRules: ['Bash(npm test)'] })
+  assert.deepEqual(make().state().settings.trust, { services: ['claude'], kinds: ['edit'], current: true, folders: [extra], claudeRules: ['Bash(npm test)'] })
+  hub.clearTrust()
+  assert.deepEqual(make().state().settings.trust, TRUST_OFF)
+})
+
+test('任せる範囲: Claude は公式の設定で渡し、範囲の中の読み書きだけを確かめない', async () => {
+  const seen = []
+  const { query, calls } = fakeClaude(async function* (first, options) {
+    if (options.permissionMode === 'plan') {
+      seen.push((await options.canUseTool('Write', { file_path: 'a.txt' }, signal)).behavior)
+      yield { type: 'result', is_error: false }
+      return
+    }
+    for (const [name, input] of [['Write', { file_path: 'a.txt', content: 'x' }], ['Write', { file_path: '.git/config', content: 'x' }], ['Bash', { command: 'npm test' }], ['Write', { file_path: 'b.txt' }]]) {
+      seen.push((await options.canUseTool(name, input, name === 'Write' && input.file_path === 'b.txt' ? { ...signal, suppressAlwaysAllowRule: true } : signal)).behavior)
+    }
+    yield { type: 'result', is_error: false }
+  })
+  const { hub, folder, root } = setup('trust-claude', query)
+  const extra = path.join(root, 'extra')
+  fs.mkdirSync(extra)
+  const { id } = hub.createSession(folder, 'claude', 'ask')
+  const answerAll = async (expected) => {
+    for (let i = 0; i < expected; i++) {
+      const item = await until(() => hub.getSession(id).items.find((x) => x.type === 'approval' && x.status === 'waiting'))
+      hub.resolveApproval(id, item.id, 'no')
+    }
+  }
+  // 既定では今までどおり、すべて確かめ、公式の設定も足さない
+  await hub.send(id, 'やって')
+  await answerAll(4)
+  await settled(hub, id)
+  assert.equal(calls[0].additionalDirectories, undefined)
+  assert.equal(calls[0].allowedTools, undefined)
+  assert.deepEqual(seen.splice(0), ['deny', 'deny', 'deny', 'deny'])
+
+  hub.setTrust({ services: ['claude'], kinds: ['read', 'edit', 'commands'], current: true, folders: [extra], claudeRules: ['Bash(npm test)'] })
+  await hub.send(id, 'もう一度')
+  // 守る場所、コマンド、安全のための確認の3つだけを確かめる
+  await answerAll(3)
+  const session = await settled(hub, id)
+  assert.deepEqual(calls[1].additionalDirectories, [extra])
+  assert.deepEqual(calls[1].allowedTools, ['Bash(npm test)'])
+  assert.deepEqual(seen.splice(0), ['allow', 'deny', 'deny', 'deny'])
+  const auto = session.items.filter((x) => x.type === 'approval' && x.auto)
+  assert.equal(auto.length, 1)
+  assert.equal(auto[0].status, 'approved')
+  assert.equal(hub.pendingApprovals().length, 0)
+
+  // 計画の段階は今までどおり読むだけ
+  hub.setMode(id, 'plan')
+  await hub.send(id, '計画して')
+  await settled(hub, id)
+  assert.equal(calls[2].additionalDirectories, undefined)
+  assert.equal(calls[2].allowedTools, undefined)
+  assert.deepEqual(seen, ['deny'])
+})
+
+test('任せる範囲: Codex は書き込める場所を足し、範囲の中の変更だけを確かめない', async () => {
+  const { hub, folder, root } = setup('trust-codex')
+  const extra = path.join(root, 'extra')
+  fs.mkdirSync(extra)
+  const { id } = hub.createSession(folder, 'codex', 'ask')
+  const last = async () => (await settled(hub, id)).items.at(-1).text
+  await hub.send(id, '書ける場所')
+  assert.equal(await last(), '[]')
+  await hub.send(id, `変更を確認 ${path.join(folder, 'a.txt')}`)
+  hub.resolveApproval(id, (await until(() => hub.getSession(id).items.find((x) => x.type === 'approval' && x.status === 'waiting'))).id, 'no')
+  assert.equal(await last(), '変更 decline')
+
+  hub.setTrust({ services: ['codex'], kinds: ['edit'], current: true, folders: [extra] })
+  await hub.send(id, '書ける場所')
+  assert.equal(await last(), JSON.stringify([extra]))
+  await hub.send(id, `変更を確認 ${path.join(extra, 'a.txt')}`)
+  assert.equal(await last(), '変更 accept')
+  // 削除と範囲の外は確かめる
+  for (const file of [path.join(folder, 'a.txt消す'), path.join(root, 'out.txt')]) {
+    await hub.send(id, `変更を確認 ${file}`)
+    hub.resolveApproval(id, (await until(() => hub.getSession(id).items.find((x) => x.type === 'approval' && x.status === 'waiting'))).id, 'no')
+    assert.equal(await last(), '変更 decline')
+  }
+  // 任せていないAIには効かない
+  hub.setTrust({ services: ['claude'] })
+  await hub.send(id, '書ける場所')
+  assert.equal(await last(), '[]')
+})
+
+test('任せる範囲: Gemini は作業場所を足し、範囲の中の編集だけを確かめない', async () => {
+  const { hub, folder, root } = setup('trust-gemini')
+  const extra = path.join(root, 'extra')
+  fs.mkdirSync(extra)
+  const { id } = hub.createSession(folder, 'gemini', 'ask')
+  const last = async () => (await settled(hub, id)).items.at(-1).text
+  await hub.send(id, '作業場所')
+  assert.equal(await last(), 'なし')
+  await hub.send(id, '編集して: a.txt')
+  hub.resolveApproval(id, (await until(() => hub.getSession(id).items.find((x) => x.type === 'approval' && x.status === 'waiting'))).id, 'no')
+  assert.equal(await last(), 'deny')
+
+  hub.setTrust({ services: ['gemini'], kinds: ['edit'], current: true, folders: [extra] })
+  await hub.send(id, '作業場所')
+  assert.equal(await last(), `--add-dir ${extra}`)
+  await hub.send(id, '編集して: a.txt')
+  assert.equal(await last(), 'allow')
+  // コマンドは任せても確かめる
+  await hub.send(id, 'コマンド')
+  hub.resolveApproval(id, (await until(() => hub.getSession(id).items.find((x) => x.type === 'approval' && x.status === 'waiting'))).id, 'no')
+  assert.equal(await last(), 'deny')
 })

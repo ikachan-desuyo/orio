@@ -2,7 +2,7 @@ import DOMPurify from 'dompurify'
 import { marked } from 'marked'
 import type { ComponentChildren } from 'preact'
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks'
-import { SERVICES, type UserItem } from '../shared.ts'
+import { SERVICES, type SessionMeta, type UserItem } from '../shared.ts'
 import type { ApprovalItem, Item, PlanItem, QuestionItem, ToolItem } from '../shared.ts'
 import { hub, phone } from './api.ts'
 
@@ -38,14 +38,39 @@ const Code = ({ text }: { text: string }) => (
   <pre class="code">{text.split('\n').map((line, i) => <span key={i} class={/^\+(?!\+\+)/.test(line) ? 'add' : /^-(?!--)/.test(line) ? 'del' : ''}>{line}{'\n'}</span>)}</pre>
 )
 
-function Tool({ item }: { item: ToolItem }) {
+function Tool({ item, grouped = false }: { item: ToolItem; grouped?: boolean }) {
   const mark = { running: '…', done: '', failed: '失敗', declined: '不許可' }[item.status]
   return (
     <details class="tool">
-      <summary><b>{item.title}</b><code>{item.detail.split('\n')[0]}</code>{mark && <span class={item.status === 'running' ? '' : 'bad'}>{mark}</span>}</summary>
+      <summary>
+        {grouped && <Icon name="next" />}
+        {(!grouped || !item.detail) && <b>{item.title}</b>}
+        <code>{item.detail.split('\n')[0]}</code>
+        {mark && <span class={item.status === 'running' ? '' : 'bad'}>{mark}</span>}
+      </summary>
       {item.detail && <Code text={item.detail} />}
       {item.output && <Code text={item.output} />}
       {!item.detail && !item.output && <p>表示する内容はありません。</p>}
+    </details>
+  )
+}
+
+function CommandGroup({ items }: { items: ToolItem[] }) {
+  const running = items.filter((item) => item.status === 'running').length
+  const failed = items.filter((item) => item.status === 'failed').length
+  const declined = items.filter((item) => item.status === 'declined').length
+  return (
+    <details class="tool command-group">
+      <summary>
+        <Icon name="next" />
+        <b>コマンド実行 {items.length}件</b>
+        {running > 0 && <span>実行中 {running}件</span>}
+        {failed > 0 && <span class="bad">失敗 {failed}件</span>}
+        {declined > 0 && <span class="bad">不許可 {declined}件</span>}
+      </summary>
+      <div class="command-items">
+        {items.map((item) => <Tool key={item.id} item={item} grouped />)}
+      </div>
     </details>
   )
 }
@@ -62,14 +87,20 @@ function Plan({ item, busy, act, onRevise, onLink }: { item: PlanItem; onLink(hr
   )
 }
 
-function Approval({ item, act }: { item: ApprovalItem; act: Act }) {
+/** 許可を求めるカード。会話の中でも、許可待ちの一覧でも、同じ警告と確かめ方を使う */
+export function Approval({ item, act, from, onOpen, focus }: { item: ApprovalItem; act: Act; /** 一覧で出すときの、タスク */ from?: SessionMeta; onOpen?(): void; focus?: boolean }) {
   const { outside, destructive } = item.risk
   const [sure, setSure] = useState(false)
   // 離れた場所からは状況が見えにくいので、フォルダーの外に触れるものも二度確かめる
   const careful = destructive || (phone && outside.length > 0)
   const answer = (decision: 'once' | 'session' | 'no') => act((id) => hub.resolveApproval(id, item.id, decision))
+  const card = useRef<HTMLElement>(null)
+  useEffect(() => { if (focus) card.current?.scrollIntoView({ block: 'start' }) }, [focus])
+  // 任せた範囲で確かめずに許可したものは、記録として1行で見せる
+  if (item.auto) return <p class="auto" title={item.detail}>任せた範囲で許可: {item.title}</p>
   return (
-    <section class={`card ${item.status === 'waiting' ? 'open' : ''}`}>
+    <section ref={card} class={`card ${item.status === 'waiting' ? 'open' : ''} ${focus ? 'focus' : ''}`}>
+      {from && <p class="task"><i class="th" style={{ background: SERVICES[from.service].color }} />{onOpen ? <button class="link" onClick={onOpen}>{from.title}</button> : from.title}<small>{SERVICES[from.service].label}</small></p>}
       <h2>{item.title}{item.status === 'waiting' && '：許可しますか？'}</h2>
       {item.reason && <p class="why">{item.reason}</p>}
       {item.detail && <Code text={item.detail} />}
@@ -133,7 +164,31 @@ function Received({ item, onLink, onOpen }: { item: UserItem; onLink(href: strin
 }
 
 export type Act = (run: (session: string) => Promise<unknown>) => void
-export function ItemView({ item, session, busy, act, onImage, onRevise, onLink, onPass, onOpen }: { onPass?(text: string): void; /** 送り主のタスクを開く */ onOpen(id: string): void; item: Item; onLink(href: string): void; session: string; busy: boolean; act: Act; onImage(url: string): void; onRevise(): void }) {
+type ItemViewProps = {
+  item: Item; session: string; busy: boolean; act: Act
+  onImage(url: string): void; onRevise(): void; onLink(href: string): void
+  /** 送り主のタスクを開く */
+  onOpen(id: string): void
+  onPass?(text: string): void
+}
+
+export function ConversationItems({ items, ...props }: Omit<ItemViewProps, 'item'> & { items: Item[] }) {
+  const rows: (Item | [ToolItem, ...ToolItem[]])[] = []
+  for (const item of items) {
+    if (item.type === 'tool' && item.title === 'コマンドを実行') {
+      const previous = rows.at(-1)
+      if (Array.isArray(previous)) previous.push(item)
+      else rows.push([item])
+    } else {
+      rows.push(item)
+    }
+  }
+  return <>{rows.map((row) => Array.isArray(row)
+    ? <CommandGroup key={row[0].id} items={row} />
+    : <ItemView key={row.id} item={row} {...props} />)}</>
+}
+
+function ItemView({ item, session, busy, act, onImage, onRevise, onLink, onPass, onOpen }: ItemViewProps) {
   switch (item.type) {
     case 'user': if (item.from) return <Received item={item} onLink={onLink} onOpen={onOpen} />
       return <div class="me">{item.images.length > 0 && <div class="shots">{item.images.map((x) => <StoredImage key={x} session={session} name={x} onOpen={onImage} />)}</div>}{item.text}</div>

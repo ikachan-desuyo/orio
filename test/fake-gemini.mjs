@@ -25,6 +25,15 @@ async function answer(text) {
     const { outcome } = await new Promise((resolve) => { answers.set(id, resolve); write({ id, method: 'session/request_permission', params: { sessionId: session, toolCall: call, options: [{ optionId: 'allow', kind: 'allow_once' }, { optionId: 'deny', kind: 'reject_once' }] } }) })
     tell({ sessionUpdate: 'tool_call_update', ...call, ...(outcome.optionId === 'allow' ? { status: 'completed', rawOutput: 'ok' } : { status: 'failed', rawOutput: 'user denied permission to run command' }) })
     say(outcome.optionId)
+  } else if (text.includes('作業場所')) say(process.argv.slice(2).join(' ') || 'なし')
+  else if (text.includes('編集して:')) {
+    const name = text.split('編集して: ')[1].trim()
+    const call = { toolCallId: `e${++step}`, name: 'write_file', kind: 'edit', title: `File ${name}`, ...file(name) }
+    tell({ sessionUpdate: 'tool_call', status: 'pending', ...call })
+    const id = String(++next)
+    const { outcome } = await new Promise((resolve) => { answers.set(id, resolve); write({ id, method: 'session/request_permission', params: { sessionId: session, toolCall: call, options: [{ optionId: 'allow', kind: 'allow_once' }, { optionId: 'deny', kind: 'reject_once' }] } }) })
+    tell({ sessionUpdate: 'tool_call_update', ...call, status: outcome.optionId === 'allow' ? 'completed' : 'failed' })
+    say(outcome.optionId)
   } else if (text.includes('終わらない')) return tell({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: '…' } })
   else say('はい')
   end()

@@ -1,0 +1,48 @@
+import { useState } from 'preact/hooks'
+import { SERVICES, TRUST_KINDS, TRUST_REACH, type ServiceId, type TrustKind, type TrustSettings } from '../shared.ts'
+import { hub, phone, shell } from './api.ts'
+
+/** 確かめずに進めてよい範囲。広げるのはPCの前だけで、スマホからは解除だけができる */
+export function TrustPanel({ trust, onError }: { trust: TrustSettings; onError(error: unknown): void }) {
+  const [rules, setRules] = useState(trust.claudeRules.join('\n'))
+  const on = trust.services.length > 0 && trust.kinds.length > 0 && (trust.current || trust.folders.length > 0)
+  const set = (patch: Partial<TrustSettings>) => hub.setTrust(patch).catch(onError)
+  const toggle = <T,>(list: T[], x: T) => (list.includes(x) ? list.filter((y) => y !== x) : [...list, x])
+  const addFolder = async () => {
+    const folder = await shell.pickFolder().catch(onError)
+    if (folder) await set({ folders: [...trust.folders, folder] })
+  }
+  return (
+    <>
+      <h3>任せる範囲</h3>
+      <p class="lead">選んだAI、フォルダー、操作の種類だけを、毎回は確かめずに進めます。計画の段階は今までどおり読むだけです。削除・移動、範囲の外、通信や外部への送信、料金がかかるもの、権限の追加、AIの設定ファイルへの書き込みは、いつも確かめます。AIからは、この設定を変えられません。</p>
+      {phone ? (
+        <><div class="size">{on ? <><span>有効になっています</span><button class="sub" onClick={() => hub.clearTrust().catch(onError)}>すべて解除</button></> : <span>使っていません（PCの設定で選べます）</span>}</div>
+          {on && <div class="trust">{trust.services.map((x) => <p class="check" key={x}>{SERVICES[x].label}<small>{TRUST_REACH[x]}</small></p>)}</div>}</>
+      ) : (
+        <div class="trust">
+          <fieldset><legend>任せるAI</legend>{(Object.keys(SERVICES) as ServiceId[]).map((x) => (
+            <label class="check" key={x}><input type="checkbox" checked={trust.services.includes(x)} onChange={() => set({ services: toggle(trust.services, x) })} />{SERVICES[x].label}<small>{TRUST_REACH[x]}</small></label>
+          ))}</fieldset>
+          <fieldset><legend>任せる操作</legend>{(Object.keys(TRUST_KINDS) as TrustKind[]).map((x) => (
+            <label class="check" key={x} title={TRUST_KINDS[x].hint}><input type="checkbox" checked={trust.kinds.includes(x)} onChange={() => set({ kinds: toggle(trust.kinds, x) })} />{TRUST_KINDS[x].label}<small>{TRUST_KINDS[x].hint}</small></label>
+          ))}</fieldset>
+          <fieldset><legend>任せるフォルダー（中の階層も含みます）</legend>
+            <label class="check"><input type="checkbox" checked={trust.current} onChange={() => set({ current: !trust.current })} />開いている作業フォルダー</label>
+            {trust.folders.map((x) => (
+              <div class="row" key={x}><code>{x}</code><button class="link" onClick={() => set({ folders: trust.folders.filter((y) => y !== x) })}>外す</button></div>
+            ))}
+            <button class="sub" onClick={() => { void addFolder() }}>フォルダーを足す</button>
+            <small>親のフォルダーを選ぶと、その中のすべてが範囲になります。ドライブ全体とホームフォルダーは選べません。</small>
+          </fieldset>
+          {trust.kinds.includes('commands') && <fieldset><legend>Claude Codeで確かめずに動かすコマンド（1行に1つ）</legend>
+            <textarea aria-label="コマンドの規則" rows={3} placeholder={'Bash(npm run test:*)\nBash(npm run build)'} value={rules} onInput={(e) => setRules(e.currentTarget.value)} />
+            <small>Claude Code の公式の規則の形です。コマンドの名前から書き、* は最後にだけ付けられます。Codexは自身のサンドボックスの中で、Geminiは毎回確かめます。</small>
+            <button class="sub" onClick={() => set({ claudeRules: rules.split('\n').map((x) => x.trim()).filter(Boolean) })}>規則を保存</button>
+          </fieldset>}
+          <div class="size"><span>{on ? '有効です' : '使っていません'}</span>{on && <button class="sub" onClick={() => { setRules(''); hub.clearTrust().catch(onError) }}>すべて解除</button>}</div>
+        </div>
+      )}
+    </>
+  )
+}

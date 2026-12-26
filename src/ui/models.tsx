@@ -129,7 +129,13 @@ export function LimitsDialog({ onClose }: { onClose(): void }) {
   useEffect(load, [])
   return (
     <Dialog kind="limits" label="利用枠の残り" onClose={onClose}>
-      <div class="top"><h2>利用枠の残り</h2><button class="icon" title="調べ直す" aria-label="調べ直す" disabled={busy} onClick={load}><Icon name="reload" /></button></div>
+      <div class="top">
+        <h2>利用枠の残り</h2>
+        <div class="limits-actions">
+          <button class="icon" title="調べ直す" aria-label="調べ直す" disabled={busy} onClick={load}><Icon name="reload" /></button>
+          <button class="icon" title="閉じる" aria-label="閉じる" onClick={onClose}><Icon name="x" /></button>
+        </div>
+      </div>
       {error && <div class="warn">{error}</div>}
       <div aria-busy={busy}>
         {(Object.keys(SERVICES) as ServiceId[]).map((id) => {

@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import {
   type DrawRequest, type DrawSettings, SERVICES, VIEWS, type ShowRequest, type ApprovalItem, type FileEntry, type GitAction, type HubApi, type HubEvent, type ImageInput, type Item, type Message, type Mode, type ModelInfo, type PlanItem,
-  type Question, type QuestionItem, type Sender, type ServiceId, type ServiceLimits, type Session, type SessionMeta, type Settings, type ToolItem, type Work,
+  type Question, type QuestionItem, type Sender, type ServiceId, type ServiceLimits, type Session, type SessionMeta, type Settings, type ToolItem, type TrustSettings, type Work,
 } from '../shared.ts'
 import type { Adapter, Sink, Stage } from './adapter.ts'
 import { DESK, Desk } from './desk.ts'
@@ -13,6 +13,7 @@ import { act, touchesFiles } from './git.ts'
 import { fileRisk, isInside } from './risk.ts'
 import { Store } from './store.ts'
 import { findTool } from './tools.ts'
+import { checkTrust, resolveTrust, trusted, TRUST_DEFAULTS } from './trust.ts'
 
 type NewItem<T> = T extends Item ? Omit<T, 'id' | 'at'> : never
 interface Running { sink?: Sink; drawing?: boolean; stage: Stage; abort: AbortController; answers: Map<string, (value: any) => void>; finished: Promise<void> }
@@ -40,10 +41,12 @@ export class Hub implements HubApi {
   #relays = new Map<string, number>()
   #desk = new Desk((id, tool, input) => this.#tool(id, tool, input), () => this.painter.ready(this.#store.settings.draw))
   #models = new Map<ServiceId, { at: number; list: Promise<ModelInfo[]> }>()
+  #root: string
 
   constructor(root: string, private adapters: Record<ServiceId, Adapter>, private find: (id: Exclude<ServiceId, 'venice'>) => string | null = findTool, private painter = new Painter(path.join(root, 'draw'))) {
     this.painter.changed = (busy) => this.#emit({ type: 'draw', busy })
     this.#store = new Store(root)
+    this.#root = path.resolve(root)
     // 前回の終了で途切れた作業を、動いているように見せない
     for (const meta of this.#store.sessions.values()) {
       // 途中だったやり取りは、勝手に再開しない
@@ -104,6 +107,14 @@ export class Hub implements HubApi {
     for (const id of Object.keys(SERVICES) as ServiceId[]) { const x = patch.models?.[id]; if (x) models[id] = choice(x.model, x.effort) }
     this.#updateSettings({ ...(palette && { palette }), ...(service && { service }), ...(mode && { mode }), ...(patch.models && { models }) })
   }
+
+  /** 任せる範囲。AIの道具からは呼べない。スマホからは解除だけができる */
+  setTrust(patch: Partial<TrustSettings>) {
+    if (!patch || typeof patch !== 'object') throw new Error('任せる範囲の指定が正しくありません。')
+    this.#updateSettings({ trust: checkTrust(patch, this.#store.settings.trust, this.#root) })
+  }
+  clearTrust() { this.#updateSettings({ trust: { ...TRUST_DEFAULTS } }) }
+  #trust(meta: SessionMeta) { return resolveTrust(this.#store.settings.trust, meta.service, meta.folder, this.#root) }
 
   models(service: ServiceId, fresh?: boolean): Promise<ModelInfo[]> {
     if (!SERVICES[service]) throw new Error('対応していないサービスです。')
@@ -242,6 +253,18 @@ export class Hub implements HubApi {
   }
 
   getSession(id: string): Session { return this.#store.full(id) }
+
+  /** どのタスクで許可を待っているか。古い順 */
+  pendingApprovals() {
+    const found: { session: SessionMeta; item: ApprovalItem }[] = []
+    for (const meta of this.#store.sessions.values()) {
+      if (meta.status !== 'waiting') continue
+      let items: Item[]
+      try { items = this.#store.items(meta.id) } catch { continue }
+      for (const item of items) if (item.type === 'approval' && item.status === 'waiting') found.push({ session: { ...meta }, item })
+    }
+    return found.sort((a, b) => a.item.at - b.item.at)
+  }
 
   #patch(id: string, patch: Partial<SessionMeta>) {
     const meta = this.#store.get(id)
@@ -456,7 +479,7 @@ export class Hub implements HubApi {
   #brief(meta: SessionMeta): string {
     const lines = [`あなたは、アプリ「Orio」の作業「${this.#store.work(meta.work).title}」の中の、タスク「${meta.title}」です。同じ作業の中のほかのタスク（Codex、Claude Code、Geminiとの別々の会話）とは、道具 ${DESK} の list_tasks、read_task、send_to_task、create_task でやり取りできます。`,
       `- Orioの操作（ピン留め、名前、モデル、タスクや作業の追加・停止・削除、画面の表示、設定）は、${DESK} の道具で行います。頼まれたら、画面を操作したり設定ファイルを書き換えたりせず、道具を使ってください。計画の段階でも、計画を書かずにそのまま使えます。確認が必要なものは、Orioがユーザーに確かめます。`,
-      '- 計画の了承、許可の返事、APIキー、スマホの登録は、ユーザー本人だけができます。頼まれたら、その場所を案内してください。']
+      '- 計画の了承、許可の返事、APIキー、スマホの登録、確かめずに任せる範囲の設定は、ユーザー本人だけができます。頼まれたら、その場所（設定の「任せる範囲」など）を案内してください。']
     if (meta.lead) {
       lines.push('あなたは、この作業の「まとめ役」です。',
         '- まず list_tasks で顔ぶれを見て、依頼を分け、それぞれに向いたタスクに send_to_task で頼みます。合うタスクが無ければ create_task で立てます。',
@@ -501,7 +524,13 @@ export class Hub implements HubApi {
       const answer = await running.sink!.approve({ title, detail, reason: '', risk: { outside: folder === me.folder ? [] : [folder], destructive }, canRemember: false })
       if (answer === 'no') throw new Error('ユーザーが許可しませんでした。')
     }
-    const away = async (x: { folder: string; title: string }, what: string) => { if (x.folder !== me.folder) await confirm(what, `「${x.title}」\n${x.folder}`, false, x.folder) }
+    // 計画の段階でも使える軽い操作なので、任せた範囲は段階を問わずに見る
+    const trust = this.#trust(me)
+    const away = async (x: { folder: string; title: string }, what: string) => {
+      if (x.folder === me.folder) return
+      if (trusted(trust, 'orio', [x.folder], me.folder)) return void running.sink!.allowed({ title: what, detail: `「${x.title}」\n${x.folder}`, reason: '任せた範囲の中なので、確かめずに進めました。', risk: { outside: [x.folder], destructive: false } })
+      await confirm(what, `「${x.title}」\n${x.folder}`, false, x.folder)
+    }
     const show = (request: ShowRequest) => this.#emit({ type: 'show', session: id, show: request })
     const line = (x: SessionMeta) => `- 番号 ${x.id.slice(0, 8)}「${x.title}」${x.id === id ? '（あなた自身）' : ''} ${SERVICES[x.service].label}${x.model ? `（${x.model}）` : ''}${x.lead ? '、まとめ役' : ''}${x.pinned ? '、ピン留め' : ''}、${STATUS[x.status]}${x.held ? '（止められている）' : ''}`
     const message = () => { const text = String(input.message ?? '').trim(); if (!text) throw new Error('message が空です。'); return text }
@@ -654,8 +683,11 @@ export class Hub implements HubApi {
       if (place && !/\.png$/i.test(place)) throw new Error('path は .png で終わる名前にしてください。')
       if (place && !isInside(me.folder, path.resolve(me.folder, place))) throw new Error('フォルダーの外には保存できません。')
       // 了承された計画の中の作成は、もう一度は確かめない
-      if (running.stage !== 'execute' && !running.drawing) {
-        const answer = await running.sink!.approve({ title: '画像を作る', detail: `${String(input.prompt ?? '')}\n${place || 'generated_images の中'}に保存`, reason: '', risk: fileRisk(me.folder, [place || 'generated_images']), canRemember: true })
+      const asked = { title: '画像を作る', detail: `${String(input.prompt ?? '')}\n${place || 'generated_images の中'}に保存`, risk: fileRisk(me.folder, [place || 'generated_images']) }
+      if (running.stage !== 'execute' && !running.drawing && trusted(trust, 'image', [place || 'generated_images'], me.folder)) {
+        running.sink!.allowed({ ...asked, reason: '任せた範囲の中なので、確かめずに作りました。' })
+      } else if (running.stage !== 'execute' && !running.drawing) {
+        const answer = await running.sink!.approve({ ...asked, reason: '', canRemember: true })
         if (answer === 'no') throw new Error('ユーザーが許可しませんでした。')
         if (answer === 'session') running.drawing = true
       }
@@ -685,6 +717,7 @@ export class Hub implements HubApi {
       const done = await this.adapters[meta.service].run({
         folder: meta.folder, ref: meta.ref, stage, text, images: images.map((x) => this.#store.imagePath(id, x)),
         signal: running.abort.signal, sink: running.sink, model: meta.model, effort: meta.effort, picked: !!meta.picked, brief: desk ? this.#brief(meta) : '', desk,
+        trust: stage === 'plan' ? null : this.#trust(meta),
       })
       plan = done.plan
     } catch (cause) {
@@ -740,6 +773,9 @@ export class Hub implements HubApi {
         const item = this.#put<ApprovalItem>(id, { type: 'approval', status: 'waiting', ...request })
         return (await wait(item, '許可を待っています')) ?? 'no'
       },
+      allowed: (request) => {
+        if (alive()) this.#put<ApprovalItem>(id, { type: 'approval', status: 'approved', canRemember: false, auto: true, ...request })
+      },
       question: async (questions: Question[]) => {
         if (!alive()) return null
         const item = this.#put<QuestionItem>(id, { type: 'question', status: 'waiting', questions, answers: {} })
@@ -758,9 +794,9 @@ export class Hub implements HubApi {
 
 /** 画面から呼んでよいものの一覧。ここに無い名前は受け付けない */
 export const HUB_METHODS = [
-  'state', 'openFolder', 'forgetFolder', 'listFiles', 'allFiles', 'search', 'readFile', 'writeFile', 'createFile', 'renameFile', 'git', 'changes', 'diff', 'history', 'commit', 'setSettings', 'createSession', 'getSession', 'setMode', 'rename',
+  'state', 'openFolder', 'forgetFolder', 'listFiles', 'allFiles', 'search', 'readFile', 'writeFile', 'createFile', 'renameFile', 'git', 'changes', 'diff', 'history', 'commit', 'setSettings', 'setTrust', 'clearTrust', 'createSession', 'getSession', 'setMode', 'rename',
   'pin', 'renameWork', 'deleteWork',
-  'deleteSession', 'send', 'approvePlan', 'resolveApproval', 'answerQuestion', 'stop', 'image',
+  'deleteSession', 'send', 'approvePlan', 'resolveApproval', 'answerQuestion', 'stop', 'image', 'pendingApprovals',
   'models', 'limits', 'createTeam', 'setVeniceKey', 'setModel', 'pass', 'deliver', 'dropInbox', 'stopWork',
   'drawState', 'setDraw', 'draw', 'cancelDraw', 'quitDraw',
 ] as const satisfies readonly (keyof HubApi)[]

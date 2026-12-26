@@ -1,5 +1,6 @@
 import type { Limit, ModelInfo, Question, Risk, ToolItem } from '../shared.ts'
 import type { DeskAccess } from './desk.ts'
+import type { Trust } from './trust.ts'
 
 /** plan: 変更せずに調べて計画を出す / execute: 了承された計画を実行する / ask: 必要なところで許可を求めながら進める */
 export type Stage = 'plan' | 'execute' | 'ask'
@@ -15,6 +16,8 @@ export interface Sink {
   activity(text: string): void
   notice(text: string): void
   approve(request: ApprovalRequest): Promise<'once' | 'session' | 'no'>
+  /** 任せた範囲なので確かめずに許可したことを、記録に残す */
+  allowed(request: Omit<ApprovalRequest, 'canRemember'>): void
   question(questions: Question[]): Promise<Record<string, string[]> | null>
 }
 
@@ -33,6 +36,8 @@ export interface Run {
   /** 自分がどのタスクで、ほかのタスクとどうやり取りするか */
   brief: string
   desk: DeskAccess | null
+  /** ユーザーが任せた範囲。無ければ今までどおり、すべて確かめる。計画の段階では使わない */
+  trust?: Trust | null
   sink: Sink
 }
 

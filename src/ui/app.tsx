@@ -1,7 +1,7 @@
 import { render } from 'preact'
 import type { ComponentType } from 'preact'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks'
-import { SERVICES, type AppState, type DrawEngine, type DrawState, type FileEntry, type Mode, type Palette, type ServiceId, type ShowRequest, type Session, type SessionMeta, type Work, type ChangedFile, type Changes } from '../shared.ts'
+import { SERVICES, type AppState, type PendingApproval, type DrawEngine, type DrawState, type FileEntry, type Mode, type Palette, type ServiceId, type ShowRequest, type Session, type SessionMeta, type Work, type ChangedFile, type Changes } from '../shared.ts'
 import { bridge, hub, phone, shell } from './api.ts'
 import { DRAW_FORM, DrawPane, type DrawForm } from './draw.tsx'
 import { hasDraft, moveDrafts } from './drafts.ts'
@@ -10,9 +10,12 @@ import { MAX_IMAGES, readImage, type Draft } from './images.ts'
 import { keyName, ShortcutList, type Shortcut } from './keys.tsx'
 import { Form, Menu, type FormSpec, type MenuAt, type MenuItem, type OpenMenu } from './menu.tsx'
 import { LimitsDialog, ModelPicker } from './models.tsx'
-import { Dialog, Icon, ItemView, type Act } from './parts.tsx'
-import { Pairing, PhoneSettings } from './phone.tsx'
+import { ConversationItems, Dialog, Icon, type Act } from './parts.tsx'
+import { Pairing, PhoneSettings, PushSettings } from './phone.tsx'
+import { register } from './push.ts'
+import { WaitingBar, WaitingList } from './waiting.tsx'
 import { SearchPane } from './search.tsx'
+import { TrustPanel } from './trust.tsx'
 import { ChangeList, Kind, onViewer, STATES, Viewer, type Shown } from './viewer.tsx'
 import { web } from './web.ts'
 import { groupWorks, Thread, WorkList } from './works.tsx'
@@ -167,6 +170,10 @@ function App() {
   /** 狭い画面で、一覧と会話のどちらを見ているか */
   const [onList, setOnList] = useState(true)
   const [link, setLink] = useState<'ok' | 'lost' | 'unpaired'>('ok')
+  /** スマホで、すべてのタスクの許可待ち */
+  const [pending, setPending] = useState<PendingApproval[]>([])
+  /** 許可待ちの一覧を開いているか。focus は通知から開いた許可、missed はそれがもう答え済みだったか */
+  const [waitList, setWaitList] = useState<{ focus: string; missed: boolean } | null>(null)
   const panes = useRef<HTMLDivElement>(null)
   const place = useRef({ folder: '', session: '', covers: false })
   place.current = { folder, session: current?.id ?? '', covers: narrow || wide }
@@ -254,6 +261,15 @@ function App() {
     } catch (error) { fail(error) }
   }, [])
 
+  /** 許可待ちを、PCから読み直す */
+  const reloadPending = useCallback(() => { if (phone) return hub.pendingApprovals().then((list) => { setPending(list); return list }) }, [])
+  /** 通知から開いたとき。「タスク/項目」の番号で、該当の許可を一覧の中で示す */
+  const openApproval = useCallback((open: string) => {
+    const focus = open.split('/')[1] ?? ''
+    setWaitList({ focus, missed: false })
+    reloadPending()?.then((list) => setWaitList((x) => (x && x.focus === focus && focus ? { ...x, missed: !list.some((p) => p.item.id === focus) } : x)), fail)
+  }, [])
+
   useEffect(() => {
     // 作業の途中でも、ファイルが変わったら一覧と表示を新しくする
     let timer: ReturnType<typeof setTimeout> | undefined
@@ -261,11 +277,22 @@ function App() {
     window.addEventListener('focus', changed)
     const size = matchMedia('(max-width:700px)')
     size.addEventListener('change', () => setNarrow(size.matches))
+    let waits: ReturnType<typeof setTimeout> | undefined
+    const pendingChanged = () => { waits ??= setTimeout(() => { waits = undefined; reloadPending()?.catch(() => {}) }, 300) }
     if (phone) {
+      // 通知から開いたとき
+      const found = /^#approval=([A-Za-z0-9/:_-]*)$/.exec(location.hash)?.[1]
+      if (found !== undefined) { history.replaceState(null, '', location.pathname); openApproval(found) }
+      // 通知を押したとき、もう開いていた画面に届く
+      navigator.serviceWorker?.addEventListener('message', (event) => { if (event.data?.type === 'orio-approval') openApproval(String(event.data.open ?? '')) })
+      register()?.catch(() => {})
+      document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') pendingChanged() })
       let lost = false
       web.state((state) => {
         setLink(state)
         if (state !== 'ok') { lost = true; return }
+        // 切れていた間に増えた許可や、ほかの画面で答えた許可を反映する
+        pendingChanged()
         if (!lost && document.visibilityState === 'visible' && !place.current.folder) return
         lost = false
         // 切れていた間に進んだ分を読み直す
@@ -285,10 +312,17 @@ function App() {
       if (event.type === 'session') {
         setApp((x) => x && { ...x, sessions: [...x.sessions.filter((s) => s.id !== event.meta.id), event.meta] })
         setCurrent((x) => (x?.id === event.meta.id ? { ...x, ...event.meta } : x))
+        if (phone) setPending((all) => (all.some((x) => x.session.id === event.meta.id) ? all.map((x) => (x.session.id === event.meta.id ? { ...x, session: event.meta } : x)) : all))
         if (event.meta.status !== 'running') setVersion((x) => x + 1)
       }
       if (event.type === 'item') {
         if (event.item.type === 'tool' && event.item.status !== 'running') changed()
+        if (phone && event.item.type === 'approval') {
+          const item = event.item
+          // 答えたものはすぐ外す。増えたものは、タスクの情報ごと読み直す
+          if (item.status !== 'waiting') setPending((all) => all.filter((x) => x.item.id !== item.id))
+          else pendingChanged()
+        }
         setCurrent((x) => {
           if (x?.id !== event.session) return x
           const at = x.items.findIndex((i) => i.id === event.item.id)
@@ -299,6 +333,7 @@ function App() {
       if (event.type === 'deleted') {
         setApp((x) => x && { ...x, sessions: x.sessions.filter((s) => s.id !== event.session) })
         setCurrent((x) => (x?.id === event.session ? null : x))
+        setPending((all) => all.filter((x) => x.session.id !== event.session))
       }
     })
     bridge.onOpenFolder(openFolder)
@@ -671,6 +706,7 @@ function App() {
         <button class="cmd" onClick={() => setDialog('find')}>作業・ファイル・操作・文字を検索　Ctrl+K</button><span />
       </header>}
       {phone && link === 'lost' && <p class="lost" role="status">つなぎ直しています</p>}
+      {phone && pending.length > 0 && !waitList && <WaitingBar count={pending.length} onOpen={() => { setWaitList({ focus: '', missed: false }); reloadPending()?.catch(fail) }} />}
       {!folder ? (
         <div class="body start"><main class="hello"><div>
           <div class="hello-brand"><img src="logo.svg" alt="" /><Wordmark large /></div><h1>フォルダーを開いて始める</h1>
@@ -731,7 +767,14 @@ function App() {
             <div class="feed" ref={feed} onScroll={(e) => { const x = e.currentTarget; stick.current = x.scrollHeight - x.scrollTop - x.clientHeight < 60 }}>
               {current ? (
                 <div class="in">
-                  {current.items.map((x) => <ItemView key={x.id} item={x} session={current.id} busy={running} act={act} onImage={setPicture} onRevise={() => { input.current?.focus() }} onLink={follow} onOpen={(id) => { const x = sessions.find((s) => s.id === id); if (x) void openSession(x); else setToast('このタスクは、もうありません。') }} onPass={usable.length ? (text) => passOn(current, text) : undefined} />)}
+                  <ConversationItems key={current.id} items={current.items} session={current.id} busy={running} act={act}
+                    onImage={setPicture} onRevise={() => input.current?.focus()} onLink={follow}
+                    onOpen={(id) => {
+                      const sender = sessions.find((s) => s.id === id)
+                      if (sender) void openSession(sender)
+                      else setToast('このタスクは、もうありません。')
+                    }}
+                    onPass={usable.length ? (text) => passOn(current, text) : undefined} />
                   {current.status === 'running' && <p class="now" role="status"><i class="dot" />{current.activity}</p>}
                   {current.status === 'idle' && (() => { const busy = mine.filter((x) => x.askers.some((a) => a.id === current.id) || x.inbox.some((m) => m.ask && m.from.id === current.id)); return busy.length > 0 && <p class="now" role="status"><i class="dot" />{busy.map((x) => `「${x.title}」`).join('')}の返事を待っています</p> })()}
                 </div>
@@ -789,10 +832,14 @@ function App() {
         <h3>配色</h3><div class="pals">{(Object.keys(PALETTES) as Palette[]).map((x) => (
         <button key={x} aria-pressed={x === palette} onClick={() => hub.setSettings({ palette: x }).catch(fail)}><i class="sw" style={{ background: `linear-gradient(90deg,${PALETTES[x].colors[0]} 50%,${PALETTES[x].colors[1]} 50%)` }} />{PALETTES[x].label}</button>
       ))}</div>
+        <TrustPanel trust={app.settings.trust} onError={fail} />
         {!phone && <><h3>Venice（従量課金）</h3><div class="size"><button class="sub" onClick={() => { setDialog(null); veniceKey() }}>{veniceReady ? 'APIキーを変える' : 'APIキーを登録する'}</button>{veniceReady && <button class="sub" onClick={() => { setDialog(null); dropVenice() }}>登録を消す</button>}<button class="link" onClick={() => shell.openLink('https://venice.ai/settings/api')}>キーを作るページを開く</button></div></>}
-        {!phone && <><h3>キー操作</h3><button class="sub" onClick={() => setDialog('keys')}>キー操作の一覧を見る</button></>}</Dialog>}
+        {!phone && <><h3>キー操作</h3><button class="sub" onClick={() => setDialog('keys')}>キー操作の一覧を見る</button></>}
+        {phone && <PushSettings onError={fail} />}</Dialog>}
       {dialog === 'phone' && <Dialog label="スマホ連携" onClose={() => closed('phone')}><PhoneSettings onError={fail} /></Dialog>}
       {dialog === 'limits' && <LimitsDialog onClose={() => closed('limits')} />}
+      {waitList && <WaitingList pending={pending} focus={waitList.focus} missed={waitList.missed} onClose={() => setWaitList(null)} onReload={() => { reloadPending()?.catch(fail) }} onError={fail}
+        onOpenTask={(id) => { const x = app.sessions.find((s) => s.id === id); setWaitList(null); if (x) void openSession(x); else setToast('このタスクは、もうありません。') }} />}
       {form && <Form key={form.title} spec={form} onClose={() => setForm((x) => (x === form ? null : x))} />}
       {menu && <Menu at={menu} onClose={() => setMenu(null)} />}
       {picture && <Dialog kind="view" label="画像" onClose={() => setPicture('')}><img src={picture} alt="画像" onClick={() => setPicture('')} /></Dialog>}
