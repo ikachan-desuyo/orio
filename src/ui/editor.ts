@@ -1,6 +1,6 @@
 import { HighlightStyle, LanguageDescription, syntaxHighlighting } from '@codemirror/language'
 import { languages } from '@codemirror/language-data'
-import { unifiedMergeView } from '@codemirror/merge'
+import { MergeView, unifiedMergeView } from '@codemirror/merge'
 import { highlightSelectionMatches, search, searchKeymap } from '@codemirror/search'
 import { Compartment, EditorState } from '@codemirror/state'
 import { EditorView, keymap, lineNumbers } from '@codemirror/view'
@@ -29,29 +29,47 @@ const look = EditorView.theme({
   '.cm-deletedChunk': { backgroundColor: 'color-mix(in srgb, #ff5a5a 20%, var(--bg)) !important' },
   '.cm-changedText': { background: 'color-mix(in srgb, #5fbf7a 28%, transparent) !important' },
   '.cm-deletedChunk .cm-deletedText': { background: 'color-mix(in srgb, #ff5a5a 30%, transparent) !important' },
+  // 左右に並べたときの左側（変更前）は、消えた行なので赤くする
+  '&.cm-merge-a .cm-changedLine': { backgroundColor: 'color-mix(in srgb, #ff5a5a 20%, var(--bg)) !important' },
+  '&.cm-merge-a .cm-changedText': { background: 'color-mix(in srgb, #ff5a5a 30%, transparent) !important' },
+  '&.cm-merge-a .cm-changeGutter .cm-changedLineGutter': { backgroundColor: '#ff5a5a' },
   '.cm-changeGutter .cm-changedLineGutter': { backgroundColor: '#5fbf7a' },
   '.cm-collapsedLines': { background: 'var(--soft)', color: 'var(--mute)', padding: '4px 12px' },
 }, { dark: true })
 
-/** 見るだけの表示。before があれば差分として見せる */
-export function show(parent: HTMLElement, name: string, text: string, before: string | null, line: number, scroll: number): EditorView {
+export interface Shower { scroller: HTMLElement; destroy(): void }
+
+/** 見るだけの表示。before があれば差分として見せ、split なら左右に並べる */
+export function show(parent: HTMLElement, name: string, text: string, before: string | null, split: boolean, line: number, scroll: number): Shower {
   const language = new Compartment()
-  const view = new EditorView({
-    parent,
-    state: EditorState.create({
-      doc: text,
-      extensions: [
-        lineNumbers(), look, colors, search({ top: true }), highlightSelectionMatches(), keymap.of(searchKeymap),
-        EditorState.readOnly.of(true), EditorView.contentAttributes.of({ 'aria-label': name }), language.of([]),
-        EditorState.phrases.of({ Find: '検索', next: '次', previous: '前', all: 'すべて', 'match case': '大文字小文字を区別', regexp: '正規表現', 'by word': '単語単位', close: '閉じる', '$ unchanged lines': '変わっていない $ 行' }),
-        ...(before === null ? [] : [EditorView.lineWrapping, unifiedMergeView({ original: before, mergeControls: false, collapseUnchanged: { margin: 3, minSize: 6 } })]),
-      ],
-    }),
-  })
-  void LanguageDescription.matchFilename(languages, name.split(/[\\/]/).at(-1)!)?.load().then((x) => view.dispatch({ effects: language.reconfigure(x) }), () => {})
+  const common = (label: string) => [
+    lineNumbers(), look, colors, search({ top: true }), highlightSelectionMatches(), keymap.of(searchKeymap),
+    EditorState.readOnly.of(true), EditorView.contentAttributes.of({ 'aria-label': label }), language.of([]),
+    EditorState.phrases.of({ Find: '検索', next: '次', previous: '前', all: 'すべて', 'match case': '大文字小文字を区別', regexp: '正規表現', 'by word': '単語単位', close: '閉じる', '$ unchanged lines': '変わっていない $ 行' }),
+    ...(before === null ? [] : [EditorView.lineWrapping]),
+  ]
+  const collapseUnchanged = { margin: 3, minSize: 6 }
+  let views: EditorView[], result: Shower
+  if (before !== null && split) {
+    const merge = new MergeView({
+      parent, collapseUnchanged,
+      a: { doc: before, extensions: common(`${name}（変更前）`) }, b: { doc: text, extensions: common(`${name}（変更後）`) },
+    })
+    views = [merge.a, merge.b]
+    result = { scroller: merge.dom, destroy: () => merge.destroy() }
+  } else {
+    const view = new EditorView({
+      parent,
+      state: EditorState.create({ doc: text, extensions: [...common(name), ...(before === null ? [] : [unifiedMergeView({ original: before, mergeControls: false, collapseUnchanged })])] }),
+    })
+    views = [view]
+    result = { scroller: view.scrollDOM, destroy: () => view.destroy() }
+  }
+  void LanguageDescription.matchFilename(languages, name.split(/[\\/]/).at(-1)!)?.load().then((x) => { for (const view of views) view.dispatch({ effects: language.reconfigure(x) }) }, () => {})
   if (line > 0) {
+    const view = views.at(-1)!
     const at = view.state.doc.line(Math.min(line, view.state.doc.lines)).from
     view.dispatch({ selection: { anchor: at }, effects: EditorView.scrollIntoView(at, { y: 'center' }) })
-  } else if (scroll) requestAnimationFrame(() => { view.scrollDOM.scrollTop = scroll })
-  return view
+  } else if (scroll) requestAnimationFrame(() => { result.scroller.scrollTop = scroll })
+  return result
 }

@@ -9,7 +9,7 @@ const ICONS = {
   work: 'M4 5h16v11H9l-5 4z', files: 'M3 6h6l2 2h10v11H3z', plus: 'M12 5v14M5 12h14', x: 'M6 6l12 12M18 6L6 18', up: 'M12 19V5M6 11l6-6 6 6',
   stop: 'M7 7h10v10H7z', trash: 'M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13', code: 'M9 7l-5 5 5 5M15 7l5 5-5 5', swap: 'M4 8h14l-4-4M20 16H6l4 4',
   palette: 'M12 3a9 9 0 1 0 0 18c2 0 2-2 1-3s0-3 2-3h3a3 3 0 0 0 3-3c0-5-4-9-9-9zM7.5 11v.01M11 7.5v.01M15.5 8.5v.01', back: 'M15 5l-7 7 7 7', changes: 'M7 4v12M3 12l4 4 4-4M17 20V8M13 12l4-4 4 4', term: 'M4 5h16v14H4zM7 9l3 3-3 3M12 15h5', phone: 'M8 3h8v18H8zM11 18h2',
-  history: 'M7 8v8M7 8a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM7 20a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM17 10a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM17 10c0 4-10 2-10 6', reload: 'M19 12a7 7 0 1 1-2-5l2 2M19 4v5h-5',
+  history: 'M7 8v8M7 8a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM7 20a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM17 10a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM17 10c0 4-10 2-10 6', file: 'M6 3h8l4 4v14H6zM14 3v4h4', tag: 'M4 4h8l8 8-8 8-8-8zM8 8v.01', tree: 'M4 6h8M9 12h11M9 18h11M5 10v8', rows: 'M4 6h16M4 12h16M4 18h16', split: 'M4 5h16v14H4zM12 5v14', widen: 'M9 4H4v5M15 20h5v-5M4 4l6 6M20 20l-6-6', reload: 'M19 12a7 7 0 1 1-2-5l2 2M19 4v5h-5',
 }
 export const Icon = ({ name }: { name: keyof typeof ICONS }) => <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d={ICONS[name]} /></svg>
 

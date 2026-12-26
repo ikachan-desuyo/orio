@@ -143,14 +143,34 @@ dialog.find{margin-top:7px;padding:8px;width:min(560px,calc(100vw - 40px))}
 .grip{width:5px;cursor:col-resize;background:var(--line);touch-action:none}.grip:hover{background:var(--ac)}
 .viewer{height:100%;display:flex;flex-direction:column}.edit,.pic{flex:1;min-height:0;overflow:auto}.pic{display:grid;place-items:center;padding:16px}.pic img{max-width:100%}
 .seg{display:flex;border:1px solid var(--line);border-radius:8px;overflow:hidden;flex:none}.seg button{padding:3px 11px;font-size:13px;color:var(--mute)}.seg button[aria-pressed=true]{background:var(--soft);color:var(--ink);font-weight:700}
-.st{flex:none}.st.added{color:#8fd3a3}.st.deleted{color:#f0a099}.st.changed,.st.renamed{color:var(--ac)}
-.under{height:100%}.graph{flex:1;overflow:auto;padding:6px 0;container-type:inline-size}.graph>.sub{display:block;margin:10px auto}
+.change{--state:#e2c08d;display:flex;align-items:center;gap:7px;width:100%;min-height:28px;padding-right:8px;border-radius:5px;text-align:left;white-space:nowrap}.change:hover{background:color-mix(in srgb,var(--soft) 55%,transparent)}.change[aria-pressed=true]{background:var(--soft)}
+.change.added{--state:#8fd3a3}.change.deleted{--state:#f0a099}.change.renamed{--state:#6fb3d9}.change.deleted .name{text-decoration:line-through}
+.kind{flex:none;width:20px;height:18px;font:700 12px/18px Consolas,monospace;text-align:center}.kind svg.i{width:16px;height:16px;color:var(--mute);vertical-align:top}
+.change .name{flex:0 1 auto;overflow:hidden;text-overflow:ellipsis}.change .place{flex:1 1 0;overflow:hidden;text-overflow:ellipsis;color:var(--mute);font-size:12px}.change .letter{flex:none;width:14px;text-align:center;color:var(--state);font-size:13px}
+.changes{display:flex;align-items:center;justify-content:space-between;font-size:13px;padding:2px 6px 6px 8px}.num{min-width:20px;padding:0 6px;border-radius:10px;background:#2b7fa8;color:#fff;font-size:11px;line-height:20px;font-weight:700;text-align:center}
+.rail button{position:relative}.rail .num{position:absolute;top:4px;left:calc(50% + 4px);min-width:18px;padding:0 5px;line-height:18px}
+.sides{display:grid;grid-template-columns:1fr 1fr;border-bottom:1px solid var(--line);color:var(--mute);font-size:12px}.sides span{padding:4px 12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.sides span+span,.cm-mergeViewEditor+.cm-mergeViewEditor{border-left:1px solid var(--line)}.cm-mergeView{height:100%}
+.under{height:100%}.panes.full>.main,.panes.full>.grip{display:none}.panes.full>.side{flex:1}
+.graph{flex:1;overflow:auto;container-type:inline-size;font-size:13px}.graph>.sub{display:block;margin:10px auto}
 .lines{flex:none;fill:none;stroke-width:2;overflow:hidden;display:block}
-.commit{display:flex;align-items:center;gap:10px;width:100%;height:34px;padding:0 14px 0 6px;text-align:left;white-space:nowrap;font-size:13px}.commit:hover,.commit[aria-expanded=true]{background:var(--soft)}
-.commit .subject{flex:1;overflow:hidden;text-overflow:ellipsis}.commit .who,.commit .date,.commit code{color:var(--mute);font-size:12px;flex:none}.commit .who{max-width:110px;overflow:hidden;text-overflow:ellipsis}
-.ref{display:inline-block;font-style:normal;font-size:12px;line-height:18px;padding:0 7px;margin-right:6px;border:1px solid var(--mute);border-radius:5px;max-width:180px;overflow:hidden;text-overflow:ellipsis;vertical-align:middle}.ref.remote{border-style:dashed;color:var(--mute)}.ref.tag{border-radius:9px}.ref.current{background:var(--ac);border-color:var(--ac);color:var(--on);font-weight:700}
-.more{display:flex;gap:10px;padding-left:6px;background:var(--pane)}.more .lines{height:auto;align-self:stretch}.detail{flex:1;padding:10px 14px 12px 0}.detail .msg{white-space:pre-wrap;overflow-wrap:anywhere}.detail .by{color:var(--mute);font-size:12px;margin:6px 0;overflow-wrap:anywhere}.detail .task{padding:4px 8px}.detail .name{overflow:hidden;text-overflow:ellipsis;color:var(--ink)}
-@container(max-width:620px){.commit .who,.commit code{display:none}}@container(max-width:430px){.commit .date{display:none}}
+.commit{display:grid;grid-template-columns:var(--graph) minmax(0,1fr) 130px 120px 80px;align-items:center;width:100%;height:30px;text-align:left;white-space:nowrap}
+button.commit:hover,.commit[aria-expanded=true]{background:var(--soft)}
+.commit>span{overflow:hidden;text-overflow:ellipsis;padding:0 8px}.commit .hash{font-family:Consolas,monospace}
+.titles{position:sticky;top:0;z-index:1;background:var(--bg);border-bottom:1px solid var(--line);font-weight:700}.titles>span{text-align:center;line-height:29px}.titles>span+span{border-left:1px solid var(--line)}.titles .hash{font-family:inherit}
+.commit.here .subject{font-weight:700}.commit.quiet>span{color:var(--mute)}
+.ring{display:inline-block;width:10px;height:10px;border:2px solid;border-radius:50%;margin-right:7px;vertical-align:middle}
+.ref{display:inline-flex;align-items:center;height:21px;margin-right:6px;border:1px solid color-mix(in srgb,var(--ink) 40%,transparent);border-radius:5px;overflow:hidden;vertical-align:middle;font-size:12px;font-weight:400;color:var(--ink);max-width:260px}.ref.current{border-color:var(--tint)}.ref.current b{font-weight:700}
+.ref svg.i{width:19px;height:21px;padding:3px;background:var(--tint);color:#fff}.ref b{font-weight:400;padding:0 6px;overflow:hidden;text-overflow:ellipsis}.ref i{padding:0 6px;border-left:1px solid color-mix(in srgb,var(--ink) 40%,transparent);line-height:21px}
+.more{display:flex;background:var(--pane);border-bottom:1px solid var(--line)}.more>.lines{height:auto;align-self:stretch}
+.detail{flex:1;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) 40px;height:300px;border-left:1px solid var(--line)}
+.info,.filelist{overflow:auto;padding:10px 12px}.info{overflow-wrap:anywhere;user-select:text}.info .msg{white-space:pre-wrap;margin-top:14px}.info .by{color:var(--mute);margin-top:10px}.filelist{border-left:1px solid var(--line);padding:8px 6px}
+.link{color:var(--ac);text-decoration:underline;text-align:left;overflow-wrap:anywhere;margin-right:8px}
+.tools{border-left:1px solid var(--line);padding:4px 3px;display:flex;flex-direction:column;gap:2px}.tools .icon[aria-pressed=true]{background:var(--soft);color:var(--ink)}
+.leaf{display:flex;align-items:center;gap:7px;width:100%;min-height:26px;padding-right:8px;border-radius:5px;text-align:left;white-space:nowrap}.leaf:hover{background:var(--soft)}.leaf svg.i{width:16px;height:16px;color:var(--mute)}.leaf .name{flex:0 1 auto;overflow:hidden;text-overflow:ellipsis}
+.count{flex:none;color:var(--mute);font-size:12px}.count ins,.count del{text-decoration:none}.count ins{color:#8fd3a3}.count del{color:#f0a099}
+.phone .leaf,.phone .change{min-height:42px}
+@container(max-width:700px){.commit{grid-template-columns:var(--graph) minmax(0,1fr) 124px}.commit .who,.commit .hash{display:none}.detail{height:auto;grid-template-columns:minmax(0,1fr) 40px}.info,.filelist{grid-column:1}.filelist{border-left:0;border-top:1px solid var(--line)}.tools{grid-column:2;grid-row:1/3}}
+@container(max-width:430px){.commit{grid-template-columns:var(--graph) minmax(0,1fr)}.commit .date{display:none}}
 .terms{height:34%;min-height:120px;border-top:1px solid var(--line);background:var(--pane)}.term{height:100%;padding:8px 4px 4px 12px}
 .qr{display:flex;gap:16px;align-items:center}.qr img{width:200px;border-radius:8px;flex:none}.qr strong{font:700 24px Consolas,monospace;letter-spacing:2px}.qr .lead{font-size:13px;overflow-wrap:anywhere}
 .recent>div{flex:1;padding:8px 10px}dialog .lead+.lead{margin-top:8px}dialog .acts+.lead{margin-top:14px;font-size:13px}

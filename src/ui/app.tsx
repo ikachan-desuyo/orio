@@ -1,7 +1,7 @@
 import { render } from 'preact'
 import type { ComponentType } from 'preact'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks'
-import { SERVICES, type AppState, type FileEntry, type Mode, type Palette, type ServiceId, type Session, type SessionMeta, type ChangedFile } from '../shared.ts'
+import { SERVICES, type AppState, type FileEntry, type Mode, type Palette, type ServiceId, type Session, type SessionMeta, type ChangedFile, type Changes } from '../shared.ts'
 import { bridge, hub, phone, shell } from './api.ts'
 import { HistoryPane } from './history.tsx'
 import { MAX_IMAGES, readImage, type Draft } from './images.ts'
@@ -95,6 +95,9 @@ function App() {
   const [shown, setShown] = useState<Shown | null>(null)
   /** コミットの履歴。ファイルを開いている間は、その下に残しておく */
   const [graph, setGraph] = useState(false)
+  const [changes, setChanges] = useState<Changes | null>(null)
+  /** 履歴と差分を、会話を隠して広く表示するか */
+  const [wide, setWide] = useState(() => localStorage.getItem('history-wide') !== 'no')
   const [width, setWidth] = useState(() => Number(localStorage.getItem('viewer')) || 46)
   const [terms, setTerms] = useState<string[]>([])
   const [termOpen, setTermOpen] = useState(false)
@@ -104,14 +107,16 @@ function App() {
   const [onList, setOnList] = useState(true)
   const [link, setLink] = useState<'ok' | 'lost' | 'unpaired'>('ok')
   const panes = useRef<HTMLDivElement>(null)
-  const place = useRef({ folder: '', session: '' })
-  place.current = { folder, session: current?.id ?? '' }
+  const place = useRef({ folder: '', session: '', covers: false })
+  place.current = { folder, session: current?.id ?? '', covers: narrow || wide }
   const input = useRef<HTMLTextAreaElement>(null)
   const picker = useRef<HTMLInputElement>(null)
   const feed = useRef<HTMLDivElement>(null)
   const stick = useRef(true)
   const wanted = useRef('')
 
+  /** 広く表示しているものを閉じて、会話を前に出す */
+  const uncover = useCallback(() => { if (place.current.covers) { setGraph(false); setShown((x) => (x?.full ? null : x)) } }, [])
   const fail = useCallback((error: unknown) => setToast(error instanceof Error ? error.message : String(error)), [])
   useEffect(() => {
     if (!toast) return
@@ -143,7 +148,7 @@ function App() {
       stick.current = true
       setNaming(false)
       setOnList(false)
-      if (matchMedia('(max-width:700px)').matches) setGraph(false)
+      uncover()
       if (place.current.folder !== meta.folder) setShown(null)
       setFolder(meta.folder)
       setCurrent(session)
@@ -195,6 +200,15 @@ function App() {
     bridge.onOpenFolder(openFolder)
     hub.state().then(async (state) => { setApp(state); await openFolder(await shell.startFolder()) }, fail)
   }, [])
+
+  // 件数を左のバーに出すので、一覧を開いていなくても調べておく
+  useEffect(() => { setChanges(null) }, [folder])
+  useEffect(() => {
+    if (!folder) return
+    let current = true
+    hub.changes(folder).catch((error: Error): Changes => ({ files: [], note: error.message })).then((x) => { if (current) setChanges(x) })
+    return () => { current = false }
+  }, [folder, version])
 
   const palette = app?.settings.palette
   useLayoutEffect(() => {
@@ -286,7 +300,7 @@ function App() {
       // ターミナルの中では、ターミナルのキー操作を優先する
       if ((event.target as Element).closest?.('.term')) return
       if (event.ctrlKey && event.key.toLowerCase() === 'k') { event.preventDefault(); setDialog('find') }
-      if (event.ctrlKey && event.key.toLowerCase() === 'n') { event.preventDefault(); wanted.current = ''; setCurrent(null) }
+      if (event.ctrlKey && event.key.toLowerCase() === 'n') { event.preventDefault(); wanted.current = ''; setCurrent(null); uncover() }
       if (event.ctrlKey && event.key.toLowerCase() === 'o') { event.preventDefault(); pick() }
     }
     const events = { paste, dragenter: enter, dragleave: leave, dragover: over, drop, keydown: press } as Record<string, any>
@@ -336,11 +350,13 @@ function App() {
       openFile(name.toLowerCase().startsWith(folder.toLowerCase().replaceAll('\\', '/') + '/') || name.toLowerCase().startsWith(folder.toLowerCase() + '\\') ? name.slice(folder.length + 1) : name, Number(line) || undefined)
     }
   }
-  const fresh = () => { wanted.current = ''; setCurrent(null); setOnList(false); setShown(null); if (narrow) setGraph(false); input.current?.focus() }
+  const fresh = () => { wanted.current = ''; setCurrent(null); setOnList(false); setShown(null); uncover(); input.current?.focus() }
   const openFile = (path: string, line?: number) => setShown({ path, mode: 'text', line })
-  const openChange = (x: ChangedFile) => setShown({ path: x.path, from: x.from, mode: 'diff' })
+  const openChange = (x: ChangedFile) => setShown({ path: x.path, from: x.from, mode: 'diff', full: true })
   const leave = () => { wanted.current = ''; setCurrent(null); setFolder(''); setShown(null); setGraph(false) }
   const toggleGraph = () => { setGraph(!graph || !!shown); setShown(null) }
+  const full = !narrow && wide && (graph || !!shown?.full)
+  const turnWide = () => { localStorage.setItem('history-wide', wide ? 'no' : 'yes'); setWide(!wide) }
   const drag = (event: PointerEvent) => {
     const bar = event.currentTarget as HTMLElement
     bar.setPointerCapture(event.pointerId)
@@ -381,7 +397,7 @@ function App() {
           <nav class="rail">
             <button aria-pressed={tab === 'work'} onClick={() => setTab('work')}><Icon name="work" />作業</button>
             <button aria-pressed={tab === 'files'} onClick={() => setTab('files')}><Icon name="files" />ファイル</button>
-            <button aria-pressed={tab === 'changes'} onClick={() => setTab('changes')}><Icon name="changes" />変更</button>
+            <button aria-pressed={tab === 'changes'} onClick={() => setTab('changes')}><Icon name="changes" />変更{!!changes?.files.length && <span class="num" aria-label={`${changes.files.length}個`}>{changes.files.length > 99 ? '99+' : changes.files.length}</span>}</button>
             <button aria-pressed={graph} onClick={toggleGraph}><Icon name="history" />履歴</button>
             {!phone && <><button class="end" title="Ctrl+J" aria-pressed={termOpen} onClick={toggleTerm}><Icon name="term" /><small>ターミナル</small></button>
               <button onClick={() => setDialog('phone')}><Icon name="phone" />スマホ</button></>}
@@ -402,10 +418,10 @@ function App() {
                 ))}
                 {!mine.length && <p class="empty">このフォルダーでの作業はまだありません。</p>}
               </div>
-            </> : tab === 'files' ? <div class="scroll"><Files key={folder} folder={folder} version={version} onOpen={openFile} onInsert={(x) => { insert(x); setOnList(false) }} /></div>
-              : <div class="scroll"><ChangeList folder={folder} version={version} active={shown?.mode === 'diff' && !shown.commit ? shown.path : ''} onOpen={openChange} /></div>}
+            </> : tab === 'files' ? <div class="scroll"><Files key={folder} folder={folder} version={version} onOpen={openFile} onInsert={(x) => { uncover(); insert(x); setOnList(false) }} /></div>
+              : <div class="scroll"><ChangeList data={changes} active={shown?.mode === 'diff' && !shown.commit ? shown.path : ''} onOpen={openChange} /></div>}
           </aside>
-          <div class="work"><div class="panes" ref={panes}>
+          <div class="work"><div class={`panes ${full ? 'full' : ''}`} ref={panes}>
           <main class="main">
             {(current || narrow) && (
               <div class="head">
@@ -456,8 +472,8 @@ function App() {
           {(shown || graph) && <>
             {!narrow && <div class="grip" onPointerDown={drag} />}
             <div class="side" style={narrow ? undefined : { width: `${width}%` }}>
-              {graph && <div class="under" hidden={!!shown}><HistoryPane key={folder} folder={folder} version={version} active={shown?.commit ? `${shown.commit}:${shown.path}` : ''} onOpen={(x, commit) => setShown({ path: x.path, from: x.from, mode: 'diff', commit })} onClose={() => setGraph(false)} /></div>}
-              {shown && <Viewer folder={folder} shown={shown} version={version} onMode={(mode) => setShown({ ...shown, mode })} onClose={() => setShown(null)} onEditor={(file) => editor(file)} />}</div>
+              {graph && <div class="under" hidden={!!shown}><HistoryPane key={folder} folder={folder} version={version} wide={narrow ? null : wide} onWide={turnWide} onOpen={(x, commit) => setShown({ path: x.path, from: x.from, mode: 'diff', commit, full: true })} onClose={() => setGraph(false)} /></div>}
+              {shown && <Viewer wide={!narrow && (graph || shown.full) ? wide : null} onWide={turnWide} folder={folder} shown={shown} version={version} onMode={(mode) => setShown({ ...shown, mode })} onClose={() => setShown(null)} onEditor={(file) => editor(file)} />}</div>
           </>}
           </div>
           {Pane && <div class="terms" hidden={!termOpen}>{terms.map((x) => <Pane.view key={x} folder={x} palette={palette} visible={termOpen && x === folder} onError={fail} />)}</div>}

@@ -65,7 +65,9 @@ export interface Changes { files: ChangedFile[]; note: string }
 export interface CommitRef { name: string; kind: 'branch' | 'remote' | 'tag' | 'head'; current: boolean }
 export interface Commit { hash: string; parents: string[]; author: string; at: number; refs: CommitRef[]; subject: string }
 export interface History { commits: Commit[]; more: boolean; note: string }
-export interface CommitDetail { message: string; files: ChangedFile[]; note: string }
+/** added と removed は行数。文字のファイルでなければ null */
+export interface CommitFile extends ChangedFile { added: number | null; removed: number | null }
+export interface CommitDetail { message: string; authorEmail: string; committer: string; committerEmail: string; files: CommitFile[]; note: string }
 export interface FileDiff { before: string; after: string; note: string }
 export interface PhoneDevice { id: string; name: string; createdAt: number; lastSeen: number }
 export interface PhoneState { enabled: boolean; url: string; problem: string; devices: PhoneDevice[] }

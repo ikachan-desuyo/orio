@@ -72,7 +72,7 @@ function parseRefs(text: string): CommitRef[] {
     if (name === 'HEAD') return [{ name, kind: 'head', current: true }]
     if (name.startsWith('refs/heads/')) return [{ name: name.slice(11), kind: 'branch', current }]
     if (name.startsWith('refs/tags/')) return [{ name: name.slice(10), kind: 'tag', current }]
-    if (name.startsWith('refs/remotes/') && !name.endsWith('/HEAD')) return [{ name: name.slice(13), kind: 'remote', current }]
+    if (name.startsWith('refs/remotes/')) return [{ name: name.slice(13), kind: 'remote', current }]
     return []
   })
 }
@@ -98,17 +98,27 @@ function checkHash(hash: string) { if (typeof hash !== 'string' || !/^([0-9a-f]{
 /** コミットの説明と、開いているフォルダーの中で変わったファイル */
 export async function commit(folder: string, hash: string): Promise<CommitDetail> {
   checkHash(hash)
-  const [parents = '', message = ''] = (await git(folder, ['-c', 'log.showSignature=false', 'log', '-1', '--format=%P%x00%B', hash, '--'])).toString().split('\0')
+  const [parents = '', authorEmail = '', committer = '', committerEmail = '', message = ''] = (await git(folder, ['-c', 'log.showSignature=false', 'log', '-1', '--format=%P%x00%ae%x00%cn%x00%ce%x00%B', hash, '--'])).toString().split('\0')
   const parent = parents.split(' ')[0]
-  const parts = (await git(folder, ['diff-tree', '-r', '-z', '-M', '--name-status', '--no-commit-id', '--relative', ...(parent ? [parent, hash] : ['--root', hash]), '--'])).toString().split('\0')
+  const compare = async (form: string) => (await git(folder, ['diff-tree', '-r', '-z', '-M', form, '--no-commit-id', '--relative', ...(parent ? [parent, hash] : ['--root', hash]), '--'])).toString().split('\0')
+  const [parts, numbers] = await Promise.all([compare('--name-status'), compare('--numstat')])
+  const lines = new Map<string, { added: number | null; removed: number | null }>()
+  for (let i = 0; i < numbers.length - 1; i++) {
+    const [added = '', removed = '', ...name] = numbers[i]!.split('\t')
+    const count = (text: string) => (text === '-' ? null : Number(text))
+    // 改名のときは名前が空で、続けて前の名前と新しい名前が来る
+    const file = name.join('\t') || numbers[(i += 2)]!
+    lines.set(file, { added: count(added), removed: count(removed) })
+  }
   const files: CommitDetail['files'] = []
   for (let i = 0; i < parts.length - 1;) {
     const code = parts[i++]![0]!
     const from = code === 'R' || code === 'C' ? parts[i++]! : undefined
-    files.push({ path: parts[i++]!, from, state: code === 'A' || code === 'C' ? 'added' : code === 'D' ? 'deleted' : code === 'R' ? 'renamed' : 'changed' })
+    const name = parts[i++]!
+    files.push({ path: name, from, ...(lines.get(name) ?? { added: null, removed: null }), state: code === 'A' || code === 'C' ? 'added' : code === 'D' ? 'deleted' : code === 'R' ? 'renamed' : 'changed' })
   }
   return {
-    message: message.trim(), files: files.slice(0, MAX_CHANGES),
+    message: message.trim(), authorEmail, committer, committerEmail, files: files.slice(0, MAX_CHANGES),
     note: files.length > MAX_CHANGES ? `${files.length}個のうち、${MAX_CHANGES}個を表示しています。` : files.length ? '' : 'このフォルダーの中で変わったファイルはありません。',
   }
 }

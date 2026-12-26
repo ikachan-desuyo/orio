@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { after, test } from 'node:test'
-import { childEnv, ClaudeAdapter, CodexAdapter, commandRisk, Hub, isInside, layout, PhoneServer, readableCommand, stripMark } from '../dist/core.mjs'
+import { childEnv, ClaudeAdapter, CodexAdapter, commandRisk, Hub, isInside, layout, PhoneServer, readableCommand, stripMark, tree } from '../dist/core.mjs'
 
 const temp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'orio-test-')))
 const hubs = []
@@ -316,6 +316,14 @@ test('履歴の線: 枝分かれと合流', () => {
   assert.deepEqual(layout([{ hash: 'x', parents: [] }, { hash: 'y', parents: [] }]).map((x) => x.at), [0, 0])
 })
 
+test('履歴の線: コミット前の変更と、フォルダーごとのまとめ', () => {
+  const rows = layout([{ hash: '*', parents: ['b'] }, { hash: 'b', parents: ['a'] }, { hash: 'a', parents: [] }])
+  assert.deepEqual(rows.map((x) => [x.at, x.color]), [[0, -1], [0, 0], [0, 0]])
+  assert.deepEqual(rows[1].edges.map((x) => [x.part, x.color]), [['top', -1], ['bottom', 0]])
+  const show = (nodes) => nodes.map((x) => (x.file ? x.name : [x.name, show(x.children)]))
+  assert.deepEqual(show(tree(['z.txt', 'src/core/b.ts', 'src/core/a.ts', 'test/x/1.txt', 'test/y.txt'].map((path) => ({ path })))), [['src / core', ['a.ts', 'b.ts']], ['test', [['x', ['1.txt']], 'y.txt']], 'z.txt'])
+})
+
 test('履歴: ブランチ、合流、改名、最初のコミット、フォルダーの外', async () => {
   const { hub, folder, root } = setup('history')
   const { execFileSync } = await import('node:child_process')
@@ -348,6 +356,8 @@ test('履歴: ブランチ、合流、改名、最初のコミット、フォル
   assert.deepEqual(first.files.map((x) => [x.path, x.state]), [['旧.txt', 'added']])
   assert.deepEqual(add.files.map((x) => [x.path, x.state]), [['b.txt', 'added']])
   for (const x of [merge, rename]) assert.deepEqual(x.files.map((f) => [f.path, f.from, f.state]), [['新.txt', '旧.txt', 'renamed']])
+  assert.deepEqual([first, add, rename].map((x) => [x.files[0].added, x.files[0].removed]), [[5, 0], [1, 0], [0, 0]])
+  assert.deepEqual([first.authorEmail, first.committer, first.committerEmail], ['t@example.com', '作者', 't@example.com'])
   // 今の内容ではなく、そのコミットの内容を比べる
   write('work/b.txt', '今')
   assert.deepEqual(await hub.diff(folder, 'b.txt', undefined, commits[1].hash), { before: '', after: 'b\n', note: '' })
