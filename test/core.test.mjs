@@ -432,8 +432,8 @@ test('スマホ: 登録、断るべき呼び出し、知らせ、登録の取り
     assert.equal((await post('/api/call', { method: 'state', args: [] }, { Cookie, Origin: 'https://pc.example.ts.net' })).status, 403)
     assert.equal((await post('/api/call', { method: 'state', args: [] }, { Cookie, Origin: server.publicOrigin })).status, 200)
     for (const method of ['close', 'forgetFolder', 'constructor', 'listen']) assert.equal((await call(method)).ok, false, method)
-    assert.match((await call('openFolder', root)).error, /最近開いた/)
-    assert.match((await call('createSession', root, 'codex', 'ask')).error, /最近開いた/)
+    assert.match((await call('openFolder', path.join(root, 'data'))).error, /スマホからは開けません/)
+    assert.match((await call('createSession', root, 'codex', 'ask')).error, /先にフォルダー/)
     assert.equal(hub.state().settings.recent.length, 1)
 
     const stream = await fetch(at + '/api/events', { headers: { Cookie } })
@@ -450,6 +450,41 @@ test('スマホ: 登録、断るべき呼び出し、知らせ、登録の取り
     await reading
     assert.equal((await post('/api/call', { method: 'state', args: [] }, { Cookie })).status, 401)
   } finally { await server.stop() }
+})
+
+test('スマホ: フォルダーを選ぶ、新しく作る、開けない場所を断る', async () => {
+  const { hub, folder, root } = setup('phone-folders')
+  const server = new PhoneServer(path.join(root, 'data'), hub, path.resolve('dist/ui'), 18773)
+  const home = path.join(root, 'home'), code = path.join(root, 'code'), before = process.env.USERPROFILE
+  for (const x of ['.ssh', 'AppData/Roaming', 'Documents']) fs.mkdirSync(path.join(home, x), { recursive: true })
+  for (const x of ['b10', 'b2', '.secret', 'node_modules']) fs.mkdirSync(path.join(code, x), { recursive: true })
+  fs.writeFileSync(path.join(code, 'file.txt'), '')
+  fs.symlinkSync(path.join(home, '.ssh'), path.join(code, 'link'), 'junction')
+  process.env.USERPROFILE = home
+  const call = (...args) => server.call(args[0], args.slice(1))
+  try {
+    hub.openFolder(folder)
+    const start = await call('browse', '')
+    assert.deepEqual(start.folders.slice(0, 2).map((x) => x.path), [root, home])
+    assert.ok(start.folders.some((x) => /^[A-Z]:\\$/.test(x.path)))
+    const inside = await call('browse', code)
+    assert.deepEqual([inside.folders.map((x) => x.name), inside.parent, inside.problem], [['b2', 'b10'], root, ''])
+    const mine = await call('browse', home)
+    assert.deepEqual(mine.folders.map((x) => x.name), ['Documents'])
+    assert.match(mine.problem, /ユーザーのフォルダー全体/)
+    for (const x of [path.join(home, '.ssh'), path.join(home, 'AppData', 'Roaming'), path.join(root, 'data'), path.join(code, 'link'), process.env.SystemRoot, '\\\\host\\share', '//host/share', 'relative', '', path.join(root, 'none'), path.parse(root).root, home, path.join(code, 'file.txt'), null]) {
+      await assert.rejects(call('openFolder', x), undefined, String(x))
+    }
+    for (const x of [path.join(home, '.ssh'), process.env.SystemRoot, '\\\\host\\share', path.join(code, 'link')]) await assert.rejects(call('browse', x), undefined, x)
+    for (const x of ['', '..', 'a/b', 'a\\b', '.git', 'x.', 'CON', 'nul.txt', 'a:b', 'b2']) await assert.rejects(call('makeFolder', code, x), undefined, x)
+    await assert.rejects(call('makeFolder', path.join(home, '.ssh'), 'x'))
+    const made = await call('makeFolder', code, ' 新しい企画 ')
+    assert.equal(made, path.join(code, '新しい企画'))
+    assert.equal(await call('openFolder', made), made)
+    assert.equal(hub.state().settings.recent[0], made)
+    assert.equal((await call('createSession', made, 'codex', 'plan')).folder, made)
+    assert.equal(await call('openFolder', path.join(code, 'b2')), path.join(code, 'b2'))
+  } finally { process.env.USERPROFILE = before }
 })
 
 test('スマホ: 許可待ちの一覧と、許可待ちの通知', async () => {

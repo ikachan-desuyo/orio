@@ -142,6 +142,8 @@ export interface TrustSettings {
 export interface Settings { palette: Palette; service: ServiceId; mode: Mode; recent: string[]; models: Partial<Record<ServiceId, ModelChoice>>; draw: DrawSettings; trust: TrustSettings }
 export interface ServiceState { id: ServiceId; label: string; found: boolean; hint: string }
 export interface AppState { settings: Settings; services: ServiceState[]; works: Work[]; sessions: SessionMeta[] }
+/** フォルダーを選ぶ画面の1階層。problem は、そのフォルダーを開けない理由 */
+export interface Places { path: string; parent: string; problem: string; folders: { name: string; path: string }[]; more: boolean }
 export interface FileEntry { name: string; path: string; dir: boolean }
 export type FileView = { kind: 'text'; text: string; stamp: string; /** 編集できない理由。空なら編集できる */ locked: string } | { kind: 'image'; url: string } | { kind: 'none'; note: string }
 export interface ChangedFile { path: string; from?: string; state: 'added' | 'changed' | 'deleted' | 'renamed' | 'conflict' }
@@ -206,6 +208,10 @@ export type HubEvent =
 export interface HubApi {
   state(): AppState
   openFolder(path: string): string
+  /** PCの中のフォルダーをたどる。空なら、選び始める場所の一覧 */
+  browse(folder: string): Promise<Places>
+  /** 新しいフォルダーを作り、場所を返す */
+  makeFolder(parent: string, name: string): Promise<string>
   forgetFolder(path: string): void
   listFiles(folder: string, relative: string): Promise<FileEntry[]>
   /** フォルダーの中のファイルの名前をすべて返す。Gitで無視しているものは除く */

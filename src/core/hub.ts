@@ -10,6 +10,7 @@ import { DESK, Desk } from './desk.ts'
 import { DRAW_DEFAULTS, ENGINES, Painter } from './draw.ts'
 import { allFiles, changes, commit, createFile, diff, gitDir, HIDDEN, history, locate, readFile, renameFile, saveNew, search, writeFile } from './files.ts'
 import { act, touchesFiles } from './git.ts'
+import { browse, checkPlace, makeFolder } from './places.ts'
 import { fileRisk, isInside } from './risk.ts'
 import { Store } from './store.ts'
 import { findTool } from './tools.ts'
@@ -185,6 +186,11 @@ export class Hub implements HubApi {
     this.#updateSettings({ recent: [full, ...this.#store.settings.recent.filter((x) => x !== full)].slice(0, 12) })
     return full
   }
+
+  browse(folder: string) { return browse(folder, this.#store.settings.recent, this.#root) }
+  makeFolder(parent: string, name: string) { return makeFolder(parent, name, this.#root) }
+  /** スマホから新しい場所を開くとき。開けない場所なら断る */
+  checkPlace(folder: unknown) { return checkPlace(folder, this.#root) }
 
   /** 変更の件数を尋ねたフォルダーは、画面が見ているので、変わったら知らせる */
   #watch(folder: string) {
@@ -813,7 +819,7 @@ export class Hub implements HubApi {
 
 /** 画面から呼んでよいものの一覧。ここに無い名前は受け付けない */
 export const HUB_METHODS = [
-  'state', 'openFolder', 'forgetFolder', 'listFiles', 'allFiles', 'search', 'readFile', 'writeFile', 'createFile', 'renameFile', 'git', 'changes', 'diff', 'history', 'commit', 'setSettings', 'setTrust', 'clearTrust', 'createSession', 'getSession', 'setMode', 'rename',
+  'state', 'openFolder', 'browse', 'makeFolder', 'forgetFolder', 'listFiles', 'allFiles', 'search', 'readFile', 'writeFile', 'createFile', 'renameFile', 'git', 'changes', 'diff', 'history', 'commit', 'setSettings', 'setTrust', 'clearTrust', 'createSession', 'getSession', 'setMode', 'rename',
   'pin', 'renameWork', 'deleteWork',
   'deleteSession', 'send', 'approvePlan', 'resolveApproval', 'answerQuestion', 'stop', 'image', 'pendingApprovals',
   'models', 'limits', 'createTeam', 'setVeniceKey', 'setModel', 'pass', 'deliver', 'dropInbox', 'stopWork',

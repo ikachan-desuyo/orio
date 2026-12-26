@@ -14,9 +14,9 @@ const PAIR_MINUTES = 10
 const LETTERS = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'
 const TYPES: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.webmanifest': 'application/manifest+json' }
 
-/** スマホから呼べるもの。ターミナル、ファイルの編集、Gitの操作、新しい場所を開くことは、PCの前だけに限る */
+/** スマホから呼べるもの。ターミナル、ファイルの編集、Gitの操作は、PCの前だけに限る */
 const ALLOWED = new Set([
-  'state', 'openFolder', 'listFiles', 'allFiles', 'search', 'readFile', 'changes', 'diff', 'history', 'commit', 'setSettings', 'createSession', 'getSession', 'setMode', 'rename', 'pin', 'renameWork', 'deleteWork',
+  'state', 'openFolder', 'browse', 'makeFolder', 'listFiles', 'allFiles', 'search', 'readFile', 'changes', 'diff', 'history', 'commit', 'setSettings', 'createSession', 'getSession', 'setMode', 'rename', 'pin', 'renameWork', 'deleteWork',
   'deleteSession', 'send', 'approvePlan', 'resolveApproval', 'pendingApprovals', 'answerQuestion', 'stop', 'image', 'models', 'limits', 'drawState', 'draw', 'cancelDraw', 'createTeam', 'setModel', 'pass', 'deliver', 'dropInbox', 'stopWork',
   // 任せる範囲は、広げるのはPCの前だけにし、スマホからは解除だけができる
   'clearTrust',
@@ -180,8 +180,10 @@ export class PhoneServer {
 
   async call(method: unknown, args: unknown): Promise<unknown> {
     if (typeof method !== 'string' || !ALLOWED.has(method) || !Array.isArray(args)) throw new Error('スマホからはできない操作です。')
-    if ((method === 'openFolder' || method === 'createSession' || method === 'createTeam') && !this.hub.state().settings.recent.includes(args[0])) {
-      throw new Error('スマホからは、最近開いたフォルダーだけを開けます。')
+    // 初めてのフォルダーも開けるが、鍵や設定の置き場、Windowsの中、ドライブ全体は断る
+    if (method === 'openFolder' && !this.hub.state().settings.recent.includes(args[0])) return this.hub.openFolder(this.hub.checkPlace(args[0]))
+    if ((method === 'createSession' || method === 'createTeam') && !this.hub.state().settings.recent.includes(args[0])) {
+      throw new Error('先にフォルダーを開いてください。')
     }
     return (this.hub as unknown as Record<string, (...args: unknown[]) => unknown>)[method]!(...args)
   }

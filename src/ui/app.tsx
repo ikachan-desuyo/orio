@@ -4,6 +4,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { SERVICES, type AppState, type PendingApproval, type DrawEngine, type DrawState, type FileEntry, type Mode, type Palette, type ServiceId, type ShowRequest, type Session, type SessionMeta, type Work, type ChangedFile, type Changes } from '../shared.ts'
 import { bridge, hub, phone, shell } from './api.ts'
 import { DRAW_FORM, DrawPane, type DrawForm } from './draw.tsx'
+import { FolderPicker } from './folders.tsx'
 import { hasDraft, moveDrafts } from './drafts.ts'
 import { HistoryPane } from './history.tsx'
 import { MAX_IMAGES, readImage, type Draft } from './images.ts'
@@ -138,7 +139,7 @@ function App() {
   const [drawForm, setDrawForm] = useState<DrawForm>(DRAW_FORM)
   const [drawing, setDrawing] = useState({ busy: '', made: 0 })
   const [drafts, setDrafts] = useState<Record<string, DraftBox>>({})
-  const [dialog, setDialog] = useState<FinderKind | 'keys' | 'settings' | 'phone' | 'limits' | null>(null)
+  const [dialog, setDialog] = useState<FinderKind | 'keys' | 'settings' | 'phone' | 'limits' | 'folders' | null>(null)
   const [menu, setMenu] = useState<MenuAt | null>(null)
   /** 控えの有無は画面の外に置いてあるので、変わったら描き直す */
   const [, redraw] = useState(0)
@@ -716,7 +717,7 @@ function App() {
           <div class="hello-brand"><img src="logo.svg" alt="" /><Wordmark large /></div><h1>フォルダーを開いて始める</h1>
           <p class="lead">Codex、Claude Code、Geminiが、そのフォルダーの中で作業します。</p>
           {!phone && <><button class="go" onClick={pick}>フォルダーを開く</button><p class="lead">窓にフォルダーを落としても開けます。</p></>}
-          {phone && !app.settings.recent.length && <p class="lead">先にPCのOrioでフォルダーを開いてください。</p>}
+          {phone && <><button class="go" onClick={() => setDialog('folders')}>フォルダーを選ぶ・新しく作る</button><p class="lead">PCの中のフォルダーから選べます。</p></>}
           {app.settings.recent.length > 0 && <h2>最近開いたフォルダー</h2>}
           {app.settings.recent.map((x) => (
             <div class="recent" key={x}><button onClick={() => openFolder(x)}>{base(x)}<small>{x}</small></button><button class="icon" hidden={phone} title="一覧から外す" aria-label={`${base(x)}を一覧から外す`} onClick={() => hub.forgetFolder(x).catch(fail)}><Icon name="x" /></button></div>
@@ -841,6 +842,7 @@ function App() {
         {!phone && <><h3>キー操作</h3><button class="sub" onClick={() => setDialog('keys')}>キー操作の一覧を見る</button></>}
         {phone && <PushSettings onError={fail} />}</Dialog>}
       {dialog === 'phone' && <Dialog label="スマホ連携" onClose={() => closed('phone')}><PhoneSettings onError={fail} /></Dialog>}
+      {dialog === 'folders' && <FolderPicker onClose={() => closed('folders')} onOpen={(x) => { setDialog(null); void openFolder(x) }} />}
       {dialog === 'limits' && <LimitsDialog onClose={() => closed('limits')} />}
       {waitList && <WaitingList pending={pending} focus={waitList.focus} missed={waitList.missed} onClose={() => setWaitList(null)} onReload={() => { reloadPending()?.catch(fail) }} onError={fail}
         onOpenTask={(id) => { const x = app.sessions.find((s) => s.id === id); setWaitList(null); if (x) void openSession(x); else setToast('このタスクは、もうありません。') }} />}
