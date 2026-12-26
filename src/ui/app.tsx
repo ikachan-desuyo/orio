@@ -506,7 +506,7 @@ function App() {
   const usable = app.services.filter((x) => x.found)
   const nameOf = (x: { id: ServiceId; label: string }) => (SERVICES[x.id].metered ? `${x.label}・従量課金` : x.label)
   const free = usable.filter((x) => !SERVICES[x.id].metered)
-  const veniceReady = usable.some((x) => x.id === 'venice')
+  const veniceReady = usable.some((x) => x.id === 'venice'), veniceHint = app?.services.find((x) => x.id === 'venice')?.hint ?? ''
   const veniceKey = () => setForm({
     title: 'VeniceのAPIキー', lead: 'Veniceの「Settings → API」で「Inference Only」のキーを作り、貼り付けてください。1日の上限を付けておくと、使いすぎを防げます。キーは暗号化してこのPCに保存します。',
     warn: '使った分だけ、Veniceの料金がかかります。依頼の文章と、AIが読んだファイルの中身はVeniceに送られます。',
@@ -840,7 +840,9 @@ function App() {
         <TrustPanel trust={app.settings.trust} onError={fail} />
         {!phone && <><h3>Venice（従量課金）</h3><div class="size"><button class="sub" onClick={() => { setDialog(null); veniceKey() }}>{veniceReady ? 'APIキーを変える' : 'APIキーを登録する'}</button>{veniceReady && <button class="sub" onClick={() => { setDialog(null); dropVenice() }}>登録を消す</button>}<button class="link" onClick={() => shell.openLink('https://venice.ai/settings/api')}>キーを作るページを開く</button></div></>}
         {!phone && <><h3>キー操作</h3><button class="sub" onClick={() => setDialog('keys')}>キー操作の一覧を見る</button></>}
-        {phone && <PushSettings onError={fail} />}</Dialog>}
+        {phone && <><PushSettings onError={fail} />
+          <h3>Venice（従量課金）</h3><p>{veniceReady ? 'APIキーは登録済みです' : /キー/.test(veniceHint) ? 'APIキーは未登録です' : veniceHint}</p><p class="lead">登録や変更はPCの設定で行います。</p>
+          <h3>画像を作るソフト</h3><p class="lead">変更は、PCの「画像」の歯車から行います。</p></>}</Dialog>}
       {dialog === 'phone' && <Dialog label="スマホ連携" onClose={() => closed('phone')}><PhoneSettings onError={fail} /></Dialog>}
       {dialog === 'folders' && <FolderPicker onClose={() => closed('folders')} onOpen={(x) => { setDialog(null); void openFolder(x) }} />}
       {dialog === 'limits' && <LimitsDialog onClose={() => closed('limits')} />}
