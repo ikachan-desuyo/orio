@@ -128,7 +128,7 @@ export class CodexAdapter implements Adapter {
     else child.kill('SIGKILL')
   }
 
-  #models: Promise<(ModelInfo & { effort: string })[]> | null = null
+  #models: Promise<ModelInfo[]> | null = null
   #list() {
     return (this.#models ??= (async () => {
       await this.#start()
@@ -144,15 +144,16 @@ export class CodexAdapter implements Adapter {
     return { model: config?.model ?? undefined, effort: config?.model_reasoning_effort ?? undefined }
   }
   async models(): Promise<ModelInfo[]> {
-    const list = await this.#list(), { model } = await this.#chosen()
-    return list.map(({ effort: _, ...x }) => ({ ...x, standard: model ? x.id === model : x.standard }))
+    this.#models = null
+    const list = await this.#list(), { model, effort } = await this.#chosen()
+    return list.map((x) => { const standard = model ? x.id === model : x.standard; return { ...x, standard, effort: (standard && effort) || x.effort } })
   }
   /** 一度変えたモデルは会話に残るので、標準に戻すときも名前で指定する */
   async #pick(run: Run): Promise<{ model?: string; effort?: string }> {
     if (!run.model && !run.effort && !run.ref) return {}
     const list = await this.#list(), chosen = await this.#chosen(run.folder)
-    const model = run.model || chosen.model || list.find((x) => x.standard)?.id
-    const effort = run.effort || (!run.model && chosen.effort) || list.find((x) => x.id === model)?.effort
+    const standard = chosen.model || list.find((x) => x.standard)?.id, model = run.model || standard
+    const effort = run.effort || (model === standard && chosen.effort) || list.find((x) => x.id === model)?.effort
     return { model, effort }
   }
 

@@ -4,7 +4,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { after, test } from 'node:test'
-import { childEnv, ClaudeAdapter, CodexAdapter, commandRisk, Desk, GeminiAdapter, Hub, isInside, layout, PhoneServer, readableCommand, stripMark, tree } from '../dist/core.mjs'
+import { childEnv, ClaudeAdapter, CodexAdapter, commandRisk, Desk, GeminiAdapter, groupModels, Hub, isInside, layout, PhoneServer, readableCommand, stripMark, tree } from '../dist/core.mjs'
 
 const temp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'orio-test-')))
 const hubs = []
@@ -778,11 +778,14 @@ test('モデルと利用枠', async () => {
     async *[Symbol.asyncIterator]() { asked.push(options); yield { type: 'result' } },
   }))
   assert.deepEqual((await hub.models('codex')).map((x) => [x.id, x.standard]), [['m1', true], ['m2', false]])
-  assert.deepEqual(await hub.models('claude'), [{ id: 'opus', label: 'Opus', efforts: ['low'], standard: true }])
+  assert.deepEqual(await hub.models('claude'), [{ id: 'opus', label: 'Opus', efforts: ['low'], effort: '', standard: true }])
   const [codex, claude, gemini] = await hub.limits()
   assert.deepEqual(codex.limits, [{ label: '5時間', used: 12, resetsAt: 1000000 }, { label: '1週間', used: 3, resetsAt: null }])
   assert.deepEqual(claude.limits, [{ label: '5時間', used: 40, resetsAt: Date.parse('2026-01-01T00:00:00Z') }])
   assert.ok(gemini.note)
+
+  assert.deepEqual(groupModels('Fetching...\ng-4-high\tG 4 (High)\r\ng-4-xhigh\tG 4 (XHigh)\ng-4-medium\tG 4 (Medium)\norch\tOrch (Neon)\n'), [
+    { id: 'g-4', label: 'G 4', efforts: ['medium', 'high', 'xhigh'], effort: 'medium', standard: false }, { id: 'orch', label: 'Orch (Neon)', efforts: [], effort: '', standard: false }])
 
   hub.setSettings({ models: { codex: { model: 'm2', effort: '' } } })
   const { id, model } = hub.createSession(folder, 'codex', 'ask')

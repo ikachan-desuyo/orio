@@ -82,7 +82,7 @@ export interface SessionMeta {
   /** 返事を待っているタスク */
   askers: { id: string; careful: boolean }[]
 }
-export interface ModelInfo { id: string; label: string; efforts: string[]; /** 選ばないときに使われるもの */ standard: boolean }
+export interface ModelInfo { id: string; label: string; efforts: string[]; /** 深さを選ばないときのもの。分からなければ空 */ effort: string; /** 選ばないときに使われるもの */ standard: boolean }
 /** used は使った割合（0〜100）、resetsAt は元に戻る時刻 */
 export interface Limit { label: string; used: number; resetsAt: number | null }
 export interface ServiceLimits { service: ServiceId; limits: Limit[]; note: string }
@@ -160,7 +160,8 @@ export interface HubApi {
   history(folder: string, count: number): Promise<History>
   commit(folder: string, hash: string): Promise<CommitDetail>
   setSettings(patch: Partial<Pick<Settings, 'palette' | 'service' | 'mode' | 'models'>>): void
-  models(service: ServiceId): Promise<ModelInfo[]>
+  /** fresh なら、控えを使わずに調べ直す */
+  models(service: ServiceId, fresh?: boolean): Promise<ModelInfo[]>
   /** すべてのサービスの、利用枠の残り */
   limits(): Promise<ServiceLimits[]>
   /** work を渡さなければ、新しい作業を作ってその中に入れる */

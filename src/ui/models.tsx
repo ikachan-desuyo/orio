@@ -1,36 +1,104 @@
-import { useEffect, useState } from 'preact/hooks'
+import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks'
 import { SERVICES, type ModelInfo, type ServiceId, type ServiceLimits } from '../shared.ts'
 import { hub } from './api.ts'
 import { Dialog, Icon } from './parts.tsx'
 
 const EFFORTS: Record<string, string> = { none: 'なし', minimal: '最小', low: '低', medium: '中', high: '高', xhigh: 'より高い', max: '最大' }
 
-/** 使うモデルと、考える深さを選ぶ */
-export function ModelPicker({ service, model, effort, disabled, onChange }: { service: ServiceId; model: string; effort: string; disabled: boolean; onChange(model: string, effort: string): void }) {
+const nameOf = (effort: string) => EFFORTS[effort] ?? effort
+/** 名前から、どこのモデルかを色で示す。Geminiのツールからは、Claudeなども使える */
+const colorOf = (service: ServiceId, id: string) => SERVICES[/claude/i.test(id) ? 'claude' : /gpt/i.test(id) ? 'codex' : service].color
+
+/** 使うモデルと、考える深さを選ぶ。モデルを押すとそのまま決まり、横の一覧で深さも選べる */
+export function ModelPicker({ service, model, effort, disabled, narrow, onChange, onLimits }: {
+  service: ServiceId; model: string; effort: string; disabled: boolean; narrow: boolean; onChange(model: string, effort: string): void; onLimits(): void
+}) {
   const [found, setFound] = useState<{ service: ServiceId; list: ModelInfo[]; error: string } | null>(null)
-  const [turn, setTurn] = useState(0)
-  useEffect(() => {
-    let current = true
-    const put = (list: ModelInfo[], error = '') => { if (current) setFound({ service, list, error }) }
-    hub.models(service).then((x) => put(x), (e: Error) => put([], e.message))
-    return () => { current = false }
-  }, [service, turn])
-  const list = found?.service === service ? found.list : []
-  const error = found?.service === service ? found.error : ''
+  const [busy, setBusy] = useState(false)
+  const [open, setOpen] = useState(false)
+  /** 深さの一覧を出しているモデル。標準の行は空文字 */
+  const [side, setSide] = useState<string | null>(null)
+  const [at, setAt] = useState({ left: 0, bottom: 0, height: 0 })
+  const [sideAt, setSideAt] = useState({ left: 0, top: 0 })
+  const chip = useRef<HTMLButtonElement>(null), panel = useRef<HTMLDivElement>(null), levels = useRef<HTMLDivElement>(null)
+  const wanted = useRef(service)
+  wanted.current = service
+  const load = (fresh = false) => {
+    const put = (list: ModelInfo[], error = '') => { if (wanted.current === service) { setFound({ service, list, error }); setBusy(false) } }
+    setBusy(true)
+    hub.models(service, fresh).then((x) => put(x), (e: Error) => put([], e.message))
+  }
+  useEffect(() => { setOpen(false); load() }, [service])
+  const list = found?.service === service ? found.list : [], error = found?.service === service ? found.error : ''
   const standard = list.find((x) => x.standard)
-  const efforts = (model ? list.find((x) => x.id === model) : standard)?.efforts ?? []
+  const now = model ? list.find((x) => x.id === model) : standard
+  const rows = [{ id: '', label: '標準のモデル', note: standard?.label ?? (service === 'gemini' ? 'Antigravityで選んだもの' : ''), efforts: standard?.efforts ?? [], effort: standard?.effort ?? '' },
+    ...(model && !now && !busy ? [{ id: model, label: model, note: '', efforts: [], effort: '' }] : []), ...list.map((x) => ({ ...x, note: '' }))]
+  const choose = (id: string, level: string) => { onChange(id, level); close() }
+  const close = () => { setOpen(false); setSide(null); chip.current?.focus() }
+  const show = () => {
+    const box = chip.current!.getBoundingClientRect()
+    setAt({ left: Math.max(6, Math.min(box.left, innerWidth - 346)), bottom: innerHeight - box.top + 6, height: box.top - 14 })
+    setSide(null)
+    setOpen(true)
+    if (error) load(true)
+  }
+  useEffect(() => { if (open) (panel.current!.querySelector<HTMLElement>('[aria-checked=true]') ?? panel.current!.querySelector<HTMLElement>('[role=menuitemradio]'))?.focus() }, [open])
+  useLayoutEffect(() => {
+    if (side === null || narrow || !levels.current) return
+    const row = panel.current!.querySelector(`[data-id="${CSS.escape(side)}"]`)!.getBoundingClientRect(), box = panel.current!.getBoundingClientRect(), own = levels.current.getBoundingClientRect()
+    setSideAt({ left: box.right + own.width + 8 < innerWidth ? box.right + 2 : Math.max(4, box.left - own.width - 2), top: Math.max(6, Math.min(row.top - 5, innerHeight - own.height - 6)) })
+  }, [side, narrow])
+  const press = (e: KeyboardEvent) => {
+    const here = document.activeElement as HTMLElement, inside = levels.current?.contains(here)
+    const all = [...(inside ? levels.current! : panel.current!).querySelectorAll<HTMLElement>('[role=menuitemradio],[role=menuitem]')]
+    const n = all.indexOf(here)
+    const back = () => { const id = side; setSide(null); panel.current!.querySelector<HTMLElement>(`[data-id="${CSS.escape(id ?? '')}"]`)?.focus() }
+    if (e.key === 'ArrowDown') all[(n + 1) % all.length]?.focus()
+    else if (e.key === 'ArrowUp') all[(n - 1 + all.length) % all.length]?.focus()
+    else if (e.key === 'ArrowRight' && !inside && here.dataset.more) { setSide(here.dataset.id!); setTimeout(() => (levels.current?.querySelector<HTMLElement>('[aria-checked=true]') ?? levels.current?.querySelector<HTMLElement>('button'))?.focus()) }
+    else if (e.key === 'ArrowLeft' && inside) back()
+    else if (e.key === 'Escape') { if (inside) back(); else close() }
+    else if (e.key === 'Tab') close()
+    else return
+    e.preventDefault()
+    e.stopPropagation()
+  }
+  const sideRow = rows.find((x) => x.id === side)
+  const Levels = sideRow && <div class={`levels ${narrow ? '' : 'menu'}`} role="menu" aria-label="考える深さ" ref={levels} style={narrow ? undefined : { left: `${sideAt.left}px`, top: `${sideAt.top}px` }}>
+    <p>考える深さ</p>
+    {['', ...sideRow.efforts].map((x) => {
+      const on = model === sideRow.id && effort === x
+      return <button key={x} role="menuitemradio" aria-checked={on} onClick={() => choose(sideRow.id, x)}><span>{x ? nameOf(x) : '標準'}{!x && sideRow.effort && <small>{nameOf(sideRow.effort)}</small>}</span>{on && <Icon name="check" />}</button>
+    })}
+  </div>
+  const shown = effort || now?.effort || ''
   return <>
-    <select class="chip" aria-label="モデル" title={error ? `モデルの一覧を受け取れませんでした。${error}` : '使うモデル'} disabled={disabled} value={model}
-      onPointerDown={() => { if (error) setTurn(turn + 1) }}
-      onChange={(e) => { const next = e.currentTarget.value; onChange(next, (next ? list.find((x) => x.id === next) : standard)?.efforts.includes(effort) ? effort : '') }}>
-      <option value="">標準のモデル{standard && `（${standard.label}）`}</option>
-      {model && !list.some((x) => x.id === model) && <option value={model}>{model}</option>}
-      {list.map((x) => <option key={x.id} value={x.id}>{x.label}</option>)}
-    </select>
-    {(efforts.length > 0 || effort) && <select class="chip" aria-label="考える深さ" title="考える深さ。深いほど時間と利用枠を使います" disabled={disabled} value={effort} onChange={(e) => onChange(model, e.currentTarget.value)}>
-      <option value="">深さ: 標準</option>
-      {(efforts.includes(effort) || !effort ? efforts : [effort, ...efforts]).map((x) => <option key={x} value={x}>深さ: {EFFORTS[x] ?? x}</option>)}
-    </select>}
+    <button ref={chip} class="chip model" disabled={disabled} aria-haspopup="menu" aria-expanded={open} title="使うモデルと、考える深さを選ぶ" onClick={() => (open ? close() : show())}>
+      <i class="th" style={{ background: colorOf(service, model) }} /><span>{now?.label ?? (model || '標準のモデル')}</span>{shown && <small>{nameOf(shown)}</small>}<Icon name="down" />
+    </button>
+    {open && <div class="cover" onPointerDown={(e) => { if (e.target === e.currentTarget) close() }} onKeyDown={press}>
+      <div class="menu models" role="menu" aria-label="モデル" ref={panel} style={{ left: `${at.left}px`, bottom: `${at.bottom}px`, maxHeight: `${at.height}px` }}>
+        <div class="modelhead"><span>モデル</span><button class="icon" title="一覧を調べ直す" aria-label="一覧を調べ直す" disabled={busy} onClick={() => load(true)}><Icon name="reload" /></button></div>
+        {rows.map((x) => {
+          const on = x.id === model, level = (on && effort) || x.effort, more = x.efforts.length > 0
+          return <div key={x.id}>
+            <div class={`modelrow ${side === x.id ? 'on' : ''}`} onPointerEnter={(e) => { if (e.pointerType === 'mouse' && !narrow) setSide(more ? x.id : null) }}>
+              <button role="menuitemradio" aria-checked={on} data-id={x.id} data-more={more || undefined} onClick={() => choose(x.id, on ? effort : '')}>
+                <i class="th" style={{ background: colorOf(service, x.id) }} /><b>{x.label}</b><small>{[x.note, level && nameOf(level)].filter(Boolean).join('・')}</small>{on && <Icon name="check" />}
+              </button>
+              {more && <button class="icon" tabIndex={-1} title="考える深さを選ぶ" aria-label={`${x.label}の考える深さを選ぶ`} aria-expanded={side === x.id} onClick={() => setSide(side === x.id && narrow ? null : x.id)}><Icon name="next" /></button>}
+            </div>
+            {narrow && side === x.id && Levels}
+          </div>
+        })}
+        {busy && !list.length && <p>調べています…</p>}
+        {error && <p>一覧を受け取れませんでした。{error}</p>}
+        <hr />
+        <button class="usage" role="menuitem" onPointerEnter={() => { if (!narrow) setSide(null) }} onClick={() => { close(); onLimits() }}><Icon name="gauge" />利用枠の残りを見る</button>
+      </div>
+      {!narrow && Levels}
+    </div>}
   </>
 }
 

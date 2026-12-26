@@ -706,7 +706,7 @@ function App() {
                 {!current && app.services.map((x) => (
                   <button key={x.id} class="chip" aria-pressed={x.id === service} onClick={() => hub.setSettings({ service: x.id }).catch(fail)}><Thread id={x.id} />{x.label}</button>
                 ))}
-                {!missing && <ModelPicker service={service} model={picked.model} effort={picked.effort} disabled={running} onChange={(model, effort) => (current ? hub.setModel(current.id, model, effort) : hub.setSettings({ models: { [service]: { model, effort } } })).catch(fail)} />}
+                {!missing && <ModelPicker service={service} model={picked.model} effort={picked.effort} disabled={running} narrow={narrow} onLimits={() => setDialog('limits')} onChange={(model, effort) => (current ? hub.setModel(current.id, model, effort) : hub.setSettings({ models: { [service]: { model, effort } } })).catch(fail)} />}
                 <span class="sep" />
                 <span class="modes">{(Object.keys(MODES) as Mode[]).map((x) => (
                   <button key={x} class="chip" title={MODES[x].hint} aria-pressed={x === mode} disabled={running}

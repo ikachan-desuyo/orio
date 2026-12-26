@@ -191,7 +191,7 @@ export class ClaudeAdapter implements Adapter {
   async models(): Promise<ModelInfo[]> {
     const all = await this.#ask((x) => x.supportedModels())
     const standard = all.find((x) => x.value === 'default')?.resolvedModel
-    return all.filter((x) => x.value !== 'default').map((x) => ({ id: x.value, label: x.displayName, efforts: x.supportedEffortLevels ?? [], standard: !!standard && x.resolvedModel === standard }))
+    return all.filter((x) => x.value !== 'default').map((x) => ({ id: x.value, label: x.displayName, efforts: x.supportedEffortLevels ?? [], effort: '', standard: !!standard && x.resolvedModel === standard }))
   }
 
   async limits(): Promise<Limit[]> {

@@ -25,6 +25,25 @@ const isDraft = (call: Json) => !!(call.rawInput ?? call.args)?.ArtifactMetadata
 const isGuide = (call: Json) => /[\\/]\.gemini[\\/]antigravity[^\\/]*[\\/]mcp[\\/]orio[\\/]/.test(fileOf(call))
 const isOwn = (call: Json) => call.name === 'call_mcp_tool' && (call.rawInput ?? call.args)?.ServerName === DESK
 
+const LEVELS = ['low', 'medium', 'high', 'xhigh']
+/** 公式ツールの一覧は、同じモデルが深さごとに分かれているので、1つにまとめる */
+export function groupModels(text: string): ModelInfo[] {
+  const all = new Map<string, ModelInfo>()
+  for (const line of text.split(/\r?\n/)) {
+    const [, id, label] = /^([\w.-]+)\t(.+)$/.exec(line) ?? []
+    if (!id || !label) continue
+    const [, base = id, level] = /^(.+)-(low|medium|high|xhigh)$/.exec(id) ?? []
+    const known = all.get(base) ?? { id: base, label: level ? label.replace(/\s*\([^()]*\)\s*$/, '') : label.trim(), efforts: [], effort: '', standard: false }
+    if (level) known.efforts.push(level)
+    all.set(base, known)
+  }
+  for (const x of all.values()) {
+    x.efforts.sort((a, b) => LEVELS.indexOf(a) - LEVELS.indexOf(b))
+    x.effort = x.efforts.includes('medium') ? 'medium' : x.efforts[0] ?? ''
+  }
+  return [...all.values()]
+}
+
 function describe(folder: string, call: Json): { title: string; detail: string; risk: Risk } {
   const input: Json = call.rawInput ?? call.args ?? {}
   const own = isOwn(call) && deskCall(String(input.ToolName), input.Arguments)
@@ -50,6 +69,7 @@ export class GeminiAdapter implements Adapter {
   #children = new Set<ChildProcess>()
   /** 公式ツールの側で選ばれている、標準のモデル */
   #standard = ''
+  #list: ModelInfo[] | null = null
 
   constructor(private command = () => ({ file: findTool('gemini'), args: ['acp'] }), private patience = 4000) {}
 
@@ -163,7 +183,7 @@ export class GeminiAdapter implements Adapter {
         sink.ref(session)
       }
       if (!run.model && run.picked && !this.#standard) this.#standard = (await request('session/new', { cwd: folder, mcpServers: [] })).models?.currentModelId ?? ''
-      const model = run.model || (run.picked ? this.#standard : '')
+      const model = (run.model && await this.#variant(run.model, run.effort)) || (run.picked ? this.#standard : '')
       if (model) await request('session/set_model', { sessionId: session, modelId: model })
       await request('session/set_mode', { sessionId: session, modeId: stage === 'plan' ? 'plan' : 'default' })
       signal.throwIfAborted()
@@ -207,7 +227,13 @@ export class GeminiAdapter implements Adapter {
     })
   }
   async models(): Promise<ModelInfo[]> {
-    return (await this.#read(['models'])).split(/\r?\n/).map((x) => /^([\w.-]+)\t(.+)$/.exec(x)).filter((x) => !!x).map(([, id, label]) => ({ id: id!, label: label!.trim(), efforts: [], standard: false }))
+    return (this.#list = groupModels(await this.#read(['models'])))
+  }
+  /** 深さを付けた、公式ツールでの名前 */
+  async #variant(model: string, effort: string): Promise<string> {
+    if (effort) return `${model}-${effort}`
+    const found = (this.#list ?? await this.models()).find((x) => x.id === model)
+    return found?.effort ? `${model}-${found.effort}` : model
   }
   async limits(): Promise<Limit[]> {
     const groups: Json[] = JSON.parse(await this.#read(['usage', '--json'])).command?.data?.groups ?? []

@@ -13,6 +13,12 @@ function writeJson(file: string, value: unknown) {
 }
 const readJson = (file: string): any => { try { return JSON.parse(fs.readFileSync(file, 'utf8')) } catch { return null } }
 
+/** 前の版では、Geminiの深さがモデルの名前に付いていた */
+function splitLevel(x: { model: string; effort: string }) {
+  const found = !x.effort && /^(.+)-(low|medium|high|xhigh)$/.exec(x.model ?? '')
+  if (found) [, x.model, x.effort] = found as unknown as [string, string, string]
+}
+
 /** 履歴の置き場。1つの会話が1つのフォルダーで、貼った画像も同じ場所に入る */
 export class Store {
   readonly sessions = new Map<string, SessionMeta>()
@@ -24,10 +30,12 @@ export class Store {
   constructor(private root: string) {
     fs.mkdirSync(path.join(root, 'sessions'), { recursive: true })
     this.settings = { ...DEFAULTS, ...readJson(path.join(root, 'settings.json')) }
+    if (this.settings.models.gemini) splitLevel(this.settings.models.gemini)
     for (const id of fs.readdirSync(path.join(root, 'sessions'))) {
       const meta: SessionMeta | null = readJson(path.join(root, 'sessions', id, 'meta.json'))
       if (meta?.id !== id) continue
       // 前の版の記録に無いものを補う
+      if (meta.service === 'gemini') splitLevel(meta)
       this.sessions.set(id, { ...{ lead: false, model: '', effort: '', inbox: [], held: false, askers: [] }, ...meta })
     }
     const works: unknown = readJson(path.join(root, 'works.json'))

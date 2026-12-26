@@ -90,10 +90,10 @@ export class Hub implements HubApi {
     this.#updateSettings({ ...(palette && { palette }), ...(service && { service }), ...(mode && { mode }), ...(patch.models && { models }) })
   }
 
-  models(service: ServiceId): Promise<ModelInfo[]> {
+  models(service: ServiceId, fresh?: boolean): Promise<ModelInfo[]> {
     if (!SERVICES[service]) throw new Error('対応していないサービスです。')
     let known = this.#models.get(service)
-    if (!known || Date.now() - known.at > 600_000) {
+    if (!known || fresh || Date.now() - known.at > 600_000) {
       known = { at: Date.now(), list: this.adapters[service].models() }
       this.#models.set(service, known)
       known.list.catch(() => this.#models.delete(service))
