@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'preact/hooks'
-import { DRAW_FALLBACKS, DRAW_NUMBERS, DRAW_PRESETS, drawNumberError, type DrawNumber, type DrawRequest, type DrawSettings, type DrawState, type DrawWorkflowField } from '../shared.ts'
+import { ADETAILER_DENOISE, ADETAILER_MODELS, adetailerDenoiseError, DRAW_FALLBACKS, DRAW_NUMBERS, DRAW_PRESETS, drawNumberError, type DrawNumber, type DrawRequest, type DrawSettings, type DrawState, type DrawWorkflowField } from '../shared.ts'
 import { hub, phone } from './api.ts'
 import { Icon } from './parts.tsx'
 
 const FOLDER = 'generated_images'
 const MAX_THUMBS = 24
-export type DrawForm = { prompt: string; negative: string; count: number } & Partial<Record<DrawNumber | 'comfyModel' | 'webuiModel' | 'comfyVae' | 'webuiVae' | 'comfySampler' | 'webuiSampler' | 'comfyScheduler' | 'webuiScheduler', string>>
+export type DrawForm = { prompt: string; negative: string; count: number } & Partial<Record<DrawNumber | 'comfyModel' | 'webuiModel' | 'comfyVae' | 'webuiVae' | 'comfySampler' | 'webuiSampler' | 'comfyScheduler' | 'webuiScheduler'
+  /** 空なら既定、on か off。SD WebUIだけ */ | 'adetailer' | 'adetailerModel' | 'adetailerDenoise', string>>
 export const DRAW_FORM: DrawForm = { prompt: '', negative: '', count: 1 }
 const DEFAULT_VAE = ':default'
 
@@ -52,7 +53,12 @@ export function DrawPane({ folder, settings, form, busy, made, active, onForm, o
   const showLoras = !custom && !!state?.loras.length
   const numbers = (Object.keys(DRAW_NUMBERS) as DrawNumber[]).filter(supports)
   const value = (name: DrawNumber) => form[name] ?? String(settings[name] ?? '')
-  const errors = Object.fromEntries(numbers.map((name) => [name, name === 'seed' && value(name) === '' ? '' : drawNumberError(name, value(name) === '' ? NaN : Number(value(name)))]))
+  const errors: Record<string, string> = Object.fromEntries(numbers.map((name) => [name, name === 'seed' && value(name) === '' ? '' : drawNumberError(name, value(name) === '' ? NaN : Number(value(name)))]))
+  // 顔補正はSD WebUIだけ。既定のままなら、設定に従う
+  const faces = id === 'webui'
+  const facesOn = form.adetailer ? form.adetailer === 'on' : settings.adetailer
+  const faceDenoise = form.adetailerDenoise ?? String(settings.adetailerDenoise)
+  if (faces && facesOn) errors.adetailerDenoise = adetailerDenoiseError(faceDenoise === '' ? NaN : Number(faceDenoise))
   const canDraw = !!form.prompt.trim() && !!(engine?.folder || engine?.running) && (!custom || (!!workflow && !workflow.error)) && !Object.values(errors).some(Boolean)
   const numberInput = (name: DrawNumber) => {
     const { label, min, max, step } = DRAW_NUMBERS[name]
@@ -82,6 +88,11 @@ export function DrawPane({ folder, settings, form, busy, made, active, onForm, o
     if (!custom && form[vaeKey]) request.vae = form[vaeKey] === DEFAULT_VAE ? '' : form[vaeKey]
     if (supports('sampler_name') && form[samplerKey]) request.sampler_name = form[samplerKey]
     if (supports('scheduler') && form[schedulerKey]) request.scheduler = form[schedulerKey]
+    if (faces) {
+      if (form.adetailer) request.adetailer = form.adetailer === 'on'
+      if (facesOn && form.adetailerModel) request.adetailer_model = form.adetailerModel
+      if (facesOn && form.adetailerDenoise !== undefined) request.adetailer_denoise = Number(form.adetailerDenoise)
+    }
     setWaiting(form.count)
     try {
       for (let left = form.count; left > 0; left--) {
@@ -104,7 +115,7 @@ export function DrawPane({ folder, settings, form, busy, made, active, onForm, o
         onClick={() => onForm({ ...form, width: String(width), height: String(height) })}>{label}</button>)}</div>}
       {showSizes && <div class="draw-fields">{supports('width') && numberInput('width')}{supports('height') && numberInput('height')}</div>}
       {(['model', 'steps', 'cfg', 'sampler_name', 'scheduler', 'seed'] as const).some(supports) && <details>
-        <summary>詳細設定{(errors.steps || errors.cfg || errors.seed) && '（入力を確認）'}</summary>
+        <summary>詳細設定{(errors.steps || errors.cfg || errors.seed || errors.adetailerDenoise) && '（入力を確認）'}</summary>
         <div class="draw-fields draw-advanced">
           {supports('model') && override(modelKey, 'モデル上書き', state?.choices[id].models ?? [], settings.model)}
           {!custom && override(vaeKey, 'VAE', state?.choices[id].vaes ?? [], settings.vae || (id === 'comfy' ? 'モデル内蔵' : 'SD WebUIの設定'))}
@@ -113,7 +124,19 @@ export function DrawPane({ folder, settings, form, busy, made, active, onForm, o
           {supports('steps') && numberInput('steps')}
           {supports('cfg') && numberInput('cfg')}
           {supports('seed') && numberInput('seed')}
+          {faces && <label>顔補正（ADetailer）<select value={form.adetailer ?? ''} onChange={(e) => onForm({ ...form, adetailer: e.currentTarget.value || undefined })}>
+            <option value="">既定（{settings.adetailer ? 'オン' : 'オフ'}）</option><option value="on">オン</option><option value="off">オフ</option>
+          </select></label>}
+          {faces && facesOn && <label>ADetailerのモデル<select value={form.adetailerModel ?? ''} onChange={(e) => onForm({ ...form, adetailerModel: e.currentTarget.value || undefined })}>
+            <option value="">既定（{settings.adetailerModel}）</option>
+            {drawOptions(state?.adetailer.models ?? ADETAILER_MODELS, form.adetailerModel ?? '').map(([key, title]) => <option key={key} value={key}>{title}</option>)}
+          </select></label>}
+          {faces && facesOn && <label>{ADETAILER_DENOISE.label}<input type="number" min={ADETAILER_DENOISE.min} max={ADETAILER_DENOISE.max} step={ADETAILER_DENOISE.step} required value={faceDenoise} aria-invalid={!!errors.adetailerDenoise}
+            onInput={(e) => onForm({ ...form, adetailerDenoise: e.currentTarget.validity.badInput ? 'NaN' : e.currentTarget.value })} />
+            {errors.adetailerDenoise && <small class="draw-error">{errors.adetailerDenoise}</small>}
+          </label>}
         </div>
+        {faces && facesOn && state?.adetailer.note && <small class="draw-hint">{state.adetailer.note}</small>}
         <button class="chip" onClick={() => onForm({ prompt: form.prompt, negative: form.negative, count: form.count })}>既定値に戻す</button>
       </details>}
       <div class="drawrow">

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'preact/hooks'
 import type { PhoneState, PushState } from '../shared.ts'
 import { shell } from './api.ts'
 import { Icon } from './parts.tsx'
-import { choosePush, disablePush, enablePush, pushProblem, pushState } from './push.ts'
+import { choosePush, disablePush, enablePush, pushProblem, pushState, testPush } from './push.ts'
 import { web } from './web.ts'
 
 const HASH = /^#pair=([A-Za-z0-9]+)$/
@@ -45,19 +45,28 @@ export function PushSettings({ onError }: { onError(error: unknown): void }) {
   const [problem] = useState(pushProblem)
   useEffect(() => { pushState().then(setState, onError) }, [])
   const run = async (work: () => Promise<PushState>) => { setBusy(true); try { setState(await work()) } catch (error) { onError(error) } setBusy(false) }
+  const when = (at: number) => new Date(at).toLocaleString('ja', { dateStyle: 'short', timeStyle: 'medium' })
   return (
     <>
       <h3>スマホへの通知</h3>
-      <p class="lead">通知は外部の配信サービス（Apple、Google、Mozilla、Microsoft）を通るため、「Orioで許可待ちがあります」「Orioで作業が終わりました」「Orioで確認待ちがあります」の決まった言葉だけを送ります。タスク名や内容は、通知を押してOrioを開いてから確かめます。PCが起きていて、Orioが動いている間だけ届きます。</p>
+      <p class="lead">通知は外部の配信サービス（Apple、Google、Mozilla、Microsoft）を通るため、「Orioで許可待ちがあります」「Orioで作業が終わりました」「Orioで確認待ちがあります」（テスト通知は「Orioのテスト通知です」）の決まった言葉だけを送ります。タスク名や内容は、通知を押してOrioを開いてから確かめます。PCが起きていて、Orioが動いている間だけ届きます。</p>
       {problem && <div class="warn">{problem}</div>}
       {state && !problem && <div class="size">
         {state.on
           ? <><span>このスマホに通知します</span><button class="sub" disabled={busy} onClick={() => run(disablePush)}>通知をやめる</button></>
           : <button class="go" disabled={busy} onClick={() => run(enablePush)}>このスマホに通知する</button>}
       </div>}
+      {state && !problem && state.on && <div class="size">
+        <span>届くか確かめる</span><button class="sub" disabled={busy} onClick={() => run(testPush)}>{busy ? '送っています' : 'テスト通知を送る'}</button>
+      </div>}
+      {state && !problem && (state.last || state.lastOk) && <>
+        {state.last && !state.last.ok && <div class="warn"><b>最後の通知を送れませんでした（{when(state.last.at)}）</b>{state.last.note ?? '理由が分かりません。'}</div>}
+        <p class="lead">{state.lastOk ? `最後に配信サービスへ送れた時刻: ${when(state.lastOk)}` : 'まだ配信サービスへ送れたことがありません'}。送れていても届かないときは、スマホの通知の設定（集中モードや、Orioの通知の許可）を確かめてください。</p>
+      </>}
       {state && !problem && <>
         <label class="check"><input type="checkbox" disabled={busy} checked={state.approval} onChange={(e) => run(() => choosePush({ approval: e.currentTarget.checked }))} />許可待ち<small>AIが操作の許可を待っているとき。押すと、許可待ちの一覧が開きます。</small></label>
         <label class="check"><input type="checkbox" disabled={busy} checked={state.done} onChange={(e) => run(() => choosePush({ done: e.currentTarget.checked }))} />作業の完了と確認待ち<small>タスクの作業が終わったときと、計画や質問の確認を待ち始めたとき。押すと、そのタスクが開きます。手で止めたときや、ほかのタスクに頼まれた返事を返しただけのときは知らせません。</small></label>
+        <p class="lead">管理役のタスクから頼まれて動いたタスクは、途中で終わっても知らせず、頼んだ元のタスクが終わったときにまとめて知らせます。</p>
         {!state.on && <p class="lead">選んだものは、「このスマホに通知する」を押すと届きます。</p>}
       </>}
     </>

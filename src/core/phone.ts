@@ -4,7 +4,7 @@ import http from 'node:http'
 import path from 'node:path'
 import zlib from 'node:zlib'
 import * as webpush from 'web-push'
-import type { HubEvent, PhoneDevice, PushState } from '../shared.ts'
+import type { HubEvent, PhoneDevice, PushResult, PushState } from '../shared.ts'
 import type { Hub } from './hub.ts'
 
 // 同じPC名で動くほかのアプリとCookieが混ざらないように（Cookieはポートが違っても共有される）、Orio専用の名前にする
@@ -29,7 +29,8 @@ export interface Vapid { subject: string; publicKey: string; privateKey: string 
 export type PushSend = (target: PushTarget, payload: string, vapid: Vapid, topic?: string) => Promise<unknown>
 
 /** notifyApproval: 許可待ちを知らせる（無ければ知らせる）/ notifyDone: 完了と確認待ちを知らせる（無ければ知らせない）。前の版で登録した端末は、どちらも無い */
-interface Saved extends PhoneDevice { hash: string; push?: PushTarget; notifyApproval?: boolean; notifyDone?: boolean }
+/** lastPush: 直近に送った結果 / lastPushOk: 最後に受け取ってもらえた時刻。どちらも届け先や鍵は含めない */
+interface Saved extends PhoneDevice { hash: string; push?: PushTarget; notifyApproval?: boolean; notifyDone?: boolean; lastPush?: PushResult; lastPushOk?: number }
 const wantsApproval = (x: Saved) => x.notifyApproval !== false
 const wantsDone = (x: Saved) => x.notifyDone === true
 interface Config { enabled: boolean; devices: Saved[]; vapid?: { publicKey: string; privateKey: string } }
@@ -43,8 +44,23 @@ export const PUSH_TEXT = 'Orioで許可待ちがあります'
 /** 作業の完了と、計画・質問の確認待ちに出す言葉。こちらも、タスク名や返答の中身は送らない */
 export const DONE_TEXT = 'Orioで作業が終わりました'
 export const CHECK_TEXT = 'Orioで確認待ちがあります'
-// 配信先に渡る名乗り。このPCの名前を外に出さないよう、決まったものにする
-const SUBJECT = 'mailto:orio@example.com'
+/** 設定の「テスト通知を送る」で、押した端末にだけ出す言葉 */
+export const TEST_TEXT = 'Orioのテスト通知です'
+// 配信先に渡る名乗り。このPCの名前を外に出さないよう、Orioの公開ページにする
+const SUBJECT = 'https://ikachan-desuyo.github.io/orio/'
+
+/** 送れなかった理由を、画面に出せる短い言葉にする。届け先のURLや鍵、トークンらしいものは消す */
+export function pushFailure(error: unknown): string {
+  const x = error as { statusCode?: unknown; body?: unknown; message?: unknown } | null
+  const scrub = (text: unknown) => String(text ?? '').replace(/https?:\/\/\S+/gi, '').replace(/[A-Za-z0-9_\-+/=]{24,}/g, '…').replace(/\s+/g, ' ').trim().slice(0, 80)
+  const code = typeof x?.statusCode === 'number' ? x.statusCode : 0
+  const body = scrub(x?.body)
+  if (code) {
+    const hint = code === 400 ? '届け先か鍵が正しくありません' : code === 403 ? '配信サービスに断られました（鍵が変わった可能性があります）' : code === 404 || code === 410 ? '届け先が無くなりました' : code === 413 ? '大きすぎます' : code === 429 ? '送りすぎで待たされています' : code >= 500 ? '配信サービスの不調です' : '配信サービスが受け取りませんでした'
+    return `${code} ${hint}${body ? `（${body}）` : ''}`.slice(0, 160)
+  }
+  return scrub(x?.message) || '配信サービスにつながりませんでした'
+}
 const KEY = /^[A-Za-z0-9_-]{16,200}=*$/
 
 export function pushTarget(value: unknown): PushTarget {
@@ -82,7 +98,7 @@ export class PhoneServer {
   get enabled() { return this.#config.enabled }
   set enabled(value: boolean) { this.#config.enabled = value; this.#save() }
   get running() { return this.#server !== null }
-  get devices(): PhoneDevice[] { return this.#config.devices.map(({ hash: _, push: __, notifyApproval: ___, notifyDone: ____, ...device }) => device) }
+  get devices(): PhoneDevice[] { return this.#config.devices.map(({ hash: _, push: __, notifyApproval: ___, notifyDone: ____, lastPush: _____, lastPushOk: ______, ...device }) => device) }
   #save() {
     fs.writeFileSync(`${this.#file}.tmp`, JSON.stringify(this.#config))
     fs.renameSync(`${this.#file}.tmp`, this.#file)
@@ -171,7 +187,7 @@ export class PhoneServer {
     if (url === '/api/push') {
       const data = await this.#body(request, 4000)
       try {
-        this.#json(response, 200, { ok: true, value: this.#pushCall(device, data) })
+        this.#json(response, 200, { ok: true, value: await this.#pushCall(device, data) })
       } catch (error) {
         this.#json(response, 200, { ok: false, error: error instanceof Error ? error.message : String(error) })
       }
@@ -230,8 +246,12 @@ export class PhoneServer {
   }
 
   /** 通知を受け取るかどうかを、端末ごとに切り替える */
-  #pushCall(device: Saved, data: { do?: unknown; subscription?: unknown; approval?: unknown; done?: unknown }): PushState {
-    if (data.do === 'subscribe') {
+  async #pushCall(device: Saved, data: { do?: unknown; subscription?: unknown; approval?: unknown; done?: unknown }): Promise<PushState> {
+    if (data.do === 'test') {
+      // 押した端末にだけ、決まった言葉を1つ送り、配信サービスが受け取ったかをその場で返す
+      if (!device.push) throw new Error('このスマホの通知はまだ有効になっていません。「このスマホに通知する」を押してください。')
+      await this.#send(device, JSON.stringify({ kind: 'test', body: TEST_TEXT }), 'orio-test')
+    } else if (data.do === 'subscribe') {
       const target = pushTarget(data.subscription)
       // 同じスマホを登録し直したときに、2つ届かないようにする
       for (const x of this.#config.devices) if (x !== device && x.push?.endpoint === target.endpoint) delete x.push
@@ -246,7 +266,30 @@ export class PhoneServer {
       if (data.done !== undefined) device.notifyDone = data.done
       this.#save()
     } else if (data.do !== 'status') throw new Error('対応していない呼び出しです。')
-    return { on: !!device.push, key: this.#vapid().publicKey, approval: wantsApproval(device), done: wantsDone(device) }
+    return { on: !!device.push, key: this.#vapid().publicKey, approval: wantsApproval(device), done: wantsDone(device), last: device.lastPush, lastOk: device.lastPushOk }
+  }
+
+  /** 1台に送り、結果を端末ごとに残す。失敗しても投げない */
+  async #send(device: Saved, payload: string, topic: string): Promise<PushResult> {
+    const target = device.push
+    if (!target) return { at: Date.now(), ok: false, note: '通知が有効になっていません' }
+    // 保存したあとに書き換えられていても、正規の配信先以外には送らない
+    try { pushTarget(target) } catch { delete device.push; this.#save(); return { at: Date.now(), ok: false, note: '届け先が正しくないため、通知を解除しました' } }
+    let result: PushResult
+    try {
+      await this.sendPush(target, payload, this.#vapid(), topic)
+      result = { at: Date.now(), ok: true }
+      device.lastPushOk = result.at
+    } catch (error) {
+      const code = (error as { statusCode?: number } | null)?.statusCode
+      result = { at: Date.now(), ok: false, note: pushFailure(error) }
+      // 届け先が無くなった（スマホ側で通知をやめた、アプリを消した）
+      if ((code === 404 || code === 410) && device.push === target) delete device.push
+      else console.warn(`Orio: スマホへの通知を送れませんでした: ${result.note}`)
+    }
+    // 登録が消されていたら、残さない
+    if (this.#config.devices.includes(device)) { device.lastPush = result; this.#save() }
+    return result
   }
 
   /** 通知を送る。中身は決まった言葉と、開く先の番号だけにする */
@@ -255,16 +298,8 @@ export class PhoneServer {
     if (!this.#server) return
     const targets = this.#config.devices.filter((x) => x.push && wants(x))
     if (!targets.length) return
-    const vapid = this.#vapid()
-    for (const device of targets) {
-      const target = device.push!
-      // 保存したあとに書き換えられていても、正規の配信先以外には送らない
-      try { pushTarget(target) } catch { delete device.push; this.#save(); continue }
-      this.sendPush(target, payload, vapid, topic).catch((error: { statusCode?: number }) => {
-        // 届け先が無くなった（スマホ側で通知をやめた、アプリを消した）
-        if ((error?.statusCode === 404 || error?.statusCode === 410) && device.push === target) { delete device.push; this.#save() }
-      })
-    }
+    // 失敗は端末ごとに残し、スマホの設定で見られるようにする
+    for (const device of targets) void this.#send(device, payload, topic)
   }
 
   // ---------------------------------------------------------------- 知らせ

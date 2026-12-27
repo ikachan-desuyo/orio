@@ -54,6 +54,9 @@ export async function enablePush(): Promise<PushState> {
 /** 何を知らせるかを、この端末について変える。届け先はそのまま */
 export const choosePush = (choice: { approval?: boolean; done?: boolean }) => web.push({ choose: choice })
 
+/** この端末にだけ、決まった言葉のテスト通知を送る。結果は last に入る */
+export const testPush = () => web.push('test')
+
 export async function disablePush(): Promise<PushState> {
   const state = await web.push('unsubscribe')
   const registration = await register()

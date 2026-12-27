@@ -2,7 +2,7 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import {
-  DRAW_NUMBERS, DRAW_PRESETS, drawNumberError, type DrawEngine, type DrawNumber, type DrawRequest, type DrawSettings, type DrawSize, SERVICES, VIEWS, type ShowRequest, type ApprovalItem, type AttentionKind,type FileEntry, type GitAction, type HubApi, type HubEvent, type ImageInput, type Item, type Message, type Mode, type ModelInfo, type PlanItem,
+  adetailerDenoiseError, DRAW_NUMBERS, DRAW_PRESETS, drawNumberError, type DrawEngine, type DrawNumber, type DrawRequest, type DrawSettings, type DrawSize, SERVICES, VIEWS, type ShowRequest, type ApprovalItem, type AttentionKind,type FileEntry, type GitAction, type HubApi, type HubEvent, type ImageInput, type Item, type Message, type Mode, type ModelInfo, type PlanItem,
   type Links, type ModelChoice, pickService, type Question, type QuestionItem, type Sender, type ServiceId, type ServiceLimits, type Session, type SessionMeta, type Settings, type ThoughtItem, type ToolItem, type TrustSettings, type Work,
 } from '../shared.ts'
 import { clip, type Adapter, type Sink, type Stage } from './adapter.ts'
@@ -217,9 +217,15 @@ export class Hub implements HubApi {
       if (Object.hasOwn(DRAW_NUMBERS, key)) {
         const error = key === 'seed' && value === null ? '' : drawNumberError(key as DrawNumber, value)
         if (error) throw new Error(error)
+      } else if (key === 'adetailer') {
+        if (typeof value !== 'boolean') throw new Error('ADetailerを使うかは、オンかオフで指定してください。')
+      } else if (key === 'adetailerDenoise') {
+        const error = adetailerDenoiseError(value)
+        if (error) throw new Error(error)
       } else if (!Object.hasOwn(DRAW_DEFAULTS, key) || typeof value !== 'string') throw new Error('画像の設定が正しくありません。')
       const next = typeof value === 'string' ? value.trim() : value
       if (['comfySampler', 'comfyScheduler', 'webuiSampler', 'webuiScheduler'].includes(key) && !next) throw new Error('サンプラーとスケジューラーを選んでください。')
+      if (key === 'adetailerModel' && (!next || (next as string).length > 200)) throw new Error('ADetailerのモデルを選んでください。')
       Object.assign(draw, { [key]: next })
     }
     if (!Object.hasOwn(ENGINES, draw.engine)) throw new Error('対応していない画像生成ソフトです。')
@@ -872,7 +878,7 @@ export class Hub implements HubApi {
           if (typeof image !== 'object' || Array.isArray(image)) throw new Error('画像の設定が正しくありません。')
           const wrong = Object.keys(image).filter((x) => !Object.hasOwn(IMAGE_SETTINGS, x))
           if (wrong.length) throw new Error(`${wrong.join('、')} は、ユーザーが画像の設定から変えてください。`)
-          const { size, sampler_name, scheduler, ...patch } = image
+          const { size, sampler_name, scheduler, adetailer_model, adetailer_denoise, ...patch } = image
           if (size !== undefined && (typeof size !== 'string' || !Object.hasOwn(DRAW_PRESETS, size))) throw new Error('大きさは portrait、square、landscape のどれかにしてください。')
           const preset = size === undefined ? undefined : DRAW_PRESETS[size as DrawSize]
           if (image.quality !== undefined || image.negative !== undefined) await confirm('画像にいつも使う言葉を変える', [image.quality !== undefined && `いつも付ける言葉: ${image.quality}`, image.negative !== undefined && `いつも避ける言葉: ${image.negative}`].filter(Boolean).join('\n'))
@@ -880,6 +886,8 @@ export class Hub implements HubApi {
           this.setDraw({ ...(preset && { width: preset.width, height: preset.height }), ...patch,
             ...(sampler_name !== undefined && { [engine === 'webui' ? 'webuiSampler' : 'comfySampler']: sampler_name }),
             ...(scheduler !== undefined && { [engine === 'webui' ? 'webuiScheduler' : 'comfyScheduler']: scheduler }),
+            ...(adetailer_model !== undefined && { adetailerModel: adetailer_model }),
+            ...(adetailer_denoise !== undefined && { adetailerDenoise: adetailer_denoise }),
           })
         }
         if (palette) this.setSettings({ palette })
@@ -907,8 +915,14 @@ export class Hub implements HubApi {
     if (name === 'image_models') {
       const engine = input.engine === undefined ? this.#store.settings.draw.engine : input.engine
       if (typeof engine !== 'string' || !Object.hasOwn(ENGINES, engine)) throw new Error('対応していない画像生成ソフトです。')
-      const { models, vaes, loras } = await this.painter.state(this.#store.settings.draw, engine as DrawEngine)
-      return Object.entries({ モデル: models, VAE: vaes, LoRA: loras }).map(([title, names]) => `${title}:\n${names.map((x) => `- ${x}`).join('\n') || 'なし'}`).join('\n')
+      const { models, vaes, loras, adetailer } = await this.painter.state(this.#store.settings.draw, engine as DrawEngine)
+      const lines = Object.entries({ モデル: models, VAE: vaes, LoRA: loras }).map(([title, names]) => `${title}:\n${names.map((x) => `- ${x}`).join('\n') || 'なし'}`)
+      if (engine === 'webui') {
+        const { adetailer: on, adetailerModel, adetailerDenoise } = this.#store.settings.draw
+        const found = adetailer.installed === null ? '入っているか確かめられません' : adetailer.installed ? '入っています' : '入っていません'
+        lines.push(`ADetailer（顔補正、adetailer_model に使う名前）: ${found}。既定は${on ? `オン（${adetailerModel}、強さ ${adetailerDenoise}）` : 'オフ'}${adetailer.note ? `\n${adetailer.note}` : ''}\n${adetailer.models.map((x) => `- ${x}`).join('\n')}`)
+      }
+      return lines.join('\n')
     }
     if (name === 'generate_image') {
       if (careful) throw new Error('計画の段階なので、画像はまだ作れません。作る画像の内容を計画に書いてください。')
@@ -924,11 +938,12 @@ export class Hub implements HubApi {
         if (answer === 'no') throw new Error('ユーザーが許可しませんでした。')
         if (answer === 'session') running.drawing = true
       }
-      const { prompt, engine, negative, size, width, height, model, vae, seed, steps, cfg, sampler_name, scheduler } = input
-      const made = await this.#paint(me.folder, { prompt, engine, negative, size, width, height, model, vae, seed, steps, cfg, sampler_name, scheduler }, place, running.abort.signal)
-      const used = made.conditions, show = (value: string | number | null) => value ?? '不明'
+      const { prompt, engine, negative, size, width, height, model, vae, seed, steps, cfg, sampler_name, scheduler, adetailer, adetailer_model, adetailer_denoise } = input
+      const made = await this.#paint(me.folder, { prompt, engine, negative, size, width, height, model, vae, seed, steps, cfg, sampler_name, scheduler, adetailer, adetailer_model, adetailer_denoise }, place, running.abort.signal)
+      const used = made.conditions, show = (value: string | number | null | undefined) => value ?? '不明'
       const vaeLabel = used.vae === 'embedded' ? 'モデル内蔵' : show(used.vae)
-      return `画像を ${made.path} に保存しました。\n${ENGINES[used.engine]} | モデル ${show(used.model)} | VAE ${vaeLabel} | ${show(used.width)}×${show(used.height)} | ${show(used.sampler_name)} / ${show(used.scheduler)} | Steps ${show(used.steps)} | CFG ${show(used.cfg)} | シード ${show(used.seed)}\n表示するには ![説明](${encodeURI(made.path).replaceAll('(', '%28').replaceAll(')', '%29')}) と書くだけで足ります。中身を確かめるよう頼まれない限り、この画像を view_image などで読み込まないでください。`
+      const face = !used.adetailer ? '' : used.adetailer.enabled ? ` | ADetailer ${show(used.adetailer.model)}（強さ ${show(used.adetailer.denoise)}）` : ' | ADetailer なし'
+      return `画像を ${made.path} に保存しました。\n${ENGINES[used.engine]} | モデル ${show(used.model)} | VAE ${vaeLabel} | ${show(used.width)}×${show(used.height)} | ${show(used.sampler_name)} / ${show(used.scheduler)} | Steps ${show(used.steps)} | CFG ${show(used.cfg)} | シード ${show(used.seed)}${face}\n表示するには ![説明](${encodeURI(made.path).replaceAll('(', '%28').replaceAll(')', '%29')}) と書くだけで足ります。中身を確かめるよう頼まれない限り、この画像を view_image などで読み込まないでください。`
     }
     throw new Error('その道具はありません。')
   }

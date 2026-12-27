@@ -3,13 +3,16 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { DRAW_FALLBACKS, DRAW_NUMBERS, DRAW_PRESETS, drawNumberError, type DrawChoices, type DrawEngine, type DrawNumber, type DrawRequest, type DrawSettings, type DrawState, type DrawWorkflowField } from '../shared.ts'
+import { ADETAILER_MODELS, adetailerDenoiseError, DRAW_FALLBACKS, DRAW_NUMBERS, DRAW_PRESETS, drawNumberError, type DrawAdetailerField, type DrawChoices, type DrawEngine, type DrawNumber, type DrawRequest, type DrawSettings, type DrawState, type DrawWorkflowField } from '../shared.ts'
 import { recordDraw } from './draw-png.ts'
 import { samplerName, schedulerName } from './draw-sampling.ts'
 
 type Json = Record<string, any>
-type WorkflowValues = Required<Omit<DrawRequest, 'engine' | 'size' | 'seed'>> & { seed: number }
-type DrawConditions = { engine: DrawEngine } & { [K in keyof WorkflowValues]: WorkflowValues[K] | null }
+type WorkflowValues = Required<Omit<DrawRequest, 'engine' | 'size' | 'seed' | DrawAdetailerField>> & { seed: number }
+/** 顔補正の指定。使わないなら null */
+type Adetailer = { model: string; denoise: number } | null
+/** adetailer は、SD WebUIで作ったときだけ記録する */
+type DrawConditions = { engine: DrawEngine } & { [K in keyof WorkflowValues]: WorkflowValues[K] | null } & { adetailer?: { enabled: boolean; model?: string; denoise?: number } }
 type Generated = { data: Buffer; conditions: DrawConditions }
 const MAX_BYTES = 40 * 1024 * 1024
 const START_TIME = 300_000
@@ -21,7 +24,10 @@ export const DRAW_DEFAULTS: DrawSettings = {
   quality: 'masterpiece, best quality, very aesthetic, absurdres',
   negative: 'nsfw, worst quality, low quality, lowres, bad anatomy, bad hands, extra fingers, missing fingers, text, watermark, signature',
   workflow: '', comfyFolder: '', webuiFolder: '',
+  adetailer: false, adetailerModel: 'face_yolov8n.pt', adetailerDenoise: 0.4,
 }
+const ADETAILER_ONLY_WEBUI = 'ADetailerはSD WebUIでのみ使えます。engine を webui にするか、adetailer を外してください。'
+const ADETAILER_MISSING = 'SD WebUIにADetailerが入っていません。SD WebUIの Extensions から adetailer を入れて、起動し直してください。'
 /** 設定が空のときに探す名前と、そろっているはずのファイル */
 const NAMES: Record<DrawEngine, string[]> = { comfy: ['ComfyUI_windows_portable', 'ComfyUI_windows_portable_nvidia/ComfyUI_windows_portable'], webui: ['stable-diffusion-webui'] }
 const PARTS: Record<DrawEngine, string[]> = { comfy: ['python_embeded/python.exe', 'ComfyUI/main.py'], webui: ['venv/Scripts/python.exe', 'launch.py'] }
@@ -60,6 +66,23 @@ function checkRequest(request: DrawRequest) {
     const value = request[name]
     if (value !== undefined && (typeof value !== 'string' || value.length > 8000)) throw new Error('画像の指定が正しくありません。')
   }
+  if (request.adetailer !== undefined && typeof request.adetailer !== 'boolean') throw new Error('adetailer は true か false にしてください。')
+  const model = request.adetailer_model
+  if (model !== undefined && (typeof model !== 'string' || !model.trim() || model.length > 200)) throw new Error('ADetailerのモデルの名前が正しくありません。')
+  if (request.adetailer_denoise !== undefined) {
+    const error = adetailerDenoiseError(request.adetailer_denoise)
+    if (error) throw new Error(error)
+  }
+}
+
+/** 使う顔補正。ComfyUIで、はっきりオンと言われたときは断る */
+function pickAdetailer(id: DrawEngine, request: DrawRequest, settings: DrawSettings): Adetailer {
+  if (id !== 'webui') {
+    if (request.adetailer === true) throw new Error(ADETAILER_ONLY_WEBUI)
+    return null
+  }
+  if (!(request.adetailer ?? settings.adetailer)) return null
+  return { model: request.adetailer_model?.trim() || settings.adetailerModel || DRAW_DEFAULTS.adetailerModel, denoise: request.adetailer_denoise ?? settings.adetailerDenoise }
 }
 
 function mapWorkflowInputs(flow: Json, replace: (name: DrawWorkflowField) => string | number): Json {
@@ -138,7 +161,30 @@ export class Painter {
     const [comfy, webui] = await Promise.all([describe('comfy'), describe('webui')])
     const options = { comfy: comfy.options, webui: webui.options }
     const loras = [...new Set(this.#models(selected, settings, 'loras').flatMap((folder) => list(folder)))].map((x) => x.replace(/\.[^.]+$/, ''))
-    return { engines: [comfy.engine, webui.engine], choices: options, models: options[selected].models, vaes: options[selected].vaes, loras, workflow, busy: this.#busy }
+    const adetailer = await this.#adetailer(settings, webui.engine.running)
+    return { engines: [comfy.engine, webui.engine], choices: options, models: options[selected].models, vaes: options[selected].vaes, loras, workflow, adetailer, busy: this.#busy }
+  }
+
+  /** SD WebUIにADetailerが入っているかと、使えるモデル。起動中はAPIで、止まっていればフォルダーで確かめる */
+  async #adetailer(settings: DrawSettings, running: boolean): Promise<DrawState['adetailer']> {
+    const folder = this.#folder('webui', settings)
+    const files = folder ? list(path.join(folder, 'models', 'adetailer'), /\.(pt|pth|safetensors)$/i).map((x) => path.basename(x)) : []
+    const fallback = [...new Set([...files, ...ADETAILER_MODELS])]
+    let installed: boolean | null = null
+    if (running) installed = await this.#hasAdetailer()
+    else if (folder) {
+      try { installed = fs.readdirSync(path.join(folder, 'extensions'), { withFileTypes: true }).some((x) => x.isDirectory() && /adetailer/i.test(x.name)) } catch { installed = false }
+    }
+    const models = running && installed !== false ? await this.#apiChoices('webui', '/adetailer/v1/ad_model', (x) => x?.ad_model?.filter?.((m: unknown) => m !== 'None'), fallback) : fallback
+    const note = installed === false ? ADETAILER_MISSING : installed === null && !folder && !running ? 'SD WebUIが見つからないので、ADetailerが入っているか確かめられません。' : ''
+    return { installed, models, note }
+  }
+  /** 起動中のSD WebUIの txt2img に ADetailer があるか。分からなければ null */
+  async #hasAdetailer(): Promise<boolean | null> {
+    try {
+      const scripts = await (await this.#call('webui', '/sdapi/v1/scripts', undefined, 3000)).json() as Json
+      return Array.isArray(scripts?.txt2img) ? scripts.txt2img.some((x: unknown) => typeof x === 'string' && x.toLowerCase() === 'adetailer') : null
+    } catch { return null }
   }
 
   #say(text: string) { this.#busy = text; this.changed(this.#busy) }
@@ -247,6 +293,7 @@ export class Painter {
       signal?.throwIfAborted()
       checkRequest(request)
       const id = request.engine ?? settings.engine
+      const adetailer = pickAdetailer(id, request, settings)
       const custom = id === 'comfy' && settings.workflow ? readWorkflow(settings.workflow) : null
       const preset = request.size === undefined ? undefined : DRAW_PRESETS[request.size]
       const seed = (request.seed === undefined ? settings.seed : request.seed) ?? crypto.randomInt(1, 2 ** 32 - 1)
@@ -265,8 +312,9 @@ export class Painter {
       signal?.addEventListener('abort', stop)
       try {
         await this.#start(id, settings)
+        if (adetailer && await this.#hasAdetailer() === false) throw new Error(ADETAILER_MISSING)
         this.#say('画像を作っています')
-        const made = await (id === 'comfy' ? this.#comfy(values, settings, custom) : this.#webui(values, settings, !!request.model?.trim()))
+        const made = await (id === 'comfy' ? this.#comfy(values, settings, custom) : this.#webui(values, settings, !!request.model?.trim(), adetailer))
         if (this.#cancelled) throw new Error('画像の作成を中止しました。')
         if (made.data.length > MAX_BYTES) throw new Error('届いた画像を読み取れませんでした。')
         return { ...made, data: recordDraw(made.data, made.conditions), seed: made.conditions.seed }
@@ -339,7 +387,7 @@ export class Painter {
     throw new Error('画像の作成が時間内に終わりませんでした。')
   }
 
-  async #webui(values: WorkflowValues, settings: DrawSettings, temporaryModel: boolean): Promise<Generated> {
+  async #webui(values: WorkflowValues, settings: DrawSettings, temporaryModel: boolean, adetailer: Adetailer): Promise<Generated> {
     const { negative, width, height, seed, model, steps, cfg, sampler_name, scheduler } = values
     const prompt = join(settings.quality, values.prompt)
     const vae = path.win32.basename(values.vae)
@@ -353,6 +401,10 @@ export class Painter {
         },
         override_settings_restore_afterwards: temporaryModel || !!vae,
       } : {}),
+      // ADetailerのAPIの形: [有効か, img2imgで飛ばすか, 1つ目の補正の指定]。使わないときは送らない
+      ...(adetailer && {
+        alwayson_scripts: { ADetailer: { args: [true, false, { ad_model: adetailer.model, ad_denoising_strength: adetailer.denoise }] } },
+      }),
     }, DRAW_TIME)).json() as Json
     if (!images?.[0]) throw new Error('SD WebUIから画像が届きませんでした。')
     const data = Buffer.from(String(images[0]).split(',').at(-1)!, 'base64')
@@ -369,6 +421,13 @@ export class Painter {
       sampler_name: actual?.sampler_name ?? sampler_name,
       scheduler: actual?.extra_generation_params?.['Schedule type'] ?? actual?.scheduler ?? scheduleText?.trim() ?? scheduler,
       steps: actual?.steps ?? steps, cfg: actual?.cfg_scale ?? cfg, seed: actual?.seed ?? seed,
+      adetailer: { enabled: false },
+    }
+    if (adetailer) {
+      // ADetailerは、実際に使った値を「ADetailer model」などとして info に残す
+      const extra = actual?.extra_generation_params ?? {}
+      const given = extra['ADetailer denoising strength'], denoise = given === null || given === '' ? NaN : Number(given)
+      conditions.adetailer = { enabled: true, model: typeof extra['ADetailer model'] === 'string' ? extra['ADetailer model'] : adetailer.model, denoise: Number.isFinite(denoise) ? denoise : adetailer.denoise }
     }
     return { data, conditions }
   }

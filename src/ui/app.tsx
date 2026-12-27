@@ -2,7 +2,7 @@ import { render } from 'preact'
 import type { ComponentType } from 'preact'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks'
 import { resolveMarkdownLink } from '../file-links.mts'
-import { DRAW_NUMBERS, DRAW_PRESETS, leftOf, LOW_LEFT, pickService, SERVICES, type AppState, type ModelChoice, type PendingApproval, type DrawEngine, type DrawNumber, type DrawSize, type DrawState, type FileEntry, type Mode, type Palette, type ServiceId, type ShowRequest, type Session, type SessionMeta, type Work, type ChangedFile, type Changes } from '../shared.ts'
+import { ADETAILER_DENOISE, DRAW_NUMBERS, DRAW_PRESETS, leftOf, LOW_LEFT, pickService, SERVICES, type AppState, type ModelChoice, type PendingApproval, type DrawEngine, type DrawNumber, type DrawSize, type DrawState, type FileEntry, type Mode, type Palette, type ServiceId, type ShowRequest, type Session, type SessionMeta, type Work, type ChangedFile, type Changes } from '../shared.ts'
 import { bridge, hub, phone, shell } from './api.ts'
 import { DRAW_FORM, drawOptions, DrawPane, type DrawForm } from './draw.tsx'
 import { FolderPicker } from './folders.tsx'
@@ -635,6 +635,9 @@ function App() {
         { id: 'comfyScheduler', type: 'dropdown', label: 'ComfyUIのスケジューラー', value: x.comfyScheduler, options: drawOptions(sampling('comfy').schedulers, x.comfyScheduler), when: (v) => v.engine === 'comfy' },
         { id: 'webuiSampler', type: 'dropdown', label: 'SD WebUIのサンプラー', value: x.webuiSampler, options: drawOptions(sampling('webui').samplers, x.webuiSampler), when: (v) => v.engine === 'webui' },
         { id: 'webuiScheduler', type: 'dropdown', label: 'SD WebUIのスケジューラー', value: x.webuiScheduler, options: drawOptions(sampling('webui').schedulers, x.webuiScheduler), when: (v) => v.engine === 'webui' },
+        { id: 'adetailer', type: 'check', label: `顔補正（ADetailer）を使う${state.adetailer.installed === false ? '（SD WebUIに入っていないようです）' : ''}`, value: x.adetailer, when: (v) => v.engine === 'webui' },
+        { id: 'adetailerModel', type: 'dropdown', label: 'ADetailerのモデル', value: x.adetailerModel, options: drawOptions(state.adetailer.models, x.adetailerModel), when: (v) => v.engine === 'webui' && v.adetailer },
+        { ...ADETAILER_DENOISE, id: 'adetailerDenoise', type: 'number', label: `ADetailerの強さ（${ADETAILER_DENOISE.min}〜${ADETAILER_DENOISE.max}）`, value: String(x.adetailerDenoise), when: (v) => v.engine === 'webui' && v.adetailer },
         { id: 'quality', type: 'text', label: 'いつも付ける言葉', value: x.quality, optional: true },
         { id: 'negative', type: 'text', label: 'いつも避ける言葉', value: x.negative, optional: true },
         { id: 'workflow', type: 'text', label: '自分のワークフロー（ComfyUIの Export (API) の場所。空なら標準）', value: x.workflow, optional: true, when: (v) => v.engine === 'comfy' },
@@ -642,7 +645,7 @@ function App() {
         { id: 'webuiFolder', type: 'text', label: `SD WebUIのフォルダー（空なら自動で探します。${place('webui')}）`, value: x.webuiFolder, optional: true },
       ], go: '保存', run: ({ preset, ...v }) => {
         const size = DRAW_PRESETS[preset as DrawSize]
-        return hub.setDraw({ ...v, width: size?.width ?? Number(v.width), height: size?.height ?? Number(v.height), steps: Number(v.steps), cfg: Number(v.cfg), seed: v.seed === '' ? null : Number(v.seed) })
+        return hub.setDraw({ ...v, width: size?.width ?? Number(v.width), height: size?.height ?? Number(v.height), steps: Number(v.steps), cfg: Number(v.cfg), seed: v.seed === '' ? null : Number(v.seed), adetailerDenoise: v.adetailerDenoise === '' ? NaN : Number(v.adetailerDenoise) })
       },
     })
   }

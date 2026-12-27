@@ -607,7 +607,7 @@ test('スマホ: 許可待ちの一覧と、許可待ちの通知', async () => 
       assert.equal(data.body, 'Orioで許可待ちがあります')
       assert.ok(!/秘密|rm -rf|gemini/i.test(x.payload))
       assert.ok(list.some((p) => data.open === `${p.session.id}/${p.item.id}`))
-      assert.match(x.vapid.subject, /^mailto:/)
+      assert.equal(x.vapid.subject, 'https://ikachan-desuyo.github.io/orio/')
     }
     // PCで先に答えたら、スマホからの返事は断られ、一覧からも消える
     const first = list.find((x) => x.session.id === a.id)
@@ -1564,7 +1564,10 @@ test('画像: generate_imageの既定値、VAE、エンジン切替、表記変�
   assert.deepEqual([webui[0].sampler_name, webui[0].scheduler], ['DPM++ 2M', 'SGM Uniform'])
   assert.deepEqual(metadata('web.png'), {
     engine: 'webui', model: 'selected', vae: webVae, width: 896, height: 1152, sampler_name: 'DPM++ 2M', scheduler: 'SGM Uniform', steps: 25, cfg: 6.75, seed: 0, prompt: finalPrompt, negative: '文字',
+    adetailer: { enabled: false },
   })
+  // 顔補正を使わないときは、ADetailerの指定を送らない
+  assert.ok(!('alwayson_scripts' in webui[0]))
 
   await use('generate_image', { prompt, path: 'web-embedded.png', engine: 'webui', vae: '' })
   assert.ok(!('sd_vae' in webui[1].override_settings))
@@ -1584,6 +1587,133 @@ test('画像: generate_imageの既定値、VAE、エンジン切替、表記変�
   assert.equal(metadata('comfy-embedded.png').vae, 'embedded')
   // 空白や丸括弧を含む名前でも、そのまま書けるMarkdownを返す
   assert.match(await use('generate_image', { prompt, path: 'a b (1).png' }), /!\[説明\]\(a%20b%20%281%29\.png\)/)
+})
+
+test('画像: SD WebUIのADetailer（顔補正）の送信、記録、ComfyUIでの断り、古い設定と不正値', async (t) => {
+  const sent = [], comfy = []
+  let scripts = ['adetailer', 'dynamic prompts']
+  const server = await serve(t, async (request, response) => {
+    const json = (value, status = 200) => { response.statusCode = status; response.setHeader('content-type', 'application/json'); response.end(JSON.stringify(value)) }
+    let body = ''
+    for await (const part of request) body += part
+    switch (request.url.split('?')[0]) {
+      case '/sdapi/v1/scripts': return json({ txt2img: scripts, img2img: scripts })
+      case '/adetailer/v1/ad_model': return json({ ad_model: ['None', 'face_yolov8n.pt', 'person_yolov8s-seg.pt'] })
+      case '/prompt': comfy.push(JSON.parse(body).prompt); return json({ prompt_id: 'p' })
+      case '/history/p': return json({ p: { status: { completed: true }, outputs: { 9: { images: [{ filename: 'a.png' }] } } } })
+      case '/view': return response.end(Buffer.from(PNG, 'base64'))
+      case '/sdapi/v1/txt2img': {
+        const x = JSON.parse(body)
+        sent.push(x)
+        const face = x.alwayson_scripts?.ADetailer?.args?.[2]
+        const info = { seed: x.seed, ...(face && { extra_generation_params: { 'ADetailer model': face.ad_model, 'ADetailer denoising strength': face.ad_denoising_strength } }) }
+        return json({ images: [PNG], info: JSON.stringify(info) })
+      }
+      default: return json({})
+    }
+  })
+  const url = `http://127.0.0.1:${server.address().port}`
+  const { hub, folder, root, make } = setup('draw-adetailer', null, new Painter(path.join(temp, 'draw-adetailer', 'log'), { comfy: url, webui: url }, []))
+  const comfyFolder = path.join(root, 'ComfyUI_windows_portable')
+  for (const file of [path.join(comfyFolder, 'python_embeded/python.exe'), path.join(comfyFolder, 'ComfyUI/main.py'), path.join(comfyFolder, 'ComfyUI/models/checkpoints/m.safetensors')]) {
+    fs.mkdirSync(path.dirname(file), { recursive: true })
+    fs.writeFileSync(file, '', 'utf8')
+  }
+
+  // 古い設定（ADetailerの項目なし）は既定値で読み、壊れた値は既定値に戻す
+  const data = path.join(root, 'data', 'settings.json')
+  const saved = fs.existsSync(data) ? JSON.parse(fs.readFileSync(data, 'utf8')) : {}
+  fs.writeFileSync(data, JSON.stringify({ ...saved, draw: { engine: 'webui', steps: 20, comfyFolder } }), 'utf8')
+  let loaded = make().state().settings.draw
+  assert.deepEqual([loaded.adetailer, loaded.adetailerModel, loaded.adetailerDenoise, loaded.steps], [false, 'face_yolov8n.pt', 0.4, 20])
+  fs.writeFileSync(data, JSON.stringify({ ...saved, draw: { engine: 'webui', comfyFolder, adetailer: 'yes', adetailerModel: '  ', adetailerDenoise: 3 } }), 'utf8')
+  loaded = make().state().settings.draw
+  assert.deepEqual([loaded.adetailer, loaded.adetailerModel, loaded.adetailerDenoise], [false, 'face_yolov8n.pt', 0.4])
+  const reloaded = make()
+
+  // 設定の検証
+  assert.throws(() => reloaded.setDraw({ adetailerDenoise: 0 }), /ADetailerの強さは 0.05〜1/)
+  assert.throws(() => reloaded.setDraw({ adetailerDenoise: Number.NaN }), /ADetailerの強さ/)
+  assert.throws(() => reloaded.setDraw({ adetailer: 'on' }), /オンかオフ/)
+  assert.throws(() => reloaded.setDraw({ adetailerModel: ' ' }), /ADetailerのモデルを選んで/)
+  reloaded.setDraw({ adetailer: true, adetailerModel: ' face_yolov8s.pt ', adetailerDenoise: 0.35 })
+  assert.deepEqual([reloaded.state().settings.draw.adetailerModel, reloaded.state().settings.draw.adetailerDenoise], ['face_yolov8s.pt', 0.35])
+
+  // 起動中のSD WebUIでは、APIで導入とモデルを確かめる
+  const state = await reloaded.drawState()
+  assert.deepEqual(state.adetailer, { installed: true, models: ['face_yolov8n.pt', 'person_yolov8s-seg.pt'], note: '' })
+
+  const painter = new Painter(path.join(temp, 'draw-adetailer', 'log2'), { comfy: url, webui: url }, [])
+  const settings = reloaded.state().settings.draw
+  const metadata = (made) => { const file = path.join(folder, `ad-${sent.length}-${comfy.length}.png`); fs.writeFileSync(file, made.data); return readDrawMetadata(file) }
+  // 既定でオンなら、公式の alwayson_scripts の形で送り、PNGに記録する
+  let made = await painter.draw({ prompt: 'girl' }, settings)
+  assert.deepEqual(sent[0].alwayson_scripts, { ADetailer: { args: [true, false, { ad_model: 'face_yolov8s.pt', ad_denoising_strength: 0.35 }] } })
+  assert.deepEqual(made.conditions.adetailer, { enabled: true, model: 'face_yolov8s.pt', denoise: 0.35 })
+  assert.deepEqual(metadata(made).adetailer, { enabled: true, model: 'face_yolov8s.pt', denoise: 0.35 })
+  // 生成ごとの上書き
+  made = await painter.draw({ prompt: 'girl', adetailer_model: 'hand_yolov8n.pt', adetailer_denoise: 0.6 }, settings)
+  assert.deepEqual(sent[1].alwayson_scripts.ADetailer.args[2], { ad_model: 'hand_yolov8n.pt', ad_denoising_strength: 0.6 })
+  // オフなら送らず、オフと記録する
+  made = await painter.draw({ prompt: 'girl', adetailer: false }, settings)
+  assert.ok(!('alwayson_scripts' in sent[2]))
+  assert.deepEqual(metadata(made).adetailer, { enabled: false })
+  // 不正値は送る前に断る
+  await assert.rejects(painter.draw({ prompt: 'girl', adetailer_denoise: 1.5 }, settings), /ADetailerの強さは 0.05〜1/)
+  await assert.rejects(painter.draw({ prompt: 'girl', adetailer: 'on' }, settings), /true か false/)
+  await assert.rejects(painter.draw({ prompt: 'girl', adetailer_model: '' }, settings), /モデルの名前/)
+  assert.equal(sent.length, 3)
+
+  // ComfyUIで、はっきりオンと言われたときだけ断る。既定のオンは影響しない
+  await assert.rejects(painter.draw({ prompt: 'girl', engine: 'comfy', adetailer: true }, settings), /ADetailerはSD WebUIでのみ使えます/)
+  assert.equal(comfy.length, 0)
+  made = await painter.draw({ prompt: 'girl', engine: 'comfy' }, settings)
+  assert.equal(comfy.length, 1)
+  assert.ok(!('adetailer' in made.conditions))
+
+  // ADetailerが入っていないSD WebUIには、送る前に分かりやすく断る
+  scripts = ['dynamic prompts']
+  await assert.rejects(painter.draw({ prompt: 'girl' }, settings), /ADetailerが入っていません/)
+  assert.equal(sent.length, 3)
+  assert.equal((await reloaded.drawState()).adetailer.installed, false)
+  scripts = ['adetailer']
+
+  // AIの道具: change_settings と generate_image、image_models
+  reloaded.openFolder(folder)
+  const { id } = reloaded.createSession(folder, 'codex', 'ask')
+  const use = async (name, input) => {
+    await reloaded.send(id, `道具:${name} ${JSON.stringify(input)}`)
+    if (name === 'generate_image') {
+      const item = await until(() => reloaded.getSession(id).items.find((x) => x.type === 'approval' && x.status === 'waiting'))
+      reloaded.resolveApproval(id, item.id, 'once')
+    }
+    return (await settled(reloaded, id)).items.at(-1).text
+  }
+  assert.match(await use('change_settings', { image: { adetailer: false, adetailer_model: 'face_yolov8n.pt', adetailer_denoise: 0.5 } }), /設定を変えました/)
+  assert.deepEqual([reloaded.state().settings.draw.adetailer, reloaded.state().settings.draw.adetailerDenoise], [false, 0.5])
+  assert.match(await use('image_models', { engine: 'webui' }), /ADetailer（顔補正.*入っています。既定はオフ\n- face_yolov8n\.pt\n- person_yolov8s-seg\.pt/)
+  assert.match(await use('generate_image', { prompt: 'girl', path: 'ad-on.png', adetailer: true, adetailer_denoise: 0.25 }), /SD WebUI.*\| ADetailer face_yolov8n\.pt（強さ 0\.25）\n/)
+  assert.deepEqual(sent.at(-1).alwayson_scripts.ADetailer.args, [true, false, { ad_model: 'face_yolov8n.pt', ad_denoising_strength: 0.25 }])
+  assert.deepEqual(readDrawMetadata(path.join(folder, 'ad-on.png')).adetailer, { enabled: true, model: 'face_yolov8n.pt', denoise: 0.25 })
+  assert.match(await use('generate_image', { prompt: 'girl', path: 'ad-off.png' }), /\| ADetailer なし\n/)
+  assert.match(await use('generate_image', { prompt: 'girl', path: 'ad-comfy.png', engine: 'comfy', adetailer: true }), /ADetailerはSD WebUIでのみ使えます/)
+})
+
+test('画像: 止まっているSD WebUIのADetailerは、フォルダーで確かめる', async () => {
+  const { hub, root } = setup('draw-adetailer-folder')
+  const webuiFolder = path.join(root, 'stable-diffusion-webui')
+  for (const file of [path.join(webuiFolder, 'venv/Scripts/python.exe'), path.join(webuiFolder, 'launch.py'), path.join(webuiFolder, 'models/adetailer/my_face.pt')]) {
+    fs.mkdirSync(path.dirname(file), { recursive: true })
+    fs.writeFileSync(file, '', 'utf8')
+  }
+  hub.setDraw({ webuiFolder })
+  let state = await hub.drawState()
+  assert.equal(state.adetailer.installed, false)
+  assert.match(state.adetailer.note, /ADetailerが入っていません/)
+  assert.deepEqual(state.adetailer.models, ['my_face.pt', 'face_yolov8n.pt', 'face_yolov8s.pt', 'hand_yolov8n.pt', 'mediapipe_face_full'])
+  fs.mkdirSync(path.join(webuiFolder, 'extensions', 'adetailer'), { recursive: true })
+  state = await hub.drawState()
+  assert.deepEqual([state.adetailer.installed, state.adetailer.note], [true, ''])
 })
 
 // ---------------------------------------------------------------- 任せる範囲

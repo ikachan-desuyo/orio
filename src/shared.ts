@@ -137,6 +137,14 @@ export function drawNumberError(name: DrawNumber, value: unknown): string {
   if (typeof value === 'number' && Number.isFinite(value) && value >= min && value <= max && (step === 'any' || value % step === 0)) return ''
   return `${label}は ${min}〜${max}${step === 8 ? ' の8の倍数' : step === 1 ? ' の整数' : ''}にしてください。`
 }
+/** SD WebUIの顔補正（ADetailer）の、再描画の強さ */
+export const ADETAILER_DENOISE = { label: 'ADetailerの強さ', min: 0.05, max: 1, step: 'any' } as const
+export function adetailerDenoiseError(value: unknown): string {
+  const { label, min, max } = ADETAILER_DENOISE
+  return typeof value === 'number' && Number.isFinite(value) && value >= min && value <= max ? '' : `${label}は ${min}〜${max} にしてください。`
+}
+/** モデルの一覧を取れないときに出す、代表的なもの */
+export const ADETAILER_MODELS = ['face_yolov8n.pt', 'face_yolov8s.pt', 'hand_yolov8n.pt', 'mediapipe_face_full']
 export interface DrawSettings {
   engine: DrawEngine; /** 空なら自動 */ model: string; vae: string; steps: number; cfg: number
   width: number; height: number; /** null なら毎回ランダム */ seed: number | null
@@ -145,12 +153,16 @@ export interface DrawSettings {
   quality: string; negative: string
   /** 自分のワークフロー（ComfyUIの Export (API)）。空なら標準のもの */
   workflow: string; /** ソフトのフォルダー。空なら自動で探す */ comfyFolder: string; webuiFolder: string
+  /** SD WebUIで、顔補正（ADetailer）を使うか。モデルと、再描画の強さ */
+  adetailer: boolean; adetailerModel: string; adetailerDenoise: number
 }
 export interface DrawRequest {
   prompt: string; engine?: DrawEngine; negative?: string; size?: DrawSize; width?: number; height?: number
   model?: string; /** 空文字でソフトの既定VAE */ vae?: string; seed?: number | null; steps?: number; cfg?: number; sampler_name?: string; scheduler?: string
+  /** 省略すると画像の設定に従う。SD WebUIだけ */ adetailer?: boolean; adetailer_model?: string; adetailer_denoise?: number
 }
-export type DrawWorkflowField = Exclude<keyof DrawRequest, 'engine' | 'size' | 'vae'>
+export type DrawAdetailerField = 'adetailer' | 'adetailer_model' | 'adetailer_denoise'
+export type DrawWorkflowField = Exclude<keyof DrawRequest, 'engine' | 'size' | 'vae' | DrawAdetailerField>
 export interface DrawChoices { models: string[]; vaes: string[]; samplers: string[]; schedulers: string[] }
 export const DRAW_FALLBACKS = {
   comfy: { samplers: ['euler_ancestral', 'euler', 'dpmpp_2m', 'dpmpp_2m_sde', 'heun', 'ddim'], schedulers: ['normal', 'karras', 'exponential', 'simple', 'sgm_uniform'] },
@@ -160,6 +172,8 @@ export interface DrawState {
   engines: { id: DrawEngine; label: string; folder: string; running: boolean; ours: boolean }[]
   models: string[]; vaes: string[]; loras: string[]; choices: Record<DrawEngine, DrawChoices>
   workflow: { path: string; fields: DrawWorkflowField[]; error?: string } | null
+  /** SD WebUIのADetailer。installed は、確かめられなければ null。note は使えないときの案内 */
+  adetailer: { installed: boolean | null; models: string[]; note: string }
   /** 今していること。空なら何もしていない */ busy: string
 }
 export type ModelChoice = { model: string; effort: string }
@@ -310,7 +324,13 @@ export interface PushState {
   approval: boolean
   /** 作業の完了と、計画・質問の確認待ちを知らせる（前の版で登録した端末は、知らせない） */
   done: boolean
+  /** 直近に配信サービスへ送った結果。届け先のURLや鍵は含めない */
+  last?: PushResult
+  /** 最後に配信サービスが受け取った時刻 */
+  lastOk?: number
 }
+/** 配信サービスへ1回送った結果。note は状態の番号と、応答の短い抜粋だけ */
+export interface PushResult { at: number; ok: boolean; note?: string }
 export interface PhoneState { enabled: boolean; url: string; problem: string; devices: PhoneDevice[] }
 export interface ImageInput { mime: string; data: string }
 

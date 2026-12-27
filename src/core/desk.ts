@@ -1,7 +1,7 @@
 import crypto from 'node:crypto'
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { DRAW_NUMBERS, SERVICES, VIEWS, type DrawNumber } from '../shared.ts'
+import { ADETAILER_DENOISE, DRAW_NUMBERS, SERVICES, VIEWS, type DrawNumber } from '../shared.ts'
 
 type Json = Record<string, any>
 /** AIのツールに渡す、Orioの道具の場所 */
@@ -19,11 +19,17 @@ const sampling = {
   sampler_name: text('サンプラー名。ComfyUIとSD WebUIで共通する候補は、どちらの表記でも指定できる'),
   scheduler: text('スケジューラー名。ComfyUIとSD WebUIで共通する候補は、どちらの表記でも指定できる'),
 }
+const { min: adMin, max: adMax } = ADETAILER_DENOISE
+const adetailer = {
+  adetailer: { type: 'boolean', description: 'SD WebUIの顔補正（ADetailer）を使うか。ComfyUIでは使えない' },
+  adetailer_model: text('ADetailerのモデル。image_models で分かる名前（例: face_yolov8n.pt）'),
+  adetailer_denoise: { type: 'number', minimum: adMin, maximum: adMax, description: `ADetailerで描き直す強さ（${adMin}〜${adMax}）` },
+}
 export const IMAGE_SETTINGS = {
   engine: drawEngine, model: text('image_models で分かる名前。空なら自動'), vae: text('image_models で分かるVAE名。空ならソフトの既定VAE'),
   size: drawSize, width: drawNumber('width', '既定の幅'), height: drawNumber('height', '既定の高さ'), seed: drawSeed,
   steps: drawNumber('steps', 'ステップ数'), cfg: drawNumber('cfg', '指示への忠実さ'), ...sampling,
-  quality: text('いつも付ける言葉'), negative: text('いつも避ける言葉'),
+  quality: text('いつも付ける言葉'), negative: text('いつも避ける言葉'), ...adetailer,
 }
 const SERVICE_IDS = Object.keys(SERVICES)
 const TASK = text('list_tasks で分かるタスクの番号')
@@ -44,7 +50,7 @@ const TOOLS = [
   { name: 'usage_limits', title: '利用枠の残りを見る', description: 'すべてのAIの、利用枠の残りと残高を返します。', inputSchema: { type: 'object', properties: {} }, annotations: { readOnlyHint: true } },
 ]
 const DRAW_TOOLS = [
-  { name: 'image_models', title: '画像のモデルを見る', description: 'このPCの中で画像を作るときに使える、モデル・VAE・LoRAの一覧を返します。', inputSchema: { type: 'object', properties: { engine: drawEngine } }, annotations: { readOnlyHint: true } },
+  { name: 'image_models', title: '画像のモデルを見る', description: 'このPCの中で画像を作るときに使える、モデル・VAE・LoRAの一覧を返します。SD WebUIでは、ADetailer（顔補正）のモデルも返します。', inputSchema: { type: 'object', properties: { engine: drawEngine } }, annotations: { readOnlyHint: true } },
   { name: 'generate_image', title: '画像を作る', description: 'このPCの中のStable Diffusionで画像を1枚作り、開いているフォルダーにPNGで保存して、場所と生成条件を返します。省略した条件には画像の設定の既定値を使います。画像をチャットに表示するには、返された相対パスを使って ![画像の説明](generated_images/foo.png) の形で返してください。パスの空白や丸括弧などはURLエンコードしてください。表示するために画像を読み込み直す必要はありません。画像の中身を確かめるよう頼まれない限り、作った画像を view_image やファイルの読み取りで読み込まないでください（送るデータが大きくなり、接続先によっては会話が続けられなくなります）。料金はかかりません。初回は起動に1〜2分かかります。モデルはイラスト向けのSDXLで、文字を描くのは苦手です。', inputSchema: { type: 'object', properties: {
     prompt: text('描きたいもの。英語のDanbooruタグをコンマで区切って書く（例: no humans, scenery, mountain, lake, sunrise）。画質の言葉は自動で付く。LoRAは <lora:名前:強さ>'),
     engine: drawEngine, negative: text('いつも避ける言葉に追加するもの'), size: drawSize,
@@ -52,6 +58,8 @@ const DRAW_TOOLS = [
     path: text('保存する場所。フォルダーからの相対で、.png で終える。省略すると generated_images の中'), model: text('image_models で分かるモデルの名前。省略できる'),
     vae: text('image_models で分かるVAE名。省略すると画像の設定、空ならソフトの既定VAE'), seed: drawSeed,
     steps: IMAGE_SETTINGS.steps, cfg: IMAGE_SETTINGS.cfg, ...sampling,
+    adetailer: { ...adetailer.adetailer, description: 'SD WebUIの顔補正（ADetailer）を使うか。省略すると画像の設定に従う。ComfyUIでは true にできない' },
+    adetailer_model: adetailer.adetailer_model, adetailer_denoise: adetailer.adetailer_denoise,
   }, required: ['prompt'] }, annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false } },
 ]
 export const DESK = 'orio'

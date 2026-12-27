@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { DRAW_DEFAULTS, ENGINES } from './draw.ts'
 import { loadTrust, TRUST_DEFAULTS } from './trust.ts'
-import { DRAW_NUMBERS, drawNumberError, type DrawNumber, type DrawSettings, type Item, type Session, type SessionMeta, type Settings, type Work } from '../shared.ts'
+import { adetailerDenoiseError, DRAW_NUMBERS, drawNumberError, type DrawNumber, type DrawSettings, type Item, type Session, type SessionMeta, type Settings, type Work } from '../shared.ts'
 
 const DEFAULTS: Settings = { palette: 'shinryoku', service: 'claude', mode: 'plan', recent: [], models: {}, draw: DRAW_DEFAULTS, trust: TRUST_DEFAULTS, autoService: false, autoModel: false, notifyPc: true }
 const EXTENSIONS: Record<string, string> = { 'image/png': '.png', 'image/jpeg': '.jpg', 'image/gif': '.gif', 'image/webp': '.webp' }
@@ -50,6 +50,10 @@ export class Store {
     for (const name of ['comfySampler', 'comfyScheduler', 'webuiSampler', 'webuiScheduler'] as const) {
       loaded[name] = (typeof loaded[name] === 'string' && loaded[name].trim()) || DRAW_DEFAULTS[name]
     }
+    // 前の版の設定には無い。顔補正は、使わない形で始める
+    loaded.adetailer = loaded.adetailer === true
+    loaded.adetailerModel = (typeof loaded.adetailerModel === 'string' && loaded.adetailerModel.trim().slice(0, 200)) || DRAW_DEFAULTS.adetailerModel
+    if (adetailerDenoiseError(loaded.adetailerDenoise)) loaded.adetailerDenoise = DRAW_DEFAULTS.adetailerDenoise
     // 前の版の設定には無いので、任せない形で始める
     this.settings.trust = loadTrust(this.settings.trust)
     // 前の版の設定には無い。窓を見ていないときだけ出るので、知らせる形で始める

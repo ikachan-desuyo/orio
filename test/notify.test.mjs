@@ -5,7 +5,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { after, test } from 'node:test'
-import { CHECK_TEXT, CodexAdapter, DONE_TEXT, GeminiAdapter, Hub, Painter, pcNotice, PhoneServer, PUSH_TEXT, shouldNotifyPc } from '../dist/core.mjs'
+import { CHECK_TEXT, CodexAdapter, DONE_TEXT, GeminiAdapter, Hub, Painter, pcNotice, PhoneServer, PUSH_TEXT, pushFailure, shouldNotifyPc, TEST_TEXT } from '../dist/core.mjs'
 
 const temp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'orio-notify-')))
 const hubs = []
@@ -209,4 +209,102 @@ test('スマホの通知: 完了の通知は選んだ端末にだけ、決まっ
     await pause()
     assert.deepEqual(sent, [])
   } finally { await server.stop() }
+})
+
+test('スマホの通知: 失敗の理由は短く、届け先や鍵を含めない', () => {
+  assert.equal(pushFailure(Object.assign(new Error('x'), { statusCode: 403, body: '{"reason":"BadJwtToken"}' })), '403 配信サービスに断られました（鍵が変わった可能性があります）（{"reason":"BadJwtToken"}）')
+  const leaked = pushFailure(Object.assign(new Error('x'), { statusCode: 400, body: `bad https://web.push.apple.com/${'Q'.repeat(60)} token ${'k'.repeat(40)}` }))
+  assert.match(leaked, /^400 /)
+  assert.ok(!/apple\.com|QQQQ|kkkk/.test(leaked), leaked)
+  assert.ok(pushFailure(Object.assign(new Error('x'), { statusCode: 500, body: 'z'.repeat(500) })).length <= 160)
+  assert.equal(pushFailure(new Error('connect ETIMEDOUT')), 'connect ETIMEDOUT')
+  assert.equal(pushFailure(null), '配信サービスにつながりませんでした')
+})
+
+test('スマホの通知: テスト通知と、送れなかったときの記録', async () => {
+  const token = crypto.randomBytes(32).toString('base64url')
+  const endpoint = 'https://web.push.apple.com/test-endpoint-abc'
+  const keys = { p256dh: 'B' + 'x'.repeat(86), auth: 'a'.repeat(22) }
+  const { hub, folder, root } = setup('push-test', (data) => fs.writeFileSync(path.join(data, 'phone.json'), JSON.stringify({
+    enabled: true,
+    devices: [{ id: 'd1', name: 'iPhone', createdAt: 1, lastSeen: 1, hash: crypto.createHash('sha256').update(token).digest('hex'), push: { endpoint, keys }, notifyDone: true }],
+  })))
+  const sent = []
+  let fail = null
+  const server = new PhoneServer(path.join(root, 'data'), hub, path.resolve('dist/ui'), 18782, async (target, payload, vapid, topic) => {
+    sent.push({ target, payload: JSON.parse(payload), raw: payload, topic, vapid })
+    if (fail) throw fail
+  })
+  server.publicOrigin = 'https://pc.example.ts.net:8443'
+  await server.start()
+  const saved = () => JSON.parse(fs.readFileSync(path.join(root, 'data', 'phone.json'), 'utf8')).devices[0]
+  try {
+    const post = (body) => fetch('http://127.0.0.1:18782/api/push', { method: 'POST', headers: { 'X-Orio': '1', Cookie: `orio_device=${token}` }, body: JSON.stringify(body) }).then((x) => x.json())
+    // 成功: 押した端末にだけ、決まった言葉を送り、その場で結果を返す
+    const ok = await post({ do: 'test' })
+    assert.equal(ok.ok, true)
+    assert.equal(sent.length, 1)
+    assert.deepEqual(sent[0].payload, { kind: 'test', body: TEST_TEXT })
+    assert.equal(TEST_TEXT, 'Orioのテスト通知です')
+    assert.equal(sent[0].topic, 'orio-test')
+    assert.equal(sent[0].vapid.subject, 'https://ikachan-desuyo.github.io/orio/')
+    assert.equal(ok.value.on, true)
+    assert.equal(ok.value.last.ok, true)
+    assert.equal(ok.value.lastOk, ok.value.last.at)
+    const firstOk = ok.value.lastOk
+    // 記録は画面に出すだけ。端末の一覧には出さない
+    assert.deepEqual(Object.keys(server.devices[0]).sort(), ['createdAt', 'id', 'lastSeen', 'name'])
+
+    // 失敗（400・403）: 理由を返し、記録し、届け先はそのまま
+    for (const code of [400, 403]) {
+      fail = Object.assign(new Error('Received unexpected response code'), { statusCode: code, body: `{"reason":"Bad"} ${endpoint}`, endpoint })
+      const bad = await post({ do: 'test' })
+      assert.equal(bad.ok, true)
+      assert.equal(bad.value.on, true)
+      assert.equal(bad.value.last.ok, false)
+      assert.match(bad.value.last.note, new RegExp(`^${code} `))
+      assert.ok(!bad.value.last.note.includes('apple.com') && !JSON.stringify(bad.value).includes(endpoint))
+      // 最後に送れた時刻は残る
+      assert.equal(bad.value.lastOk, firstOk)
+      assert.equal(saved().lastPush.ok, false)
+      assert.equal((await post({ do: 'status' })).value.last.note, bad.value.last.note)
+    }
+
+    // 普段の通知の失敗も、握りつぶさずに記録する
+    sent.length = 0
+    fail = Object.assign(new Error('x'), { statusCode: 403, body: 'forbidden' })
+    const a = hub.createSession(folder, 'gemini', 'ask')
+    await hub.send(a.id, 'こんにちは')
+    await until(() => sent.length === 1)
+    await until(async () => (await post({ do: 'status' })).value.last.note === '403 配信サービスに断られました（鍵が変わった可能性があります）（forbidden）')
+    assert.equal(sent[0].payload.kind, 'done')
+
+    // 404・410: 届け先を消す（今までどおり）
+    for (const code of [404, 410]) {
+      fail = null
+      if (!saved().push) await post({ do: 'subscribe', subscription: { endpoint, keys } })
+      fail = Object.assign(new Error('gone'), { statusCode: code })
+      const gone = await post({ do: 'test' })
+      assert.equal(gone.ok, true)
+      assert.equal(gone.value.on, false)
+      assert.match(gone.value.last.note, new RegExp(`^${code} 届け先が無くなりました`))
+      assert.equal(saved().push, undefined)
+    }
+    // 通知が有効でない端末には送らない
+    sent.length = 0
+    const off = await post({ do: 'test' })
+    assert.equal(off.ok, false)
+    assert.match(off.error, /有効になっていません/)
+    assert.deepEqual(sent, [])
+  } finally { await server.stop() }
+})
+
+test('スマホの通知: 通知を出す仕組みは、決まった言葉と、毎回別の tag を使う', () => {
+  const sw = fs.readFileSync(path.resolve('src/ui/sw.js'), 'utf8')
+  assert.match(sw, /test: 'Orioのテスト通知です'/)
+  assert.ok(sw.includes(`approval: '${PUSH_TEXT}'`) && sw.includes(`done: '${DONE_TEXT}'`) && sw.includes(`check: '${CHECK_TEXT}'`))
+  // 決まった tag で上書きすると、iPhoneで2回目からバナーや音が出ないことがある
+  assert.ok(!/tag = kind === 'approval' \? 'orio-approval'/.test(sw))
+  assert.match(sw, /const tag = `orio-\$\{kind\}-\$\{Date\.now\(\)\}/)
+  assert.ok(!/renotify/.test(sw))
 })

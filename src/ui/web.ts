@@ -7,7 +7,8 @@ export const web: Bridge & {
   pair(code: string): Promise<void>
   /** このスマホへの通知を調べる・切り替える */
   /** choose は、何を知らせるか（許可待ち、作業の完了と確認待ち）を、この端末について変える */
-  push(action: 'status' | 'unsubscribe' | { subscribe: PushSubscriptionJSON } | { choose: { approval?: boolean; done?: boolean } }): Promise<PushState>
+  /** test は、この端末にだけテスト通知を送り、配信サービスが受け取ったかを last に入れて返す */
+  push(action: 'status' | 'unsubscribe' | 'test' | { subscribe: PushSubscriptionJSON } | { choose: { approval?: boolean; done?: boolean } }): Promise<PushState>
 } = (() => {
   const events = new Set<(event: HubEvent) => void>()
   const states = new Set<(state: 'ok' | 'lost' | 'unpaired') => void>()
