@@ -1,6 +1,6 @@
 {
   "name": "orio",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "description": "複数のAIサービスを1つの画面で使うためのWindowsアプリ",
   "author": "ikachan-desuyo",
