@@ -7,6 +7,7 @@ const sandboxes = []
 let desk = null
 const picks = []
 let later = ''
+let instructions = ''
 /** 「道具:名前 {引数}」と書かれていたら、Orioの受け口を本当に呼ぶ */
 async function useDesk(text) {
   const replies = []
@@ -23,7 +24,7 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
   if (method === 'model/list') out({ id, result: { data: [{ model: 'm1', displayName: 'M1', isDefault: true, defaultReasoningEffort: 'low', supportedReasoningEfforts: [{ reasoningEffort: 'low' }, { reasoningEffort: 'high' }] }, { model: 'm2', displayName: 'M2', isDefault: false, defaultReasoningEffort: 'high', supportedReasoningEfforts: [] }, { model: 'm3', hidden: true, supportedReasoningEfforts: [] }], nextCursor: null } })
   if (method === 'config/read') out({ id, result: { config: process.env.FAKE_CODEX_SUMMARY ? { model_reasoning_summary: process.env.FAKE_CODEX_SUMMARY } : {} } })
   if (method === 'account/rateLimits/read') out({ id, result: { rateLimits: { primary: { usedPercent: 12, windowDurationMins: 300, resetsAt: 1000 }, secondary: { usedPercent: 3, windowDurationMins: 10080, resetsAt: null } } } })
-  if (method === 'thread/start' || method === 'thread/resume') desk = params.config?.['mcp_servers.orio'] ?? null
+  if (method === 'thread/start' || method === 'thread/resume') { desk = params.config?.['mcp_servers.orio'] ?? null; instructions = params.developerInstructions ?? '' }
   if (method === 'thread/start') out({ id, result: { thread: { id: 't1' } } })
   if (method === 'thread/resume') out({ id, result: { thread: { id: params.threadId } } })
   if (method === 'turn/interrupt' && !stubborn) { out({ id, result: {} }); end('interrupted') }
@@ -39,6 +40,9 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
     out({ id, result: { turn: { id: 'u1' } } })
     if (stubborn) return
     if (text.includes('モデルは')) return say(picks.join(' '))
+    if (text.includes('指示は')) return say(instructions)
+    // 送信サイズの上限を超えたときは、本文がHTMLのまま返ることがある
+    if (text.includes('大きすぎ')) return out({ method: 'turn/completed', params: { threadId: 't1', turn: { id: 'u1', status: 'failed', items: [], error: { message: 'unexpected status 413 Payload Too Large: <html><head><title>413 Request Entity Too Large</title></head><body>nginx</body></html>' } } } })
     // 頼まれるたびに、頼み返し続ける
     if (text.includes('頼み合い')) return void useDesk(`道具:send_to_task ${JSON.stringify({ task: /番号 (\w{8})/.exec(text)[1], message: '頼み合い' })}`)
     // 計画が了承されたら、書かれていた道具を使う

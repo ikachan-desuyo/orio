@@ -1243,6 +1243,19 @@ test('Venice: キーを確かめて登録し、使用料を出し、AIが立て�
   assert.ok(config.includes('exclude = ["VENICE_API_KEY"]') && !config.includes(key))
   await hub.send(id, '見て', [{ mime: 'image/png', data: PNG }])
   assert.match((await settled(hub, id)).items.at(-1).text, /画像を読めません/)
+  // Veniceにだけ、画像を読み込み直さないよう伝える
+  await hub.send(id, '指示は')
+  assert.match((await settled(hub, id)).items.at(-2).text, /view_image などで読み込まないで[\s\S]*!\[説明\]\(相対パス\)[\s\S]*送信サイズの上限/)
+  const plain = hub.createSession(folder, 'codex', 'ask')
+  await hub.send(plain.id, '指示は')
+  const plainText = (await settled(hub, plain.id)).items.at(-1).text
+  assert.match(plainText, /日本語で書いて/)
+  assert.doesNotMatch(plainText, /送信サイズの上限/)
+  // 送信サイズの上限を超えたときは、HTMLを見せずに案内する
+  await hub.send(id, '大きすぎ')
+  const tooLarge = (await settled(hub, id)).items.at(-1).text
+  assert.match(tooLarge, /合計サイズが大きすぎるため、Veniceが受け付けられませんでした。[\s\S]*新しいタスク/)
+  assert.doesNotMatch(tooLarge, /<html|nginx/)
 
   // 料金がかかるので、チームには入れず、AIが立てるときは確かめる
   const lead = hub.createTeam(folder, 'ask')
@@ -1531,6 +1544,8 @@ test('画像: generate_imageの既定値、VAE、エンジン切替、表記変�
   const prompt = '湖 🌲', finalPrompt = `高品質, ${prompt}`
   const result = await use('generate_image', { prompt, path: 'default.png' })
   assert.match(result, /default\.png.*\nComfyUI.*selected\.safetensors.*sdxl_vae_fp16_fix\.safetensors.*896×1152.*dpmpp_2m \/ sgm_uniform.*Steps 25.*CFG 6.75.*シード 0/)
+  // 表示はMarkdownだけで足り、読み込み直さないよう伝える
+  assert.match(result, /\n表示するには !\[説明\]\(default\.png\) と書くだけで足ります。.*view_image などで読み込まないで/)
   const flow = comfy[0], sample = flow[3].inputs
   assert.deepEqual(flow[10], { class_type: 'VAELoader', inputs: { vae_name: vae } })
   assert.deepEqual(flow[8].inputs.vae, ['10', 0])
@@ -1567,6 +1582,8 @@ test('画像: generate_imageの既定値、VAE、エンジン切替、表記変�
   assert.ok(!comfy[1][10])
   assert.deepEqual([comfy[1][5].inputs.width, comfy[1][5].inputs.height, comfy[1][3].inputs.sampler_name, comfy[1][3].inputs.scheduler], [1216, 840, 'dpm_2_ancestral', 'karras'])
   assert.equal(metadata('comfy-embedded.png').vae, 'embedded')
+  // 空白や丸括弧を含む名前でも、そのまま書けるMarkdownを返す
+  assert.match(await use('generate_image', { prompt, path: 'a b (1).png' }), /!\[説明\]\(a%20b%20%281%29\.png\)/)
 })
 
 // ---------------------------------------------------------------- 任せる範囲

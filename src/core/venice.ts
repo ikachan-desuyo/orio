@@ -14,6 +14,16 @@ const KEY_ENV = 'VENICE_API_KEY'
 /** 一覧に標準の印が無いときに使う */
 const FALLBACK = 'deepseek-v4-pro-0813'
 const CATALOG_TIME = 60 * 60_000
+/** 大きい画像を読み込むと、Veniceの送信サイズの上限に達して、その会話が続けられなくなる */
+const IMAGE_NOTE = `ユーザーに見せるためだけに、ローカルの画像ファイルを view_image などで読み込まないでください。チャットに表示するには、Markdown の ![説明](相対パス) と書くだけで足ります。大きい画像を読み込むと、Veniceの送信サイズの上限に達して、会話を続けられなくなります。画像の中身を確かめるよう頼まれたときだけ読み込んでください。`
+
+/** Veniceのエラーを、分かる言葉にする。413は本文がHTMLのことがあるので、そのまま見せない */
+export function veniceError(text: string): string {
+  if (/\b413\b|payload too large|request entity too large/i.test(text)) return '送った画像や会話の合計サイズが大きすぎるため、Veniceが受け付けられませんでした。履歴に大きい画像が残っている場合は、新しいタスクを立てて続けてください。'
+  if (/\b402\b/.test(text)) return `Veniceの残高が足りないか、キーの上限に達したため、止まりました。\n${text}`
+  if (/\b401\b/.test(text)) return `VeniceのAPIキーが使えませんでした。設定から登録し直してください。\n${text}`
+  return text
+}
 
 /** Venice（使った分だけの従量課金）。Codexの公式ツールの接続先を変えて動かす */
 export class VeniceAdapter implements Adapter {
@@ -28,7 +38,8 @@ export class VeniceAdapter implements Adapter {
         const size = (await this.#specs()).find((x) => x.id === model)?.model_spec.availableContextTokens
         return { model, modelProvider: 'venice', config: size ? { model_context_window: size } : {} }
       },
-      explain: (text) => (/\b402\b/.test(text) ? `Veniceの残高が足りないか、キーの上限に達したため、止まりました。\n${text}` : /\b401\b/.test(text) ? `VeniceのAPIキーが使えませんでした。設定から登録し直してください。\n${text}` : text),
+      explain: veniceError,
+      instructions: IMAGE_NOTE,
       spent: async (run, model, tokens) => {
         const cost = await this.#cost(model, tokens)
         run.sink.notice(cost === null ? 'Veniceの使用料: 単価が分からないため、計算できませんでした。' : `Veniceの使用料: 約 $${cost.toFixed(4)}（概算）`)

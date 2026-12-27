@@ -45,7 +45,7 @@ const TOOLS = [
 ]
 const DRAW_TOOLS = [
   { name: 'image_models', title: '画像のモデルを見る', description: 'このPCの中で画像を作るときに使える、モデル・VAE・LoRAの一覧を返します。', inputSchema: { type: 'object', properties: { engine: drawEngine } }, annotations: { readOnlyHint: true } },
-  { name: 'generate_image', title: '画像を作る', description: 'このPCの中のStable Diffusionで画像を1枚作り、開いているフォルダーにPNGで保存して、場所と生成条件を返します。省略した条件には画像の設定の既定値を使います。画像をチャットに表示するには、返された相対パスを使って ![画像の説明](generated_images/foo.png) の形で返してください。パスの空白や丸括弧などはURLエンコードしてください。料金はかかりません。初回は起動に1〜2分かかります。モデルはイラスト向けのSDXLで、文字を描くのは苦手です。', inputSchema: { type: 'object', properties: {
+  { name: 'generate_image', title: '画像を作る', description: 'このPCの中のStable Diffusionで画像を1枚作り、開いているフォルダーにPNGで保存して、場所と生成条件を返します。省略した条件には画像の設定の既定値を使います。画像をチャットに表示するには、返された相対パスを使って ![画像の説明](generated_images/foo.png) の形で返してください。パスの空白や丸括弧などはURLエンコードしてください。表示するために画像を読み込み直す必要はありません。画像の中身を確かめるよう頼まれない限り、作った画像を view_image やファイルの読み取りで読み込まないでください（送るデータが大きくなり、接続先によっては会話が続けられなくなります）。料金はかかりません。初回は起動に1〜2分かかります。モデルはイラスト向けのSDXLで、文字を描くのは苦手です。', inputSchema: { type: 'object', properties: {
     prompt: text('描きたいもの。英語のDanbooruタグをコンマで区切って書く（例: no humans, scenery, mountain, lake, sunrise）。画質の言葉は自動で付く。LoRAは <lora:名前:強さ>'),
     engine: drawEngine, negative: text('いつも避ける言葉に追加するもの'), size: drawSize,
     width: drawNumber('width', '幅。size や既定の幅を上書きする'), height: drawNumber('height', '高さ。size や既定の高さを上書きする'),

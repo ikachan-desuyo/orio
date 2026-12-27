@@ -23,6 +23,8 @@ export interface Host {
   /** 会話を始めるときに足す設定 */
   thread(model: string): Promise<Json>
   explain(text: string): string
+  /** 接続先ごとに足す、AIへの指示 */
+  instructions?: string
   /** 1回の依頼で使った量 */
   spent(run: Run, model: string, tokens: Tokens): Promise<void>
 }
@@ -214,7 +216,7 @@ export class CodexAdapter implements Adapter {
     const settings = {
       ...extra,
       cwd: run.folder,
-      developerInstructions: `${INSTRUCTIONS}\n\n${run.brief}`.trim(),
+      developerInstructions: [INSTRUCTIONS, this.host?.instructions, run.brief].filter(Boolean).join('\n\n').trim(),
       config: { ...extra?.config, ...(run.desk ? { [`mcp_servers.${DESK}`]: { url: run.desk.url, http_headers: { Authorization: run.desk.authorization }, default_tools_approval_mode: 'approve', tool_timeout_sec: 1800 } } : {}) },
       approvalPolicy: run.stage === 'plan' ? 'never' : 'on-request',
       sandbox: run.stage === 'plan' ? 'read-only' : 'workspace-write',

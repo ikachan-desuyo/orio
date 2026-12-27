@@ -928,7 +928,7 @@ export class Hub implements HubApi {
       const made = await this.#paint(me.folder, { prompt, engine, negative, size, width, height, model, vae, seed, steps, cfg, sampler_name, scheduler }, place, running.abort.signal)
       const used = made.conditions, show = (value: string | number | null) => value ?? '不明'
       const vaeLabel = used.vae === 'embedded' ? 'モデル内蔵' : show(used.vae)
-      return `画像を ${made.path} に保存しました。\n${ENGINES[used.engine]} | モデル ${show(used.model)} | VAE ${vaeLabel} | ${show(used.width)}×${show(used.height)} | ${show(used.sampler_name)} / ${show(used.scheduler)} | Steps ${show(used.steps)} | CFG ${show(used.cfg)} | シード ${show(used.seed)}`
+      return `画像を ${made.path} に保存しました。\n${ENGINES[used.engine]} | モデル ${show(used.model)} | VAE ${vaeLabel} | ${show(used.width)}×${show(used.height)} | ${show(used.sampler_name)} / ${show(used.scheduler)} | Steps ${show(used.steps)} | CFG ${show(used.cfg)} | シード ${show(used.seed)}\n表示するには ![説明](${encodeURI(made.path).replaceAll('(', '%28').replaceAll(')', '%29')}) と書くだけで足ります。中身を確かめるよう頼まれない限り、この画像を view_image などで読み込まないでください。`
     }
     throw new Error('その道具はありません。')
   }
