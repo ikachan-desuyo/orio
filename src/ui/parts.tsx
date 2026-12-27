@@ -9,6 +9,7 @@ import { SERVICES, type SessionMeta, type UserItem } from '../shared.ts'
 import type { ApprovalItem, Item, PlanItem, ProgressStep, QuestionItem, ThoughtItem, ToolItem } from '../shared.ts'
 import { hub, phone } from './api.ts'
 import { finishedToolTime, formatElapsed, toolStart } from './tool-time.mts'
+import { COMMAND_TITLE, groupConversation, summarizeWork, workLabel, type WorkItem } from './work-group.mts'
 
 const ICONS = {
   work: 'M4 5h16v11H9l-5 4z', files: 'M3 6h6l2 2h10v11H3z', plus: 'M12 5v14M5 12h14', x: 'M6 6l12 12M18 6L6 18', up: 'M12 19V5M6 11l6-6 6 6',
@@ -206,33 +207,29 @@ export function TaskProgress({ steps }: { steps: ProgressStep[] }) {
   </details>
 }
 
-function CommandGroup({ items }: { items: ToolItem[] }) {
-  let running = 0, failed = 0, declined = 0
-  let firstStart: number | null = null, longest: number | null = null
-  for (const item of items) {
-    if (item.status === 'running') {
-      running++
-      const start = toolStart(item)
-      if (start !== null) firstStart = Math.min(firstStart ?? start, start)
-      continue
-    }
-    if (item.status === 'failed') failed++
-    if (item.status === 'declined') declined++
-    const elapsed = finishedToolTime(item)
-    if (elapsed !== null) longest = Math.max(longest ?? elapsed, elapsed)
-  }
+/** 任せた範囲で確かめずに許可したものの、1行の記録 */
+const AutoApproval = ({ item }: { item: ApprovalItem }) => <p class="auto" title={item.detail}>任せた範囲で許可: {item.title}</p>
+
+/** 続けて並ぶ作業過程（道具・思考・自動許可）を、1つの折りたたみにまとめる。閉じていても、動いている時間と失敗は見える */
+function WorkGroup({ items }: { items: WorkItem[] }) {
+  const s = summarizeWork(items)
+  const { title, breakdown } = workLabel(s)
   return (
-    <details class="tool command-group">
+    <details class="tool command-group work-group">
       <summary>
         <Icon name="next" />
-        <b>コマンド実行 {items.length}件</b>
-        {running > 0 && <RunningToolTime start={firstStart} count={running} />}
-        {running === 0 && longest !== null && <span class="tool-time" lang="en">{items.length > 1 && 'Longest '}{formatElapsed(longest)}</span>}
-        {failed > 0 && <span class="bad">失敗 {failed}件</span>}
-        {declined > 0 && <span class="bad">不許可 {declined}件</span>}
+        <b>{title}</b>
+        {breakdown && <span class="work-count">{breakdown}</span>}
+        {s.runningTools > 0 ? <RunningToolTime start={s.runningToolStart} count={s.runningTools} />
+          : s.thinking ? <RunningToolTime start={s.thinkingStart} />
+          : s.longest !== null && <span class="tool-time" lang="en">{s.commands > 1 && 'Longest '}{formatElapsed(s.longest)}</span>}
+        {s.failed > 0 && <span class="bad">失敗 {s.failed}件</span>}
+        {s.declined > 0 && <span class="bad">不許可 {s.declined}件</span>}
       </summary>
       <div class="command-items">
-        {items.map((item) => <Tool key={item.id} item={item} grouped />)}
+        {items.map((item) => item.type === 'thought' ? <Thought key={item.id} item={item} />
+          : item.type === 'approval' ? <AutoApproval key={item.id} item={item} />
+          : <Tool key={item.id} item={item} grouped={item.title === COMMAND_TITLE} />)}
       </div>
     </details>
   )
@@ -260,7 +257,7 @@ export function Approval({ item, act, from, onOpen, focus }: { item: ApprovalIte
   const card = useRef<HTMLElement>(null)
   useEffect(() => { if (focus) card.current?.scrollIntoView({ block: 'start' }) }, [focus])
   // 任せた範囲で確かめずに許可したものは、記録として1行で見せる
-  if (item.auto) return <p class="auto" title={item.detail}>任せた範囲で許可: {item.title}</p>
+  if (item.auto) return <AutoApproval item={item} />
   return (
     <section ref={card} class={`card ${item.status === 'waiting' ? 'open' : ''} ${focus ? 'focus' : ''}`}>
       {from && <p class="task"><i class="th" style={{ background: SERVICES[from.service].color }} />{onOpen ? <button class="link" onClick={onOpen}>{from.title}</button> : from.title}<small>{SERVICES[from.service].label}</small></p>}
@@ -336,19 +333,10 @@ type ItemViewProps = MarkdownProps & {
 }
 
 export function ConversationItems({ items, ...props }: Omit<ItemViewProps, 'item'> & { items: Item[] }) {
-  const rows: (Item | [ToolItem, ...ToolItem[]])[] = []
-  for (const item of items) {
-    if (item.type === 'tool' && item.title === 'コマンドを実行') {
-      const previous = rows.at(-1)
-      if (Array.isArray(previous)) previous.push(item)
-      else rows.push([item])
-    } else {
-      rows.push(item)
-    }
-  }
-  return <ToolClock active={items.some((item) => (item.type === 'tool' || item.type === 'thought') && item.status === 'running')}>{rows.map((row) => Array.isArray(row)
-    ? <CommandGroup key={row[0].id} items={row} />
-    : <ItemView key={row.id} item={row} {...props} />)}</ToolClock>
+  const rows = useMemo(() => groupConversation(items), [items])
+  return <ToolClock active={items.some((item) => (item.type === 'tool' || item.type === 'thought') && item.status === 'running')}>{rows.map((row) => row.kind === 'work'
+    ? <WorkGroup key={row.items[0].id} items={row.items} />
+    : <ItemView key={row.item.id} item={row.item} {...props} />)}</ToolClock>
 }
 
 function ItemView({ item, session, busy, act, onRevise, onPass, onOpen, ...markdown }: ItemViewProps) {

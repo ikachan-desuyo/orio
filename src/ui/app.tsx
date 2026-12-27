@@ -914,7 +914,8 @@ function App() {
                       else setToast('このタスクは、もうありません。')
                     }}
                     onPass={usable.length ? (text) => passOn(current, text) : undefined} />
-                  {current.status === 'running' && <p class="now" role="status"><i class="dot" />{current.activity}<TurnTime since={current.runningSince} /></p>}
+                  {/* 考えている時間は上の作業過程に出るので、ここは依頼全体の経過として、同じ言葉を繰り返さない */}
+                  {current.status === 'running' && <p class="now" role="status" title="この依頼を始めてからの時間"><i class="dot" />{current.activity === '考えています' ? '依頼を進めています' : current.activity}<TurnTime since={current.runningSince} /></p>}
                   {current.status === 'idle' && (() => { const busy = mine.filter((x) => x.askers.some((a) => a.id === current.id) || x.inbox.some((m) => m.ask && m.from.id === current.id)); return busy.length > 0 && <p class="now" role="status"><i class="dot" />{busy.map((x) => `「${x.title}」`).join('')}の返事を待っています</p> })()}
                 </div>
               ) : <div class="blank"><b>何をしますか？</b><p>{work ? `「${work.title}」に、新しいタスクを足します。使うAIは、タスクごとに選べます。` : `${base(folder)} の中で作業します。画像は貼り付けて渡せます。`}</p>{!work && free.length > 0 && <button class="sub" onClick={makeTeam}>チームで始める</button>}{!work && free.length > 0 && <small>まとめ役と、{free.map((x) => x.label).join('、')}のタスクを用意します。</small>}</div>}

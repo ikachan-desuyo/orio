@@ -107,9 +107,14 @@ svg.i{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.7;stro
 .thought > summary > .i{flex:none;width:14px;height:14px;align-self:center}.thought[open] > summary > .i{transform:rotate(90deg)}
 .thought.flat{display:flex;gap:8px;align-items:center;min-height:28px;padding:2px 4px 2px 26px}.thought.flat b{font-weight:500;color:var(--ink);white-space:nowrap}
 .thought-text{margin:6px 0 0 22px;padding:8px 10px;border-left:2px solid var(--line);color:var(--mute);font:13px/1.6 "Yu Gothic UI",sans-serif;white-space:pre-wrap;overflow-wrap:anywhere;max-height:420px;overflow:auto}
-.phone .thought > summary,.phone .thought.flat{min-height:42px}
+.phone .thought > summary,.phone .thought.flat{min-height:38px}
 .command-items summary{align-items:center;min-height:28px}
-.phone .command-group summary{min-height:42px}
+.phone .command-group summary{min-height:38px}
+.work-group > summary > .work-count{color:var(--mute);overflow:hidden;text-overflow:ellipsis;min-width:0}
+.command-items > .auto{margin:0;padding:3px 4px 3px 26px}
+.phone .tool summary{padding-block:0}.phone .command-items{margin-top:0}
+.phone .command-items summary,.phone .command-items > .thought > summary,.phone .command-items > .thought.flat{min-height:34px}
+.narrow .feed>.in{gap:9px}
 .bad{color:#f0a099}
 .card{border:1px solid var(--line);border-radius:10px;padding:14px 16px;background:var(--pane)}
 .card.open{border-color:var(--ac)}
