@@ -9,6 +9,7 @@ import { FolderPicker } from './folders.tsx'
 import { hasDraft, moveDrafts } from './drafts.ts'
 import { HistoryPane } from './history.tsx'
 import { MAX_IMAGES, readImage, type Draft } from './images.ts'
+import { fullUrl, type Picture } from './lazy-image.ts'
 import { keyName, ShortcutList, type Shortcut } from './keys.tsx'
 import { Form, Menu, type Field, type FormSpec, type MenuAt, type MenuItem, type OpenMenu } from './menu.tsx'
 import { LinksDialog } from './links.tsx'
@@ -159,7 +160,9 @@ function App() {
   const [override, setOverride] = useState<{ service?: ServiceId; model?: ModelChoice & { for: ServiceId } }>({})
   const [quota, setQuota] = useState<QuotaReading>({ at: 0, list: null, busy: false, error: '' })
   const quotaInFlight = useRef(false)
-  const [picture, setPicture] = useState('')
+  /** 拡大表示している画像。会話の画像は開くときに元の大きさで読み込み、blob: URL にして閉じたら解放する */
+  const [picture, setPictureUrl] = useState('')
+  const pictureTurn = useRef(0)
   const [toast, setToast] = useState('')
   const [dropping, setDropping] = useState(false)
   const [naming, setNaming] = useState(false)
@@ -202,6 +205,13 @@ function App() {
   /** 広く表示しているものを閉じて、会話を前に出す */
   const uncover = useCallback(() => { if (place.current.covers) { setGraph(false); setShown((x) => (x?.full ? null : x)) } }, [])
   const fail = useCallback((error: unknown) => setToast(error instanceof Error ? error.message : String(error)), [])
+  const setPicture = useCallback((source: Picture) => {
+    const turn = ++pictureTurn.current
+    if (typeof source === 'string') { setPictureUrl(source); return }
+    source().then((data) => { if (turn === pictureTurn.current) setPictureUrl(fullUrl(data)) }, (error) => { if (turn === pictureTurn.current) fail(error) })
+  }, [fail])
+  // 閉じたり別の画像に替えたりしたら、前の blob: URL を解放する（送る前の画像は data: URL なので対象外）
+  useEffect(() => () => { if (picture.startsWith('blob:')) URL.revokeObjectURL(picture) }, [picture])
   useEffect(() => {
     if (!toast) return
     const timer = setTimeout(() => setToast(''), 6000)

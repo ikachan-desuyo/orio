@@ -8,6 +8,7 @@ import { progressSummary } from '../progress.mts'
 import { SERVICES, type SessionMeta, type UserItem } from '../shared.ts'
 import type { ApprovalItem, Item, PlanItem, ProgressStep, QuestionItem, ThoughtItem, ToolItem } from '../shared.ts'
 import { hub, phone } from './api.ts'
+import { PREVIEW_SIDE, previewUrl, THUMB_SIDE, watchImage, type Picture } from './lazy-image.ts'
 import { finishedToolTime, formatElapsed, toolStart } from './tool-time.mts'
 import { COMMAND_TITLE, groupConversation, summarizeWork, workLabel, type WorkItem } from './work-group.mts'
 
@@ -19,7 +20,7 @@ const ICONS = {
 }
 export const Icon = ({ name }: { name: keyof typeof ICONS }) => <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d={ICONS[name]} /></svg>
 
-type MarkdownProps = { folder: string; onLink(href: string): void; onImage(url: string): void }
+type MarkdownProps = { folder: string; onLink(href: string): void; onImage(source: Picture): void }
 
 export function Markdown({ text, folder, onLink, onImage }: MarkdownProps & { text: string }) {
   const ref = useRef<HTMLDivElement>(null)
@@ -44,10 +45,10 @@ export function Markdown({ text, folder, onLink, onImage }: MarkdownProps & { te
     return { html, images }
   }, [text, folder])
 
-  // 返答が追記されても、同じ画像をファイルから毎回読み直さない。
-  const reads = useMemo(() => new Map<string, Promise<string>>(), [folder])
+  // 画像は画面に近づいたものだけ、縮めて読み込む（共有の上限付き置き場で持つので、返答が追記されても読み直さない）。
   useLayoutEffect(() => {
     let current = true
+    const stops: (() => void)[] = []
     for (const slot of ref.current!.querySelectorAll<HTMLSpanElement>('span[data-md-image]')) {
       const image = images[Number(slot.dataset.mdImage)]
       if (!image) continue
@@ -59,36 +60,49 @@ export function Markdown({ text, folder, onLink, onImage }: MarkdownProps & { te
       const path = resolveMarkdownImage(folder, image.href)
       if (!path) { note(); continue }
       note('読み込み中')
-      let read = reads.get(path)
-      if (!read) {
-        read = hub.readFile(folder, path).then((view) => view.kind === 'image' ? view.url : '')
-        reads.set(path, read)
-      }
-      void read.then(async (url) => {
-        if (!current) return
-        if (!url) { note('表示できません'); return }
-        const img = document.createElement('img')
-        img.className = 'md-image'
-        img.alt = alt
-        if (image.title) img.title = image.title
-        img.src = url
-        await img.decode()
-        if (!current) return
-        const button = slot.closest('a') ? null : document.createElement('button')
-        if (button) {
-          button.type = 'button'
-          button.className = 'md-image-button'
-          button.setAttribute('aria-label', `${alt}を大きく見る`)
-          button.append(img)
-        }
-        const control = button ?? img
-        control.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); onImage(url) })
-        slot.className = ''
-        slot.replaceChildren(control)
-      }).catch(() => { if (current) note('表示できません') })
+      const readFull = () => hub.readFile(folder, path).then((view) => {
+        if (view.kind !== 'image') throw new Error(view.kind === 'none' ? view.note : 'この画像は表示できません。')
+        return view.url
+      })
+      let shown = 0
+      stops.push(watchImage(slot, `md\n${folder}\n${path}`, {
+        show: (url) => {
+          const turn = ++shown
+          const img = document.createElement('img')
+          img.className = 'md-image'
+          img.alt = alt
+          if (image.title) img.title = image.title
+          img.src = url
+          void img.decode().catch(() => {}).then(() => {
+            if (!current || turn !== shown) return
+            const button = slot.closest('a') ? null : document.createElement('button')
+            if (button) {
+              button.type = 'button'
+              button.className = 'md-image-button'
+              button.setAttribute('aria-label', `${alt}を大きく見る`)
+              button.append(img)
+            }
+            const control = button ?? img
+            control.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); onImage(readFull) })
+            slot.className = ''
+            slot.style.minWidth = slot.style.minHeight = ''
+            slot.replaceChildren(control)
+          })
+        },
+        hide: () => {
+          shown++
+          if (!current) return
+          // 画面外で手放すときは、高さを保ったまま文字に戻し、表示位置がずれないようにする
+          const box = slot.getBoundingClientRect()
+          note('読み込み中')
+          slot.style.minWidth = `${Math.round(box.width)}px`
+          slot.style.minHeight = `${Math.round(box.height)}px`
+        },
+        fail: () => { shown++; if (current) note('表示できません') },
+      }, async (signal) => previewUrl(await readFull(), PREVIEW_SIDE, signal)))
     }
-    return () => { current = false }
-  }, [folder, html, images, onImage, reads])
+    return () => { current = false; for (const stop of stops) stop() }
+  }, [folder, html, images, onImage])
 
   return <div ref={ref} class="md" onClick={(e) => {
     const link = (e.target as Element).closest('a[href]')
@@ -102,10 +116,20 @@ export function Dialog({ kind, onClose, children, label }: { kind?: string; onCl
   return <dialog ref={ref} class={kind} aria-label={label} onClose={onClose} onClick={(e) => { if (e.target === ref.current) ref.current!.close() }}>{children}</dialog>
 }
 
-export function StoredImage({ session, name, onOpen }: { session: string; name: string; onOpen(url: string): void }) {
+/** 要素が画面に近づいたら、小さく縮めた画像を読み込む。上限を超えて手放されたら空に戻る */
+export function useLazyImage(key: string, side: number, read: () => Promise<string>) {
+  const ref = useRef<HTMLButtonElement>(null)
   const [url, setUrl] = useState('')
-  useEffect(() => { hub.image(session, name).then(setUrl, () => setUrl('')) }, [session, name])
-  return <div class="shot"><button aria-label="画像を大きく見る" onClick={() => url && onOpen(url)}>{url && <img src={url} alt="貼り付けた画像" />}</button></div>
+  useEffect(() => {
+    setUrl('')
+    return watchImage(ref.current!, key, { show: setUrl, hide: () => setUrl(''), fail: () => setUrl('') }, async (signal) => previewUrl(await read(), side, signal))
+  }, [key, side])
+  return [ref, url] as const
+}
+
+export function StoredImage({ session, name, onOpen }: { session: string; name: string; onOpen(source: Picture): void }) {
+  const [ref, url] = useLazyImage(`shot\n${session}\n${name}`, THUMB_SIDE, () => hub.image(session, name))
+  return <div class="shot"><button ref={ref} aria-label="画像を大きく見る" onClick={() => onOpen(() => hub.image(session, name))}>{url && <img src={url} alt="貼り付けた画像" />}</button></div>
 }
 
 const Code = ({ text }: { text: string }) => (

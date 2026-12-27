@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'preact/hooks'
 import { ADETAILER_DENOISE, ADETAILER_MODELS, adetailerDenoiseError, DRAW_FALLBACKS, DRAW_NUMBERS, DRAW_PRESETS, drawNumberError, type DrawNumber, type DrawRequest, type DrawSettings, type DrawState, type DrawWorkflowField } from '../shared.ts'
 import { hub, phone } from './api.ts'
-import { Icon } from './parts.tsx'
+import { THUMB_SIDE } from './lazy-image.ts'
+import { Icon, useLazyImage } from './parts.tsx'
 
 const FOLDER = 'generated_images'
 const MAX_THUMBS = 24
@@ -17,10 +18,13 @@ export function drawOptions(names: string[], selected: string, label = (name: st
 }
 
 function Thumb({ folder, path, active, onOpen, onInsert }: { folder: string; path: string; active: boolean; onOpen(path: string): void; onInsert(path: string): void }) {
-  const [url, setUrl] = useState('')
-  useEffect(() => { let current = true; hub.readFile(folder, path).then((x) => { if (current && x.kind === 'image') setUrl(x.url) }, () => {}); return () => { current = false } }, [folder, path])
+  // 一覧の画像は、見えているものだけ小さく縮めて読み込む
+  const [ref, url] = useLazyImage(`thumb\n${folder}\n${path}`, THUMB_SIDE, () => hub.readFile(folder, path).then((x) => {
+    if (x.kind !== 'image') throw new Error('この画像は表示できません。')
+    return x.url
+  }))
   return <div class={`thumb ${active ? 'on' : ''}`}>
-    <button aria-label={`${path}を開く`} title={path} onClick={() => onOpen(path)}>{url && <img src={url} alt="" />}</button>
+    <button ref={ref} aria-label={`${path}を開く`} title={path} onClick={() => onOpen(path)}>{url && <img src={url} alt="" />}</button>
     <button class="put" title="入力欄に名前を入れて、AIに渡す" onClick={() => onInsert(path)}>入力へ</button>
   </div>
 }
