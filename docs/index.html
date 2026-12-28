@@ -532,7 +532,7 @@
                   </details>
 
                   <div class="msg-ai">
-                    <p>確認しました。計画段階からの依頼のため、ファイルは変更せず原因のみ報告します。</p>
+                    <p>スマホ幅で横スクロールが起きる原因を確認しました。</p>
                     <ul>
                       <li><code>src/styles/layout.css</code> 42行目の <code>min-width: 480px</code> が小画面で横スクロールを起こしています。</li>
                       <li><code>min(100%, 480px)</code> に改めると、PC幅を保ったままスマホでも崩れません。</li>
@@ -542,16 +542,17 @@
                 </div>
 
                 <div class="composer" aria-hidden="true">
-                  <div class="composer-placeholder">依頼を書く（Enterで送信、Shift+Enterで改行・画像は Ctrl+V で貼り付け）</div>
+                  <div class="composer-placeholder">依頼を書く（Enterで送信、Shift+Enterで改行）</div>
                   <div class="composer-row">
                     <span class="ui-icon-btn" title="画像を選ぶ">
                       <svg class="i" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
                     </span>
-                    <span class="ui-chip">モデル・考える深さ</span>
-                    <span class="composer-sep"></span>
-                    <span class="ui-chip active">計画を確認</span>
-                    <span class="ui-chip">すぐ始める</span>
-                    <span class="ui-send">
+                    <span class="ui-chip" title="使うモデルと、考える深さを選ぶ">
+                      <i class="th" id="work-model-color" style="background:var(--svc-claude)"></i>
+                      <span id="work-model-label">Claude Sonnet</span>
+                      <svg class="i" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
+                    </span>
+                    <span class="ui-send" title="送信">
                       <svg class="i" style="width:15px;height:15px" viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></svg>
                     </span>
                   </div>
@@ -817,7 +818,7 @@
                     </details>
 
                     <div class="m-msg-ai">
-                      <p>2つのタスクを並行で進めています。Gemini の調査結果が届き、現在 Codex が確認待ちです。</p>
+                      <p>2つのタスクを並行で進めています。Gemini の調査結果が届き、現在 Codex がコマンド実行の許可を待っています。</p>
                       <div class="m-pulse-line" id="mobile-lead-pulse"><i class="dot"></i><span>Codex からの完了報告を待っています…</span></div>
                     </div>
                   </div>
@@ -875,16 +876,17 @@
 
                   <!-- 下部入力欄（会話画面では下部ナビバー非表示・実物どおり） -->
                   <form class="mobile-composer" id="mobile-composer-form">
-                    <input type="text" class="mobile-composer-input" id="mobile-composer-input" placeholder="依頼を書く" aria-label="スマホ画面の依頼入力見本" autocomplete="off">
+                    <textarea class="mobile-composer-input" id="mobile-composer-input" rows="1" placeholder="依頼を書く" aria-label="スマホ画面の依頼入力見本" autocomplete="off"></textarea>
                     <div class="mobile-composer-row">
                       <span class="m-comp-icon" title="画像を選ぶ" aria-hidden="true">
                         <svg class="i" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
                       </span>
-                      <span class="m-comp-chip" id="mobile-model-chip">Claude Sonnet</span>
-                      <span class="m-comp-sep"></span>
-                      <button type="button" class="m-comp-chip active" data-mobile-mode-btn="plan" aria-pressed="true">計画確認</button>
-                      <button type="button" class="m-comp-chip" data-mobile-mode-btn="run" aria-pressed="false">すぐ開始</button>
-                      <button type="submit" class="m-comp-send" title="送信" aria-label="送信">
+                      <span class="m-comp-chip" title="使うモデルと、考える深さを選ぶ">
+                        <i class="th" id="mobile-model-color" style="background:var(--svc-claude)" aria-hidden="true"></i>
+                        <span id="mobile-model-label">Claude Sonnet</span>
+                        <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+                      </span>
+                      <button type="submit" class="m-comp-send" title="送信" aria-label="送信" disabled>
                         <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg>
                       </button>
                     </div>
@@ -947,7 +949,7 @@
                             <div class="m-task-sub">
                               <span class="th" style="background:var(--svc-codex)"></span>
                               <span>Codex・</span>
-                              <span class="status-wait" id="mobile-codex-status">確認待ち</span>
+                              <span class="status-wait" id="mobile-codex-status">許可待ち</span>
                             </div>
                           </button>
                           <button type="button" class="m-pin-btn" data-mobile-pin aria-pressed="false" title="一番上にピン止め" aria-label="一番上にピン止め">
@@ -1098,9 +1100,9 @@
                           <span>許可待ちを通知</span>
                           <span class="toggle-pill">オン</span>
                         </button>
-                        <button type="button" class="toggle-row" data-phone-toggle="done" aria-pressed="true">
+                        <button type="button" class="toggle-row" data-phone-toggle="done" aria-pressed="false">
                           <span>作業の完了と確認待ち</span>
-                          <span class="toggle-pill">オン</span>
+                          <span class="toggle-pill off">オフ</span>
                         </button>
                       </div>
                       <button type="button" class="btn-sub m-notify-preview-btn" id="mobile-notify-preview-btn">通知の見本を一瞬表示する</button>
@@ -1143,7 +1145,7 @@
                 </span>
                 <h3>会話画面：タスクを開いてそのままやり取り</h3>
               </div>
-              <p>AI の返答、実行中のコマンド経過時間、他タスクからの自動連携を PC と同じ画面で確認。下部の入力欄から追加の指示やモデル・モード切替も行えます。</p>
+              <p>AI の返答、実行中のコマンド経過時間、他タスクからの自動連携を PC と同じように確認できます。入力欄の下には、画像を選ぶ「＋」、モデル選択、送信の「↑」が並びます。</p>
             </button>
 
             <button type="button" class="mobile-point" data-mobile-jump="list" aria-pressed="false">
@@ -1183,7 +1185,7 @@
                 </span>
                 <h3>通知設定：定型文プッシュ通知と権限保護</h3>
               </div>
-              <p>下部バーの「設定」から許可待ち・作業完了のプッシュ通知を管理。外部の配信経路にはタスク名やコードを送らず定型文だけを届け、スマホから権限を広げられない安心設計です。</p>
+              <p>下部バーの「設定」で、操作の許可待ちと、作業の完了・質問への答え待ちの通知を選べます。通知には「Orioで許可待ちがあります」などの定型文が表示されます。</p>
             </button>
 
             <div class="mobile-trust-box">
@@ -1221,6 +1223,7 @@
               <span>タスクどうしの自動連携</span>
             </h3>
             <p>返答を別タスクへそのまま渡したり、AIから別AIへ調査やレビューを依頼できます。完了した返事は元のタスクへ自動で戻り、自動連携には回数上限の歯止めも備えています。</p>
+            <p>会話が長くなったら、引き継ぎメモを持って同じ設定の新しいタスクで続けられます。元の会話は「完了済み」から読めます。</p>
           </article>
 
           <article class="feature-row">
@@ -1252,7 +1255,7 @@
               <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3h8v18H8zM11 18h2"/></svg>
               <span>PC・スマホ通知と外出先操作</span>
             </h3>
-            <p>作業の完了や確認待ちを Windows 通知でお知らせ。Tailscale をつなげば、外出先のスマホから進行の確認・計画の了承・許可待ちへの返答・通知受信が行えます。</p>
+            <p>作業の完了や、AI が質問への答えや操作の許可を待っているときに Windows 通知でお知らせします。Tailscale をつなげば、外出先のスマホでも進み具合を確認し、質問や許可に答えられます。</p>
           </article>
         </div>
       </div>
@@ -1270,31 +1273,31 @@
           <div class="service-row" role="listitem">
             <div class="service-name"><span class="service-dot" style="background:var(--svc-codex)"></span>Codex</div>
             <div class="service-tool">codex（公式CLI）</div>
-            <div class="service-desc">モデルと考える深さの切替、利用枠残量の確認、計画確認・自動判定に対応。</div>
+            <div class="service-desc">モデルと考える深さの切替、利用枠残量の確認、操作の許可を任せる自動判定に対応。</div>
           </div>
 
           <div class="service-row" role="listitem">
             <div class="service-name"><span class="service-dot" style="background:var(--svc-claude)"></span>Claude Code</div>
             <div class="service-tool">claude（公式CLI）</div>
-            <div class="service-desc">モデル・思考の深さ、利用枠確認、計画確認、コマンド単位の細かい任せる範囲に対応。</div>
+            <div class="service-desc">モデルと考える深さの切替、利用枠残量の確認に対応。任せる範囲をコマンド単位で指定できます。</div>
           </div>
 
           <div class="service-row" role="listitem">
             <div class="service-name"><span class="service-dot" style="background:var(--svc-gemini)"></span>Gemini</div>
             <div class="service-tool">Antigravity CLI（agy）</div>
-            <div class="service-desc">Google の Antigravity CLI を利用。利用枠残量の確認や計画段階の保護に対応。</div>
+            <div class="service-desc">利用枠の残りを確認できます。操作に許可が必要なときは Orio の画面で内容を確認できます。</div>
           </div>
 
           <div class="service-row" role="listitem">
             <div class="service-name"><span class="service-dot" style="background:var(--svc-copilot)"></span>GitHub Copilot</div>
             <div class="service-tool">copilot（公式ACP）</div>
-            <div class="service-desc">公式の plan モードとツール制限を併用し、意図しない書き込みを防ぎながら利用できます。</div>
+            <div class="service-desc">操作に許可が必要なときは Orio で確認できます。よく使う開発コマンドや Git 操作は、任せる範囲で指定できます。</div>
           </div>
 
           <div class="service-row" role="listitem">
             <div class="service-name"><span class="service-dot" style="background:var(--svc-muse)"></span>Muse Code</div>
             <div class="service-tool">muse（公式プロトコル）</div>
-            <div class="service-desc">計画時は Read-only、実行時は毎回確認の Ask me で動作。従量課金時は勝手に起動しないよう確認が出ます。</div>
+            <div class="service-desc">操作の許可を求める Ask me 設定で動作します。従量課金で使う場合は、起動前に確認が出ます。</div>
           </div>
 
           <div class="service-row" role="listitem">
@@ -1316,26 +1319,26 @@
       <div class="wrap">
         <div class="section-head">
           <h2>安心して任せられる仕組み</h2>
-          <p>速さだけを優先して勝手に進めるのではなく、「確認したいところは必ず止まる」ことを基本に設計しています。</p>
+          <p>操作ごとの許可と、よく使う操作を任せるための設定があります。</p>
         </div>
 
         <div class="safety-grid">
           <article class="safety-card">
-            <span class="safety-kicker">01 ／ 計画の確認</span>
-            <h3>変える前に計画を見せてもらう</h3>
-            <p>「計画を確認」モードでは、AIが変更内容の計画を提示し、あなたが「進めてもらう」を押すまでファイルや環境を変更しません。質問だけのやり取りならそのまま答えてくれます。</p>
+            <span class="safety-kicker">許可待ち・質問への答え待ち</span>
+            <h3>必要なときに確認して進む</h3>
+            <p>AI が操作の許可を求めたら、コマンドなどの内容を見てから許可するかどうかを選べます。AI が質問への答えを待っているときは、会話の中で回答できます。</p>
           </article>
 
           <article class="safety-card">
-            <span class="safety-kicker">02 ／ 任せる範囲（既定はオフ）</span>
+            <span class="safety-kicker">任せる範囲（既定はオフ）</span>
             <h3>必要な操作だけを細かく許可</h3>
-            <p>最初は何も自動許可しない安全な状態です。設定から AI・フォルダー・操作の種類ごとに任せられ、自動判定を使わない限り、削除・移動・フォルダー外・<code>.git</code> や設定領域への変更は必ず確認が出ます。</p>
+            <p>最初は何も任せていません。設定から AI・フォルダー・操作の種類を選んで任せられます。任せた範囲で自動許可した操作は、会話に記録が残ります。</p>
           </article>
 
           <article class="safety-card">
-            <span class="safety-kicker">03 ／ 権限と連携の歯止め</span>
+            <span class="safety-kicker">権限の管理</span>
             <h3>大事な判断はあなた本人だけ</h3>
-            <p>計画の了承、許可の返事、ログインやAPIキー管理、任せる範囲の拡大はAIから操作できません。スマホからは権限を広げられず「すべて解除」のみ可能。外出先でも安心して見守れます。</p>
+            <p>許可への返答、ログイン、APIキーの登録はユーザー本人が行います。「任せる範囲」は PC で設定でき、スマホからは「すべて解除」ができます。</p>
           </article>
         </div>
       </div>

@@ -52,16 +52,19 @@
       title: '全体進行と確認',
       meta: 'Claude Code',
       color: 'var(--svc-claude)',
+      model: 'Claude Sonnet',
     },
     codex: {
       title: '料金表の整理とテスト',
       meta: 'Codex',
       color: 'var(--svc-codex)',
+      model: 'GPT-5 Codex',
     },
     gemini: {
       title: 'スマホ幅の表示確認',
       meta: 'Gemini',
       color: 'var(--svc-gemini)',
+      model: 'Gemini 2.5 Pro',
     },
   };
 
@@ -70,6 +73,8 @@
   const workHeadTitle = document.getElementById('work-head-title');
   const workHeadMeta = document.getElementById('work-head-meta');
   const workHeadColor = document.getElementById('work-head-color');
+  const workModelLabel = document.getElementById('work-model-label');
+  const workModelColor = document.getElementById('work-model-color');
 
   function setTask(id) {
     const info = TASK_META[id];
@@ -83,6 +88,8 @@
     if (workHeadTitle) workHeadTitle.textContent = info.title;
     if (workHeadMeta) workHeadMeta.textContent = info.meta;
     if (workHeadColor) workHeadColor.style.background = info.color;
+    if (workModelLabel) workModelLabel.textContent = info.model;
+    if (workModelColor) workModelColor.style.background = info.color;
   }
 
   taskButtons.forEach((btn) => {
@@ -431,18 +438,13 @@
   }
 
   // 7. 独立「スマホ連携」セクション（#mobile）：実物準拠の画面遷移・モーダル・通知演出
-  const MOBILE_TASK_META = {
-    lead: { title: '全体進行と確認', model: 'Claude Sonnet' },
-    codex: { title: '料金表の整理とテスト', model: 'GPT-5 Codex' },
-    gemini: { title: 'スマホ幅の表示確認', model: 'Gemini 2.5 Pro' },
-  };
-
   const mobileScreen = document.getElementById('mobile-screen');
   const mobileViewChat = document.getElementById('mobile-view-chat');
   const mobileViewList = document.getElementById('mobile-view-list');
   const mobileBackBtn = document.getElementById('mobile-back-btn');
   const mobileChatTitle = document.getElementById('mobile-chat-title');
-  const mobileModelChip = document.getElementById('mobile-model-chip');
+  const mobileModelLabel = document.getElementById('mobile-model-label');
+  const mobileModelColor = document.getElementById('mobile-model-color');
   const mobileChatFeeds = document.querySelectorAll('[data-mobile-chat]');
   const mobileTaskBtns = document.querySelectorAll('[data-mobile-task]');
   const mobilePinBtns = document.querySelectorAll('[data-mobile-pin]');
@@ -472,7 +474,7 @@
   let mobileBaseView = 'chat';
   let mobileOpenDialogName = null;
   let activeMobileTask = 'lead';
-  let mobileApprovalResolved = false;
+  let mobileApprovalResult = 'waiting';
   let mobilePushTimer = 0;
 
   function syncMobileJumpHighlight() {
@@ -520,11 +522,12 @@
   }
 
   function selectMobileTask(id, openChat) {
-    const info = MOBILE_TASK_META[id];
+    const info = TASK_META[id];
     if (!info) return;
     activeMobileTask = id;
     if (mobileChatTitle) mobileChatTitle.textContent = info.title;
-    if (mobileModelChip) mobileModelChip.textContent = info.model;
+    if (mobileModelLabel) mobileModelLabel.textContent = info.model;
+    if (mobileModelColor) mobileModelColor.style.background = info.color;
     mobileChatFeeds.forEach((feed) => {
       feed.hidden = feed.dataset.mobileChat !== id;
     });
@@ -548,11 +551,21 @@
     }, 3200);
   }
 
+  function previewMobilePush() {
+    if (mobileApprovalResult === 'waiting') {
+      showMobilePushToast('Orioで許可待ちがあります', false);
+    } else if (mobileApprovalResult === 'approved') {
+      showMobilePushToast('Orioで作業が終わりました', true);
+    } else {
+      showMobilePushToast('Orioのテスト通知です', false);
+    }
+  }
+
   if (mobilePushBanner) {
     mobilePushBanner.addEventListener('click', () => {
       window.clearTimeout(mobilePushTimer);
       mobilePushBanner.hidden = true;
-      if (!mobileApprovalResolved) {
+      if (mobileApprovalResult === 'waiting') {
         openMobileDialog('approval');
       } else {
         closeMobileDialog();
@@ -643,10 +656,7 @@
       } else if (target === 'settings') {
         setMobileBaseView('list');
         openMobileDialog('settings');
-        showMobilePushToast(
-          mobileApprovalResolved ? 'Orioで作業が終わりました' : 'Orioで許可待ちがあります',
-          mobileApprovalResolved
-        );
+        previewMobilePush();
       }
     });
   });
@@ -666,12 +676,7 @@
   });
 
   if (mobileNotifyPreviewBtn) {
-    mobileNotifyPreviewBtn.addEventListener('click', () => {
-      showMobilePushToast(
-        mobileApprovalResolved ? 'Orioで作業が終わりました' : 'Orioで許可待ちがあります',
-        mobileApprovalResolved
-      );
-    });
+    mobileNotifyPreviewBtn.addEventListener('click', previewMobilePush);
   }
 
   // 許可待ち承認ダイアログの操作
@@ -688,7 +693,7 @@
               ? '今回の作業中は許可しました'
               : '許可しませんでした（実行を中止）';
 
-        mobileApprovalResolved = true;
+        mobileApprovalResult = approved ? 'approved' : 'declined';
         if (mobileApprovalCard) mobileApprovalCard.classList.add('resolved');
         if (mobileWaitbar) mobileWaitbar.hidden = true;
         if (mobileScreen) mobileScreen.classList.remove('has-waitbar');
@@ -699,7 +704,7 @@
         if (mobileLeadPulse) {
           mobileLeadPulse.innerHTML = approved
             ? '<i class="dot"></i><span>Codex の完了報告を受け取りました</span>'
-            : '<i class="dot"></i><span>Codex が停止しました（確認待ち）</span>';
+            : '<i class="dot"></i><span>Codex のコマンド実行を中止しました</span>';
         }
         if (mobileCodexPulse) {
           mobileCodexPulse.innerHTML = approved
@@ -711,13 +716,13 @@
         const resetBtn = document.getElementById('mobile-approval-reset');
         if (resetBtn) {
           resetBtn.addEventListener('click', () => {
-            mobileApprovalResolved = false;
+            mobileApprovalResult = 'waiting';
             if (mobileApprovalCard) mobileApprovalCard.classList.remove('resolved');
             if (mobileWaitbar) mobileWaitbar.hidden = false;
             if (mobileWaitbarText) mobileWaitbarText.textContent = '許可待ち 1件';
             if (mobileScreen) mobileScreen.classList.add('has-waitbar');
             if (mobileCodexStatus) {
-              mobileCodexStatus.textContent = '確認待ち';
+              mobileCodexStatus.textContent = '許可待ち';
               mobileCodexStatus.className = 'status-wait';
             }
             if (mobileLeadPulse) {
@@ -731,32 +736,24 @@
           });
         }
 
-        showMobilePushToast(
-          approved ? 'Orioで作業が終わりました' : 'Orioで確認待ちがあります',
-          approved
-        );
+        if (approved) showMobilePushToast('Orioで作業が終わりました', true);
       });
     });
   }
 
   bindMobileApprovalActions();
 
-  // 会話画面下部入力欄：モード切替＆ミニ送信デモ
-  const mobileModeBtns = document.querySelectorAll('[data-mobile-mode-btn]');
-  mobileModeBtns.forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const mode = btn.dataset.mobileModeBtn;
-      mobileModeBtns.forEach((b) => {
-        const on = b.dataset.mobileModeBtn === mode;
-        b.classList.toggle('active', on);
-        b.setAttribute('aria-pressed', String(on));
-      });
-    });
-  });
-
+  // 会話画面下部入力欄の送信デモ
   const mobileComposerForm = document.getElementById('mobile-composer-form');
   const mobileComposerInput = document.getElementById('mobile-composer-input');
-  if (mobileComposerForm && mobileComposerInput) {
+  const mobileSend = mobileComposerForm?.querySelector('button[type="submit"]');
+  if (mobileComposerForm && mobileComposerInput && mobileSend) {
+    function updateMobileSend() {
+      mobileSend.disabled = !mobileComposerInput.value.trim();
+    }
+
+    mobileComposerInput.addEventListener('input', updateMobileSend);
+    updateMobileSend();
     mobileComposerForm.addEventListener('submit', (e) => {
       e.preventDefault();
       const text = mobileComposerInput.value.trim();
@@ -770,6 +767,7 @@
         activeFeed.scrollTop = activeFeed.scrollHeight;
       }
       mobileComposerInput.value = '';
+      updateMobileSend();
     });
   }
 
