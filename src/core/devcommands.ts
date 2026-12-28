@@ -5,12 +5,12 @@ import { isGuarded, real, type Trust } from './trust.ts'
 /**
  * 「普段の開発コマンドとGit管理」（dev）を任せたときに、確かめずに動かしてよいコマンドかを決める。
  * 危ないものを探して除く（ブラックリスト）のではなく、知っている形のコマンドと引数だけを通す。
- * 読み切れない書き方（変数、サブシェル、リダイレクト、知らない記号など）は、すべて今までどおり確かめる。
- * PowerShell と bash のどちらで動いても同じ意味になる書き方だけを受け付ける。
+ * 読み切れない書き方（未対応の変数、サブシェル、リダイレクト、知らない記号など）は、すべて今までどおり確かめる。
+ * PowerShell の if と exit は、条件と終了コードを確認できる形に限って受け付ける。
  */
 
 type Token =
-  | { t: 'word'; v: string }
+  | { t: 'word'; v: string; raw: string }
   | { t: 'sep' }
   | { t: 'pipe' }
   | { t: 'open' | 'close' | 'begin' | 'end' }
@@ -49,6 +49,7 @@ export function lex(command: string): Token[] | null {
       continue
     }
     // 1つの言葉。引用符の中身はつなげる
+    const start = i
     let v = '', any = false
     while (i < s.length && !/[\s;|&(){}<>]/.test(s[i]!)) {
       const d = s[i]!
@@ -77,13 +78,13 @@ export function lex(command: string): Token[] | null {
       any = true
     }
     if (!any) return null
-    out.push({ t: 'word', v })
+    out.push({ t: 'word', v, raw: s.slice(start, i) })
   }
   return out
 }
 
-/** 1つのコマンド（言葉の並び）と、それがパイプの後ろか */
-interface Simple { words: string[]; filter: boolean }
+/** 1つのコマンドとパイプ内の位置、または読み取った exit 文 */
+type Simple = { words: string[]; filter: boolean } | { keyword: 'exit' }
 
 /** if (前の結果) { … } else { … } の形だけを、中のコマンドの並びとして読む。どちらに進んでも、すべてのコマンドを確かめる */
 export function parse(tokens: Token[]): Simple[] | null {
@@ -123,6 +124,14 @@ export function parse(tokens: Token[]): Simple[] | null {
       if (!condition() || !block()) return false
       while (word('elseif')) { i++; if (!condition() || !block()) return false }
       if (word('else')) { i++; if (!block()) return false }
+      return true
+    }
+    // exit はシェルの構文として、引数を省略するか、終了コードをひとつだけ渡す形を読む
+    if (word()?.raw.toLowerCase() === 'exit') {
+      i++
+      const arg = tokens[i]
+      if (arg?.t === 'exitcode' || (arg?.t === 'word' && /^\d+$/.test(arg.raw))) i++
+      found.push({ keyword: 'exit' })
       return true
     }
     let filter = false
@@ -435,7 +444,9 @@ export function devCommand(trust: Trust | null | undefined, command: unknown, cw
   const parts = tokens && parse(tokens)
   if (!parts?.length) return false
   const ctx: Context = { inside }
-  return parts.every(({ words, filter }) => {
+  return parts.every((part) => {
+    if ('keyword' in part) return true
+    const { words, filter } = part
     const [first = '', ...args] = words
     if (!/^[A-Za-z][\w.-]*$/.test(first)) return false
     const name = nameOf(first)

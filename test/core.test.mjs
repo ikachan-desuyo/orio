@@ -1966,6 +1966,8 @@ test('任せる範囲: Gemini は作業場所を足し、範囲の中の編集�
   assert.equal(await last(), 'deny')
 })
 
+const gitWithExitGuards = 'git status -s; git add -A; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; git commit -m "日本語メッセージ"; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; git push'
+
 test('任せる範囲: 普段の開発コマンドとGit管理は、知っている形で範囲の中のものだけを通す', () => {
   const root = path.join(temp, 'trust-dev'), folder = path.join(root, 'work'), data = path.join(root, 'data'), out = path.join(root, 'out')
   fs.mkdirSync(path.join(folder, 'sub'), { recursive: true })
@@ -1979,8 +1981,9 @@ test('任せる範囲: 普段の開発コマンドとGit管理は、知ってい
     'git checkout -b z', 'git stash', 'git stash list', 'git config user.name', 'git --no-pager log -3', 'git.exe status',
     'npm test', 'npm run build', 'npm run check', 'npm run test -- test/core.test.mjs', 'node --test test/a.test.mjs', 'node build.mjs', 'tsc --noEmit', 'cargo test --release', 'go test ./...', 'python -m pytest -q tests',
     'Get-ChildItem -Recurse src', 'Get-Content src/a.ts -Tail 20', 'ls -la',
+    'exit', 'exit 0', 'exit 1', 'exit $lastexitcode', 'EXIT $LastExitCode',
     // つないだもの
-    'git add -A; git commit -m "x"; git push', 'npm run check && npm test', 'git add . && git commit -m "x" && git push origin main',
+    'git add -A; git commit -m "x"; git push', gitWithExitGuards, 'npm run check && npm test', 'git add . && git commit -m "x" && git push origin main',
     'npm run build; if ($LASTEXITCODE -eq 0) { git add -A; git commit -m "build" } else { echo "失敗" }', 'npm run check\nnpm test', 'if (-not $?) { echo "ng" }',
     'npm test 2>&1 | Select-Object -Last 20', 'git log --oneline | head -n 5', 'Get-Content src/a.ts | Select-String "foo"', `git add "${path.join(folder, 'a.txt')}"`,
   ]) assert.ok(ok(x), x)
@@ -2000,6 +2003,10 @@ test('任せる範囲: 普段の開発コマンドとGit管理は、知ってい
     'git log $(rm x)', 'git commit -m "$(rm x)"', 'git commit -m "`whoami`"', 'git commit -m `whoami`', 'echo $env:USERPROFILE', 'git status & calc', 'git status # x', '& git status',
     'git status`; rm x', 'if (Test-Path x) { git push }', 'git status \\" ; rm -rf x ; \\"', 'git commit -m \u201cx\u201d ; rm y', 'git add *', '{ git status }', '(git status)',
     'git status; (rm x)', 'if ($?) { git status', 'echo "x" | git commit -F -', 'git status\\\nrm x', 'FOO=1 npm test', '',
+    // exit は終了コードの決まった形だけを受け付ける
+    'exit foo', 'exit -1', 'exit --help', 'exit 1 2', 'exit (1 + 2)', 'exit 1-2', 'exit "1"', "exit '1'", 'exit 1"2"',
+    'exit $env:PATH', 'exit $?', 'exit $LASTEXITCODE 1', 'echo $LASTEXITCODE', 'echo hi | exit 1', 'exit 1 | out-string',
+    'exit.exe 1', '"exit" 1', 'exit 1 2>&1', 'exit; git rebase main', 'git reset --hard; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }',
   ]) assert.ok(!ok(x), x)
   assert.ok(!ok('git status', out), '作業場所が範囲の外')
   assert.ok(!ok('git status', path.join(folder, '.git')), '作業場所が守る場所')
@@ -2037,7 +2044,7 @@ test('任せる範囲: Gemini は普段の開発コマンドとGit管理だけ�
   await refuse('コマンド: git status')
 
   hub.setTrust({ services: ['gemini'], kinds: ['read', 'edit', 'dev'], current: true })
-  for (const command of ['git status', 'git add -A; git commit -m "x"; git push', 'npm run build; if ($LASTEXITCODE -eq 0) { npm test }']) {
+  for (const command of ['git status', 'git add -A; git commit -m "x"; git push', gitWithExitGuards, 'npm run build; if ($LASTEXITCODE -eq 0) { npm test }']) {
     await hub.send(id, `コマンド: ${command}`)
     assert.equal(await last(), 'allow', command)
     const auto = hub.getSession(id).items.filter((x) => x.type === 'approval' && x.auto).at(-1)
