@@ -6,7 +6,7 @@ import path from 'node:path'
 import http from 'node:http'
 import { after, test } from 'node:test'
 import { crc32 } from 'node:zlib'
-import { checkRule, childEnv, ClaudeAdapter, CodexAdapter, commandRisk, Desk, devCommand, GeminiAdapter, groupModels, Hub, isInside, isNoise, layout, loadTrust, movesFolder, Painter, PhoneServer, pickService, readableCommand, resolveTrust, searchPlaces, stripMark, takeLoras, tree, trusted, VeniceAdapter } from '../dist/core.mjs'
+import { checkRule, childEnv, ClaudeAdapter, CodexAdapter, commandRisk, Desk, devCommand, GeminiAdapter, groupModels, Hub, isInside, isNoise, layout, loadTrust, movesFolder, Painter, PhoneServer, pickService, readableCommand, resolveTrust, searchPlaces, takeLoras, tree, trusted, VeniceAdapter } from '../dist/core.mjs'
 
 const temp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'orio-test-')))
 const hubs = []
@@ -85,44 +85,28 @@ test('APIキーを渡さない', () => {
   assert.ok(!('ANTHROPIC_API_KEY' in env) && !('OPENAI_API_KEY' in env) && Object.keys(env).length > 5)
 })
 
-test('印は途中まで届いた形でも見せない', () => {
-  assert.equal(stripMark('[[PL').text, '')
-  assert.deepEqual(stripMark('[[PLAN]]\nあ'), { kind: 'plan', text: 'あ' })
-  assert.equal(stripMark('[x] 済み').text, '[x] 済み')
-  // 答えや計画の文中で印に触れていても、最初の印で決める
-  assert.deepEqual(stripMark('[[ANSWER]]\n印は [[PLAN]] です'), { kind: 'answer', text: '印は [[PLAN]] です' })
-  assert.deepEqual(stripMark('[[PLAN]]\n[[ANSWER]] を直す'), { kind: 'plan', text: '[[ANSWER]] を直す' })
-  assert.deepEqual(stripMark('調べました。\n[[ANSWER]]\nあ'), { kind: 'answer', text: 'あ' })
-})
-
-test('Codex: 答え・計画・了承・印なし', async () => {
-  const { hub, folder } = setup('codex-plan')
-  const { id } = hub.createSession(folder, 'codex', 'plan')
-  await hub.send(id, '教えて')
+test('Codex: 計画の段階は無く、いつも書き込めるサンドボックスでそのまま進める', async () => {
+  const { hub, folder } = setup('codex-run')
+  const { id } = hub.createSession(folder, 'codex')
+  assert.equal('mode' in hub.state().sessions.find((x) => x.id === id), false)
+  assert.equal(typeof hub.approvePlan, 'undefined')
+  assert.equal(typeof hub.setMode, 'undefined')
+  await hub.send(id, '変えて')
   let session = await settled(hub, id)
   assert.equal(kinds(session), 'user,text')
-  assert.equal(session.items[1].text, '答え')
-  assert.equal(session.title, '教えて')
-  await hub.send(id, '変えて')
+  assert.equal(session.title, '変えて')
+  assert.equal(session.status, 'idle')
+  assert.equal(session.items[1].text, '実行しました workspaceWrite')
+  // AIへの指示にも、計画の段階の話は出さない
+  await hub.send(id, '指示は')
   session = await settled(hub, id)
-  assert.equal(kinds(session), 'user,text,user,plan')
-  assert.equal(session.status, 'waiting')
-  assert.equal(session.items[3].text, '計画の本文')
-  hub.approvePlan(id, session.items[3].id)
-  assert.throws(() => hub.approvePlan(id, session.items[3].id), /終わって/)
-  session = await settled(hub, id)
-  assert.equal(session.items.at(-1).text, '実行しました readOnly,readOnly,workspaceWrite')
-  await hub.send(id, '印なし')
-  session = await settled(hub, id)
-  assert.equal(session.items.at(-1).type, 'plan')
-  await hub.send(id, '変えて（直して）')
-  session = await settled(hub, id)
-  assert.equal(session.items.filter((x) => x.type === 'plan' && x.status === 'waiting').length, 1)
+  assert.doesNotMatch(session.items.at(-1).text, /計画/)
+  assert.ok(!session.items.some((x) => x.type === 'plan'))
 })
 
 test('Codex: 許可の確認、停止、異常終了からの復帰', async () => {
   const { hub, folder } = setup('codex-ask')
-  const { id } = hub.createSession(folder, 'codex', 'ask')
+  const { id } = hub.createSession(folder, 'codex')
   for (const [answer, expected] of [['no', 'decline'], ['once', 'accept'], ['session', 'acceptForSession']]) {
     await hub.send(id, '確認して')
     const item = await until(() => hub.getSession(id).items.find((x) => x.type === 'approval' && x.status === 'waiting'))
@@ -147,7 +131,7 @@ test('Codex: 許可の確認、停止、異常終了からの復帰', async () =
 
 test('Codex: 中断に応じないときは、プロセスごと止めて次から使える', async () => {
   const { hub, folder } = setup('codex-stubborn')
-  const { id } = hub.createSession(folder, 'codex', 'ask')
+  const { id } = hub.createSession(folder, 'codex')
   for (const text of ['応じない', '返事なし']) {
     await hub.send(id, text)
     const notice = await until(() => hub.getSession(id).items.findLast((x) => x.type === 'notice' && x.text.startsWith('pid ')))
@@ -162,7 +146,7 @@ test('Codex: 中断に応じないときは、プロセスごと止めて次か�
 
 test('壊れた履歴は、控えを残して知らせる', async () => {
   const { hub, make, folder, root } = setup('broken')
-  const { id } = hub.createSession(folder, 'codex', 'plan')
+  const { id } = hub.createSession(folder, 'codex')
   await hub.send(id, '教えて')
   await settled(hub, id)
   hub.close()
@@ -183,7 +167,7 @@ test('壊れた履歴は、控えを残して知らせる', async () => {
 
 test('画像: 保存、受け渡し、履歴と一緒に削除', async () => {
   const { hub, folder, root } = setup('image')
-  const { id } = hub.createSession(folder, 'codex', 'plan')
+  const { id } = hub.createSession(folder, 'codex')
   await hub.send(id, 'images', [{ mime: 'image/png', data: PNG }, { mime: 'image/png', data: PNG }])
   const session = await settled(hub, id)
   assert.equal(session.items[1].text, '2枚')
@@ -195,22 +179,47 @@ test('画像: 保存、受け渡し、履歴と一緒に削除', async () => {
   assert.throws(() => hub.getSession(id), /見つかりません/)
 })
 
-test('再起動: 履歴と計画の確認待ちは残り、途中の作業は止まった扱いになる', async () => {
-  const { hub, make, folder } = setup('restart')
-  const plan = hub.createSession(folder, 'codex', 'plan')
-  await hub.send(plan.id, '変えて')
-  await settled(hub, plan.id)
-  const busy = hub.createSession(folder, 'codex', 'ask')
+test('再起動: 履歴は残り、途中の作業は止まった扱いになる。前の版の進め方と計画の了承待ちも読める', async () => {
+  const { hub, make, folder, root } = setup('restart')
+  const old = hub.createSession(folder, 'codex')
+  await hub.send(old.id, '変えて')
+  await settled(hub, old.id)
+  const busy = hub.createSession(folder, 'codex')
   await hub.send(busy.id, '確認して')
   await until(() => hub.getSession(busy.id).items.find((x) => x.type === 'approval'))
   hub.close()
+  // 前の版の記録: 設定とタスクに進め方（mode）があり、計画の了承を待っていた。伝言の印（careful、go）も残っている
+  const data = path.join(root, 'data'), at = path.join(data, 'sessions', old.id)
+  const settings = JSON.parse(fs.readFileSync(path.join(data, 'settings.json'), 'utf8'))
+  fs.writeFileSync(path.join(data, 'settings.json'), JSON.stringify({ ...settings, mode: 'plan' }))
+  const saved = JSON.parse(fs.readFileSync(path.join(at, 'meta.json'), 'utf8'))
+  const from = { id: busy.id, title: 'b', service: 'codex' }
+  fs.writeFileSync(path.join(at, 'meta.json'), JSON.stringify({ ...saved, mode: 'plan', status: 'waiting', activity: '計画の確認待ち', held: true, inbox: [{ id: 'm', at: 1, from, text: '古い伝言', reply: false, ask: false, careful: true, go: true }] }))
+  const items = JSON.parse(fs.readFileSync(path.join(at, 'items.json'), 'utf8'))
+  const plans = [{ id: 'p1', at: 1, type: 'plan', text: '# 前の計画', status: 'approved' }, { id: 'p2', at: 2, type: 'plan', text: '# 了承待ちの計画', status: 'waiting' }]
+  fs.writeFileSync(path.join(at, 'items.json'), JSON.stringify([...items, ...plans]))
+
   const next = make()
-  assert.equal(next.getSession(plan.id).status, 'waiting')
   assert.equal(next.getSession(busy.id).status, 'idle')
   assert.equal(next.getSession(busy.id).items.find((x) => x.type === 'approval').status, 'closed')
-  next.approvePlan(plan.id, next.getSession(plan.id).items.at(-1).id)
-  assert.match((await settled(next, plan.id)).items.at(-1).text, /^実行しました/)
+  // 了承の仕組みは無いので、待ちを閉じて、話しかければ続けられるようにする
+  const back = next.getSession(old.id)
+  assert.equal(back.status, 'idle')
+  assert.equal(back.activity, '')
+  assert.equal('mode' in back, false)
+  assert.equal('mode' in next.state().settings, false)
+  assert.deepEqual(back.items.filter((x) => x.type === 'plan').map((x) => [x.text, x.status]), [['# 前の計画', 'approved'], ['# 了承待ちの計画', 'closed']])
+  assert.match(back.items.at(-1).text, /計画の了承を待つ進め方は無くなりました/)
+  // 画面向けの形でも、計画は省かずに過去の記録として読める
+  assert.deepEqual(next.viewSession(old.id).items.filter((x) => x.type === 'plan').map((x) => x.text), ['# 前の計画', '# 了承待ちの計画'])
+  // 前の版の印が付いた伝言も、そのまま渡せる
+  next.deliver(old.id)
+  assert.match((await settled(next, old.id)).items.at(-1).text, /^実行しました workspaceWrite/)
+  await next.send(old.id, '続けて')
+  assert.match((await settled(next, old.id)).items.at(-1).text, /^実行しました/)
   assert.deepEqual(next.state().settings.recent, [folder])
+  next.close()
+  assert.equal('mode' in JSON.parse(fs.readFileSync(path.join(at, 'meta.json'), 'utf8')), false)
 })
 
 test('ファイル一覧はフォルダーの外を見せない', async () => {
@@ -244,29 +253,29 @@ function fakeClaude(script) {
 }
 const signal = { signal: new AbortController().signal, toolUseID: 'x', requestId: 'x' }
 
-test('Claude: 逐次表示を二重に出さず、計画で区切って続きから実行する', async () => {
-  const { query, calls } = fakeClaude(async function* (first, options) {
-    if (options.permissionMode === 'plan') {
-      yield { type: 'stream_event', event: { type: 'message_start', message: { id: 'm' } } }
-      yield { type: 'stream_event', event: { type: 'content_block_start', index: 0, content_block: { type: 'text' } } }
-      yield { type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: '調べました' } } }
-      yield { type: 'assistant', uuid: 'a', message: { content: [{ type: 'text', text: '調べました' }] } }
-      assert.equal((await options.canUseTool('Write', { file_path: 'a.txt' }, signal)).behavior, 'deny')
-      const result = await options.canUseTool('ExitPlanMode', { plan: '# 計画' }, signal)
-      assert.ok(result.interrupt)
-      yield { type: 'result', is_error: true, errors: ['中断'] }
-    } else yield { type: 'result', is_error: false }
+test('Claude: 逐次表示を二重に出さず、計画の段階なしで始めて続きから話す', async () => {
+  const prompts = []
+  const { query, calls } = fakeClaude(async function* (first) {
+    prompts.push(first.message.content)
+    yield { type: 'stream_event', event: { type: 'message_start', message: { id: 'm' } } }
+    yield { type: 'stream_event', event: { type: 'content_block_start', index: 0, content_block: { type: 'text' } } }
+    yield { type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: '調べました' } } }
+    yield { type: 'assistant', uuid: 'a', message: { content: [{ type: 'text', text: '調べました' }] } }
+    yield { type: 'result', is_error: false }
   })
-  const { hub, folder } = setup('claude-plan', query)
-  const { id } = hub.createSession(folder, 'claude', 'plan')
+  const { hub, folder } = setup('claude-run', query)
+  const { id } = hub.createSession(folder, 'claude')
   await hub.send(id, 'やって')
   let session = await settled(hub, id)
-  assert.equal(kinds(session), 'user,text,plan')
-  hub.approvePlan(id, session.items[2].id)
-  session = await settled(hub, id)
+  assert.equal(kinds(session), 'user,text')
   assert.equal(session.status, 'idle')
+  await hub.send(id, '続けて')
+  session = await settled(hub, id)
+  assert.equal(kinds(session), 'user,text,user,text')
+  assert.deepEqual(prompts, ['やって', '続けて'])
+  assert.deepEqual(calls.map((x) => x.permissionMode), ['default', 'default'])
+  assert.ok(calls.every((x) => !('planModeInstructions' in x)))
   assert.equal(calls[1].resume, 's1')
-  assert.equal(calls[1].permissionMode, 'acceptEdits')
 })
 
 test('Claude: 質問、フォルダーの外への書き込みの許可、会話中だけの許可、画像', async () => {
@@ -278,7 +287,7 @@ test('Claude: 質問、フォルダーの外への書き込みの許可、会話
     yield { type: 'result', is_error: false }
   })
   const { hub, folder } = setup('claude-ask', query)
-  const { id } = hub.createSession(folder, 'claude', 'ask')
+  const { id } = hub.createSession(folder, 'claude')
   await hub.send(id, 'やって', [{ mime: 'image/png', data: PNG }])
   const waiting = (type) => until(() => hub.getSession(id).items.find((x) => x.type === type && x.status === 'waiting'))
   hub.answerQuestion(id, (await waiting('question')).id, { '色は？': ['青'] })
@@ -316,7 +325,7 @@ test('Claude: 返答の後もバックグラウンドの処理を待ち、完了
     } else await closed
   })
   const { hub, folder } = setup('claude-background', query, undefined, [300, 50])
-  const { id } = hub.createSession(folder, 'claude', 'ask')
+  const { id } = hub.createSession(folder, 'claude')
 
   await hub.send(id, '続き')
   let session = await settled(hub, id)
@@ -498,20 +507,19 @@ test('スマホ: 登録、断るべき呼び出し、知らせ、登録の取り
     assert.equal((await post('/api/call', { method: 'state', args: [] }, { Cookie, 'X-Orio': '' })).status, 403)
     assert.equal((await post('/api/call', { method: 'state', args: [] }, { Cookie, Origin: 'https://pc.example.ts.net' })).status, 403)
     assert.equal((await post('/api/call', { method: 'state', args: [] }, { Cookie, Origin: server.publicOrigin })).status, 200)
-    for (const method of ['close', 'forgetFolder', 'constructor', 'listen']) assert.equal((await call(method)).ok, false, method)
+    // 前の版の計画の了承と進め方の切り替えは、もう受け付けない
+    for (const method of ['close', 'forgetFolder', 'constructor', 'listen', 'approvePlan', 'setMode']) assert.equal((await call(method)).ok, false, method)
     assert.match((await call('openFolder', path.join(root, 'data'))).error, /スマホからは開けません/)
-    assert.match((await call('createSession', root, 'codex', 'ask')).error, /先にフォルダー/)
+    assert.match((await call('createSession', root, 'codex')).error, /先にフォルダー/)
     assert.equal(hub.state().settings.recent.length, 1)
 
     const stream = await fetch(at + '/api/events', { headers: { Cookie } })
     let received = ''
     const reading = (async () => { for await (const x of stream.body.pipeThrough(new TextDecoderStream())) received += x })().catch(() => {})
-    const { value: meta } = await call('createSession', folder, 'codex', 'plan')
+    const { value: meta } = await call('createSession', folder, 'codex')
     assert.equal((await call('send', meta.id, '変えて', [{ mime: 'image/png', data: PNG }])).ok, true)
-    const plan = (await settled(hub, meta.id)).items.at(-1)
-    await until(() => received.includes('計画の本文') && received.includes('"waiting"'))
-    assert.equal((await call('approvePlan', meta.id, plan.id)).ok, true)
     assert.match((await settled(hub, meta.id)).items.at(-1).text, /^実行しました/)
+    await until(() => received.includes('実行しました') && received.includes('"idle"'))
 
     server.forget(server.devices[0].id)
     await reading
@@ -549,7 +557,7 @@ test('スマホ: フォルダーを選ぶ、新しく作る、開けない場所
     assert.equal(made, path.join(code, '新しい企画'))
     assert.equal(await call('openFolder', made), made)
     assert.equal(hub.state().settings.recent[0], made)
-    assert.equal((await call('createSession', made, 'codex', 'plan')).folder, made)
+    assert.equal((await call('createSession', made, 'codex')).folder, made)
     assert.equal(await call('openFolder', path.join(code, 'b2')), path.join(code, 'b2'))
   } finally { process.env.USERPROFILE = before }
 })
@@ -591,8 +599,8 @@ test('スマホ: 許可待ちの一覧と、許可待ちの通知', async () => 
     // 画面がつながっていても送る
     const stream = await fetch(at + '/api/events', { headers: { Cookie } })
     const reading = (async () => { for await (const _ of stream.body) {} })().catch(() => {})
-    const a = hub.createSession(folder, 'gemini', 'ask')
-    const b = hub.createSession(folder, 'gemini', 'ask')
+    const a = hub.createSession(folder, 'gemini')
+    const b = hub.createSession(folder, 'gemini')
     hub.rename(a.id, '秘密のタスク名')
     await hub.send(a.id, 'コマンド')
     await hub.send(b.id, 'コマンド')
@@ -663,35 +671,26 @@ test('スマホ: 許可待ちの一覧と、許可待ちの通知', async () => 
   } finally { await server.stop() }
 })
 
-test('Gemini: 答え・計画・了承・許可・計画中の変更・停止', async () => {
+test('Gemini: 答え・続きの会話・許可・停止。計画の進め方には切り替えない', async () => {
   const { hub, folder } = setup('gemini')
-  const { id } = hub.createSession(folder, 'gemini', 'plan')
+  const { id } = hub.createSession(folder, 'gemini')
   await hub.send(id, '教えて')
   let session = await settled(hub, id)
   assert.equal(kinds(session), 'user,tool,text')
   assert.equal(session.items[1].title, 'a.txt を読む')
   assert.equal(session.items[2].text, '答え')
   assert.ok(session.ref)
-  await hub.send(id, '計画して')
+  // 前の版で計画の進め方にした会話も、普通の進め方に戻す。続きから始めたときに送り直される前の会話は、二重に出さない
+  await hub.send(id, '進め方は')
   session = await settled(hub, id)
-  assert.equal(session.items.at(-1).type, 'plan')
-  assert.equal(session.items.at(-1).text, '直します')
-  assert.equal(session.status, 'waiting')
-  hub.approvePlan(id, session.items.at(-1).id)
-  // 続きから始めたときに送り直される前の会話は、二重に出さない
-  session = await settled(hub, id)
-  assert.equal(session.items.at(-1).text, '続き: 実行しました')
-  assert.ok(!session.items.some((x) => x.text === '前の会話'))
+  assert.equal(session.items.at(-1).text, 'default')
+  assert.equal(session.status, 'idle')
+  assert.ok(!session.items.some((x) => x.text === '前の会話' || x.type === 'plan'))
 
-  await hub.send(id, '計画中に書き込んで')
-  session = await settled(hub, id)
-  assert.equal(session.items.at(-1).level, 'error')
-  assert.match(session.items.at(-1).text, /計画の段階なのに、Geminiが x\.txt/)
-
-  hub.setMode(id, 'ask')
-  // 進め方を変えたら、続きの会話の先頭にルールの念押しを付ける。次からは付けない
+  hub.rename(id, '改名')
+  // 名前を変えたら、続きの会話の先頭にルールの念押しを付ける。次からは付けない
   await hub.send(id, '念押しは')
-  assert.match((await settled(hub, id)).items.at(-1).text, /^［念押し］作業「教えて」のタスク「教えて」。日本語で/)
+  assert.match((await settled(hub, id)).items.at(-1).text, /^［念押し］作業「教えて」のタスク「改名」。日本語で/)
   await hub.send(id, '念押しは')
   assert.equal((await settled(hub, id)).items.at(-1).text, 'なし')
   for (const [decision, status, said] of [['once', 'done', 'allow'], ['no', 'declined', 'deny']]) {
@@ -712,16 +711,16 @@ test('Gemini: 答え・計画・了承・許可・計画中の変更・停止', 
 
 test('作業とタスク: 名前、ピン止め、削除、前の形からの引っ越し', async () => {
   const { hub, make, folder, root } = setup('works')
-  const first = hub.createSession(folder, 'codex', 'ask')
+  const first = hub.createSession(folder, 'codex')
   await hub.send(first.id, '最初の依頼')
   await settled(hub, first.id)
-  const second = hub.createSession(folder, 'gemini', 'ask', first.work)
+  const second = hub.createSession(folder, 'gemini', first.work)
   assert.equal(second.work, first.work)
   assert.deepEqual(hub.state().works.map((x) => x.title), ['最初の依頼'])
   hub.renameWork(first.work, '作業A')
   hub.pin(second.id, true)
-  assert.throws(() => hub.createSession(root, 'codex', 'ask', first.work), /別のフォルダー/)
-  assert.throws(() => hub.createSession(folder, 'codex', 'ask', 'x'), /見つかりません/)
+  assert.throws(() => hub.createSession(root, 'codex', first.work), /別のフォルダー/)
+  assert.throws(() => hub.createSession(folder, 'codex', 'x'), /見つかりません/)
   hub.close()
 
   // 作業とタスクが分かれる前の記録
@@ -857,7 +856,7 @@ test('Gitの操作: ブランチ、合流の重なり、戻す、退避、リモ
   await assert.rejects(act({ do: 'push', name: 'main', remote: '--mirror', force: false }), /リモートが見つかりません/)
 
   // タスクが動いている間は、ファイルが変わる操作だけを断る
-  const { id } = hub.createSession(folder, 'gemini', 'ask')
+  const { id } = hub.createSession(folder, 'gemini')
   await hub.send(id, '終わらない')
   await assert.rejects(act({ do: 'checkout', name: 'main' }), /作業中/)
   await act({ do: 'tag', name: 'v2', hash: one, message: '説明' })
@@ -870,7 +869,7 @@ const quiet = async (hub) => { await until(() => hub.busy === 0 && hub.state().s
 
 test('タスクどうし: 頼む、返事が届く、新しく立てる', async () => {
   const { hub, folder } = setup('team')
-  const a = hub.createSession(folder, 'codex', 'ask')
+  const a = hub.createSession(folder, 'codex')
   await hub.send(a.id, '道具:list_tasks {}')
   await quiet(hub)
   assert.match(said(hub, a.id)[1], /まだありません/)
@@ -895,26 +894,25 @@ test('タスクどうし: 頼む、返事が届く、新しく立てる', async 
   await quiet(hub)
   assert.equal(said(hub, b.id).at(-2), '伝言:見て')
   assert.equal(said(hub, a.id).length, count)
-  const other = hub.createSession(folder, 'gemini', 'ask')
+  const other = hub.createSession(folder, 'gemini')
   assert.throws(() => hub.pass(a.id, other.id, 'x', true), /同じ作業/)
 })
 
-test('タスクどうし: 計画の段階からの依頼では、相手も変更しない', async () => {
-  const { hub, folder } = setup('careful')
-  const a = hub.createSession(folder, 'codex', 'plan')
-  const b = hub.createSession(folder, 'gemini', 'ask', a.work)
-  await hub.send(a.id, `道具:send_to_task {"task":"${b.id.slice(0, 8)}","message":"計画して"}`)
-  await until(() => hub.getSession(b.id).status === 'waiting')
-  assert.equal(hub.getSession(b.id).items.at(-1).type, 'plan')
-  assert.deepEqual(hub.getSession(b.id).askers, [{ id: a.id, careful: true }])
-  // 了承して終わると、返事が戻る
-  hub.approvePlan(b.id, hub.getSession(b.id).items.at(-1).id)
-  await until(() => said(hub, a.id).some((x) => x === '返事:続き: 実行しました'))
+test('タスクどうし: 頼まれた側もそのまま始め、許可が要るところだけ確かめて返事を返す', async () => {
+  const { hub, folder } = setup('relay-run')
+  const a = hub.createSession(folder, 'codex')
+  const b = hub.createSession(folder, 'gemini', a.work)
+  await hub.send(a.id, `道具:send_to_task {"task":"${b.id.slice(0, 8)}","message":"コマンド"}`)
+  const ask = await until(() => hub.getSession(b.id).items.find((x) => x.type === 'approval' && x.status === 'waiting'))
+  assert.deepEqual(hub.getSession(b.id).askers, [{ id: a.id }])
+  assert.ok(!hub.getSession(b.id).items.some((x) => x.type === 'plan'))
+  hub.resolveApproval(b.id, ask.id, 'once')
+  await until(() => said(hub, a.id).some((x) => x === '返事:allow'))
 })
 
 test('タスクどうし: 終わらないやり取りは止まり、止めた作業は勝手に動かない', async () => {
   const { hub, folder } = setup('loop')
-  const a = hub.createSession(folder, 'gemini', 'ask'), b = hub.createSession(folder, 'gemini', 'ask', a.work)
+  const a = hub.createSession(folder, 'gemini'), b = hub.createSession(folder, 'gemini', a.work)
   // 相手が作業中に届いたものは、終わってから渡る
   hub.rename(b.id, '相手'); hub.renameWork(a.work, '試し')
   await hub.send(b.id, '終わらない')
@@ -937,7 +935,7 @@ test('タスクどうし: 終わらないやり取りは止まり、止めた作
   hub.dropInbox(a.id)
 
   // 返事が来るたびに、また頼み続ける
-  const c = hub.createSession(folder, 'codex', 'ask'), d = hub.createSession(folder, 'gemini', 'ask', c.work)
+  const c = hub.createSession(folder, 'codex'), d = hub.createSession(folder, 'gemini', c.work)
   hub.rename(d.id, '頼み合い')
   hub.pass(c.id, d.id, 'x', true)
   await quiet(hub)
@@ -948,7 +946,7 @@ test('タスクどうし: 終わらないやり取りは止まり、止めた作
 
 test('タスクどうし: 頼んだ先がさらに頼んだら、その返事を待ってから返す', async () => {
   const { hub, folder } = setup('chain')
-  const a = hub.createSession(folder, 'gemini', 'ask'), b = hub.createSession(folder, 'codex', 'ask', a.work), c = hub.createSession(folder, 'gemini', 'ask', a.work)
+  const a = hub.createSession(folder, 'gemini'), b = hub.createSession(folder, 'codex', a.work), c = hub.createSession(folder, 'gemini', a.work)
   hub.pass(a.id, b.id, `道具:send_to_task {"task":"${c.id.slice(0, 8)}","message":"どう?"}`, true)
   await quiet(hub)
   assert.equal(said(hub, c.id)[0], '伝言:どう?')
@@ -966,7 +964,7 @@ test('タスクどうし: 頼んだ先がさらに頼んだら、その返事を
 
 test('チーム、受け口の守り、前の版の記録', async (t) => {
   const { hub, make, folder, root } = setup('desk')
-  const lead = hub.createTeam(folder, 'ask')
+  const lead = hub.createTeam(folder)
   assert.ok(lead.lead && lead.pinned)
   assert.deepEqual(hub.state().sessions.map((x) => x.title).sort(), ['Claude Codeの担当', 'Codexの担当', 'Geminiの担当', 'まとめ役'].sort())
   await hub.send(hub.state().sessions.find((x) => x.service === 'gemini').id, '依頼')
@@ -1000,7 +998,7 @@ test('再起動: 動いている作業を待ち、断られた・止めた・壊
   const told = []
   hub.listen((x) => { if (x.type === 'restart') told.push([x.waiting, x.problem ?? '']) })
   hub.restarter = { check: () => problem, go: () => { gone++ } }
-  const a = hub.createSession(folder, 'codex', 'ask'), b = hub.createSession(folder, 'gemini', 'ask', a.work)
+  const a = hub.createSession(folder, 'codex'), b = hub.createSession(folder, 'gemini', a.work)
   const asked = (id) => until(() => hub.getSession(id).items.find((x) => x.type === 'approval' && x.status === 'waiting'))
   const last = (h, id) => h.getSession(id).items.at(-1).text
 
@@ -1034,10 +1032,13 @@ test('再起動: 動いている作業を待ち、断られた・止めた・壊
   assert.throws(() => hub.restart(), /本体がありません/)
   problem = ''
 
-  // 計画の確認待ちは、再起動しても残る。返事を待っている相手も忘れない
-  const c = hub.createSession(folder, 'gemini', 'plan', a.work)
-  hub.pass(a.id, c.id, '計画して', true)
-  await until(() => hub.getSession(c.id).status === 'waiting' && hub.busy === 0)
+  // 止めてあるタスクに届いた依頼は、再起動しても残る。返事を待っている相手も忘れない
+  const c = hub.createSession(folder, 'gemini', a.work)
+  await hub.send(c.id, '終わらない')
+  await until(() => hub.getSession(c.id).activity === '考えています')
+  await hub.stop(c.id)
+  await hub.send(a.id, `道具:send_to_task {"task":"${c.id.slice(0, 8)}","message":"あとで見て"}`)
+  await settled(hub, a.id)
   await hub.send(a.id, '道具:restart_orio {}')
   hub.resolveApproval(a.id, (await asked(a.id)).id, 'once')
   await until(() => gone === 1)
@@ -1046,7 +1047,7 @@ test('再起動: 動いている作業を待ち、断られた・止めた・壊
   const next = make()
   assert.ok(next.state().restarted && !next.state().restart)
   assert.match(last(next, a.id), /再起動しました/)
-  assert.deepEqual([next.getSession(c.id).status, next.getSession(c.id).askers.map((x) => x.id)], ['waiting', [a.id]])
+  assert.deepEqual([next.getSession(c.id).status, next.getSession(c.id).held, next.getSession(c.id).inbox.map((x) => [x.from.id, x.ask])], ['idle', true, [[a.id, true]]])
   next.close()
   assert.ok(!make().state().restarted)
 })
@@ -1069,14 +1070,14 @@ test('モデルと利用枠', async () => {
   assert.equal(hub.limits(true), kept)
   assert.notEqual(hub.limits(), kept)
   // 画面で選んだモデルで、最初の依頼から始める
-  assert.equal(hub.createSession(folder, 'codex', 'plan', undefined, false, { model: 'm2', effort: '' }).model, 'm2')
-  assert.throws(() => hub.createSession(folder, 'codex', 'plan', undefined, false, { model: '--x', effort: '' }), /正しくありません/)
+  assert.equal(hub.createSession(folder, 'codex', undefined, false, { model: 'm2', effort: '' }).model, 'm2')
+  assert.throws(() => hub.createSession(folder, 'codex', undefined, false, { model: '--x', effort: '' }), /正しくありません/)
 
   assert.deepEqual(groupModels('Fetching...\ng-4-high\tG 4 (High)\r\ng-4-xhigh\tG 4 (XHigh)\ng-4-medium\tG 4 (Medium)\norch\tOrch (Neon)\n'), [
     { id: 'g-4', label: 'G 4', efforts: ['medium', 'high', 'xhigh'], effort: 'medium', standard: false }, { id: 'orch', label: 'Orch (Neon)', efforts: [], effort: '', standard: false }])
 
   hub.setSettings({ models: { codex: { model: 'm2', effort: '' } } })
-  const { id, model } = hub.createSession(folder, 'codex', 'ask')
+  const { id, model } = hub.createSession(folder, 'codex')
   assert.equal(model, 'm2')
   await hub.send(id, 'モデルは'); await settled(hub, id)
   hub.setModel(id, 'm1', 'high')
@@ -1086,7 +1087,7 @@ test('モデルと利用枠', async () => {
   assert.equal((await settled(hub, id)).items.at(-1).text, 'm2/high m1/high m1/low')
   assert.throws(() => hub.setModel(id, '--x', ''), /正しくありません/)
 
-  const c = hub.createSession(folder, 'claude', 'ask')
+  const c = hub.createSession(folder, 'claude')
   hub.setModel(c.id, 'opus', 'low')
   await hub.send(c.id, 'x'); await settled(hub, c.id)
   assert.equal(asked[0].model, 'opus'); assert.equal(asked[0].effort, 'low')
@@ -1096,7 +1097,7 @@ test('モデルと利用枠', async () => {
 
 test('AIからOrioを操作する。戻せるものはすぐ行い、重いものは確かめる', async () => {
   const { hub, folder, root } = setup('operate')
-  const a = hub.createSession(folder, 'codex', 'plan'), b = hub.createSession(folder, 'codex', 'plan', a.work)
+  const a = hub.createSession(folder, 'codex'), b = hub.createSession(folder, 'codex', a.work)
   hub.rename(b.id, '相手')
   const meta = (id) => hub.state().sessions.find((x) => x.id === id), shown = []
   hub.listen((x) => { if (x.type === 'show') shown.push([x.session === a.id, x.show]) })
@@ -1113,7 +1114,7 @@ test('AIからOrioを操作する。戻せるものはすぐ行い、重いも�
     if (meta(a.id)) assert.equal(items.some((x) => x.type === 'approval'), !!answer, name)
     return items.at(-1)?.text
   }
-  // 計画の段階でも、計画なしで行う
+  // 戻せる操作は、確かめずにそのまま行う
   assert.match(await use('update_task', { task: 'self', pinned: true, title: '管理' }), /ピン留め/)
   assert.deepEqual([meta(a.id).pinned, meta(a.id).title], [true, '管理'])
   await use('update_task', { task: '相手', model: 'm1', effort: 'high' })
@@ -1146,9 +1147,11 @@ test('AIからOrioを操作する。戻せるものはすぐ行い、重いも�
   assert.deepEqual([task('設定で').service, task('設定で').model], ['codex', ''])
   hub.setSettings({ autoService: false, autoModel: false })
 
+  // 前の版の進め方（mode）は、もう変えるものとして扱わない
+  assert.match(await use('update_task', { task: 'self', mode: 'ask' }), /変えるものを書いて/)
+  assert.equal('mode' in meta(a.id), false)
+
   // 確かめるもの
-  await use('update_task', { task: 'self', mode: 'ask' }, 'no')
-  assert.equal(meta(a.id).mode, 'plan')
   await use('control_task', { task: '相手', action: 'delete' }, 'no')
   assert.ok(meta(b.id))
   await use('control_task', { task: '相手', action: 'delete' }, 'once')
@@ -1157,7 +1160,7 @@ test('AIからOrioを操作する。戻せるものはすぐ行い、重いも�
   assert.ok(hub.state().works.some((x) => x.title === '別の作業'))
   const other = path.join(root, 'other')
   fs.mkdirSync(other)
-  const far = hub.createSession(other, 'codex', 'plan')
+  const far = hub.createSession(other, 'codex')
   hub.rename(far.id, '遠く')
   assert.match(await use('list_tasks', { all: true }), /遠く/)
   await use('read_task', { task: '遠く' }, 'no')
@@ -1169,15 +1172,16 @@ test('AIからOrioを操作する。戻せるものはすぐ行い、重いも�
 
 test('完了したタスクを、会話を残したまま閉じて戻す', async () => {
   const { hub, make, folder } = setup('close')
-  const a = hub.createSession(folder, 'codex', 'ask'), b = hub.createSession(folder, 'codex', 'plan', a.work)
+  const a = hub.createSession(folder, 'codex'), b = hub.createSession(folder, 'codex', a.work)
   hub.rename(b.id, '相手')
   const meta = (h, id) => h.state().sessions.find((x) => x.id === id)
-  // 計画の確認を待っているタスクや、返答を終えただけのタスクを、勝手に閉じない
-  await hub.send(b.id, 'あとで:x'); await settled(hub, b.id)
+  // 許可の確認を待っているタスクや、返答を終えただけのタスクを、勝手に閉じない
+  await hub.send(b.id, '確認して')
+  const ask = await until(() => hub.getSession(b.id).items.find((x) => x.type === 'approval' && x.status === 'waiting'))
   assert.equal(meta(hub, b.id).status, 'waiting')
-  assert.throws(() => hub.closeTask(b.id), /確認を待っている/)
+  assert.throws(() => hub.closeTask(b.id), /作業中|確認を待っている/)
   assert.ok(!meta(hub, a.id).closed && !meta(hub, b.id).closed)
-  hub.setMode(b.id, 'ask')
+  hub.resolveApproval(b.id, ask.id, 'once'); await settled(hub, b.id)
   await hub.send(b.id, 'こんにちは'); await settled(hub, b.id)
   // ピン止めしているものは閉じない。閉じたものをピン止めすると、一覧に戻る
   hub.pin(b.id, true)
@@ -1242,7 +1246,7 @@ test('Venice: キーを確かめて登録し、使用料を出し、AIが立て�
   assert.deepEqual((await hub.models('venice')).map((x) => [x.id, x.standard, x.note]), [['code', true, '$2 / $4'], ['big', false, '$9 / $9']])
   assert.equal((await hub.limits()).at(-1).note, '残高 $5.50')
 
-  const { id } = hub.createSession(folder, 'venice', 'ask')
+  const { id } = hub.createSession(folder, 'venice')
   await hub.send(id, 'モデルは')
   assert.deepEqual((await settled(hub, id)).items.slice(-2).map((x) => x.text), ['code/low', 'Veniceの使用料: 約 $0.0020（概算）'])
   const config = fs.readFileSync(path.join(home, 'config.toml'), 'utf8')
@@ -1252,7 +1256,7 @@ test('Venice: キーを確かめて登録し、使用料を出し、AIが立て�
   // Veniceにだけ、画像を読み込み直さないよう伝える
   await hub.send(id, '指示は')
   assert.match((await settled(hub, id)).items.at(-2).text, /view_image などで読み込まないで[\s\S]*!\[説明\]\(相対パス\)[\s\S]*送信サイズの上限/)
-  const plain = hub.createSession(folder, 'codex', 'ask')
+  const plain = hub.createSession(folder, 'codex')
   await hub.send(plain.id, '指示は')
   const plainText = (await settled(hub, plain.id)).items.at(-1).text
   assert.match(plainText, /日本語で書いて/)
@@ -1264,7 +1268,7 @@ test('Venice: キーを確かめて登録し、使用料を出し、AIが立て�
   assert.doesNotMatch(tooLarge, /<html|nginx/)
 
   // 料金がかかるので、チームには入れず、AIが立てるときは確かめる
-  const lead = hub.createTeam(folder, 'ask')
+  const lead = hub.createTeam(folder)
   assert.deepEqual(hub.state().sessions.filter((x) => x.work === lead.work).map((x) => x.service), ['codex', 'codex'])
   await hub.send(lead.id, '道具:create_task {"service":"venice","title":"x","message":"x"}')
   const ask = await until(() => hub.getSession(lead.id).items.find((x) => x.type === 'approval' && x.status === 'waiting'))
@@ -1364,12 +1368,9 @@ test('画像: ComfyUIとSD WebUIで作って保存し、AIからは許可を得�
   assert.equal(asked.at(-1).override_settings_restore_afterwards, true)
   assert.equal(hub.state().settings.draw.model, 'm2.safetensors')
 
-  // AIから。計画の段階では作らず、すぐ始めるときは許可を求める
+  // AIから。作る前に許可を求める
   const ask = '道具:generate_image {"prompt":"tree","size":"square","path":"art/tree.png"}'
-  const { id } = hub.createSession(folder, 'codex', 'plan')
-  await hub.send(id, ask); await settled(hub, id)
-  assert.ok(!fs.existsSync(path.join(folder, 'art')))
-  hub.setMode(id, 'ask')
+  const { id } = hub.createSession(folder, 'codex')
   for (const [answer, file] of [['no', null], ['once', 'art/tree.png'], ['once', 'art/tree-2.png']]) {
     const custom = file === 'art/tree-2.png'
     await hub.send(id, custom ? '道具:generate_image {"prompt":"tree","path":"art/tree.png","width":768,"height":960,"seed":13,"steps":21,"cfg":8.5,"sampler_name":"Euler"}' : ask)
@@ -1532,7 +1533,7 @@ test('画像: generate_imageの既定値、VAE、エンジン切替、表記変�
   hub.setDraw(defaults)
   const reloaded = make()
   assert.deepEqual(reloaded.state().settings.draw, hub.state().settings.draw)
-  const { id } = reloaded.createSession(folder, 'codex', 'ask')
+  const { id } = reloaded.createSession(folder, 'codex')
   const use = async (name, input) => {
     await reloaded.send(id, `道具:${name} ${JSON.stringify(input)}`)
     if (name === 'generate_image') {
@@ -1686,7 +1687,7 @@ test('画像: SD WebUIのADetailer（顔補正）の送信、記録、ComfyUIで
 
   // AIの道具: change_settings と generate_image、image_models
   reloaded.openFolder(folder)
-  const { id } = reloaded.createSession(folder, 'codex', 'ask')
+  const { id } = reloaded.createSession(folder, 'codex')
   const use = async (name, input) => {
     await reloaded.send(id, `道具:${name} ${JSON.stringify(input)}`)
     if (name === 'generate_image') {
@@ -1759,7 +1760,7 @@ test('任せる範囲: 検索は、パターンに書かれた場所も見る', 
   fs.mkdirSync(outside, { recursive: true })
   fs.symlinkSync(path.resolve(outside), path.join(folder, 'link'), 'junction')
   hub.setTrust({ services: ['claude'], kinds: ['read'], current: true })
-  const { id } = hub.createSession(folder, 'claude', 'ask')
+  const { id } = hub.createSession(folder, 'claude')
   await hub.send(id, '探して')
   for (const _ of bad) hub.resolveApproval(id, (await until(() => hub.getSession(id).items.find((x) => x.type === 'approval' && x.status === 'waiting'))).id, 'no')
   await settled(hub, id)
@@ -1788,11 +1789,6 @@ test('任せる範囲: 設定の確かめ、保存、解除', () => {
 test('任せる範囲: Claude は公式の設定で渡し、範囲の中の読み書きだけを確かめない', async () => {
   const seen = []
   const { query, calls } = fakeClaude(async function* (first, options) {
-    if (options.permissionMode === 'plan') {
-      seen.push((await options.canUseTool('Write', { file_path: 'a.txt' }, signal)).behavior)
-      yield { type: 'result', is_error: false }
-      return
-    }
     for (const [name, input] of [['Write', { file_path: 'a.txt', content: 'x' }], ['Write', { file_path: '.git/config', content: 'x' }], ['Bash', { command: 'npm test' }], ['Write', { file_path: 'b.txt' }]]) {
       seen.push((await options.canUseTool(name, input, name === 'Write' && input.file_path === 'b.txt' ? { ...signal, suppressAlwaysAllowRule: true } : signal)).behavior)
     }
@@ -1801,7 +1797,7 @@ test('任せる範囲: Claude は公式の設定で渡し、範囲の中の読�
   const { hub, folder, root } = setup('trust-claude', query)
   const extra = path.join(root, 'extra')
   fs.mkdirSync(extra)
-  const { id } = hub.createSession(folder, 'claude', 'ask')
+  const { id } = hub.createSession(folder, 'claude')
   const answerAll = async (expected) => {
     for (let i = 0; i < expected; i++) {
       const item = await until(() => hub.getSession(id).items.find((x) => x.type === 'approval' && x.status === 'waiting'))
@@ -1828,20 +1824,13 @@ test('任せる範囲: Claude は公式の設定で渡し、範囲の中の読�
   assert.equal(auto.length, 1)
   assert.equal(auto[0].status, 'approved')
   assert.equal(hub.pendingApprovals().length, 0)
-
-  // 計画の段階は今までどおり読むだけ
-  hub.setMode(id, 'plan')
-  await hub.send(id, '計画して')
-  await settled(hub, id)
-  assert.equal(calls[2].additionalDirectories, undefined)
-  assert.equal(calls[2].allowedTools, undefined)
-  assert.deepEqual(seen, ['deny'])
+  assert.ok(calls.every((x) => x.permissionMode === 'default'))
 })
 
 test('任せる範囲: 自動判定は、範囲の中のタスクだけを公式の機能に任せ、Orioの設定は守る', async () => {
   const { query, calls } = fakeClaude(async function* () { yield { type: 'result', is_error: false } })
   const { hub, folder, root } = setup('trust-auto', query)
-  const claude = hub.createSession(folder, 'claude', 'ask').id, codex = hub.createSession(folder, 'codex', 'ask').id
+  const claude = hub.createSession(folder, 'claude').id, codex = hub.createSession(folder, 'codex').id
   const judge = async () => { await hub.send(codex, '判定は'); return (await settled(hub, codex)).items.at(-1).text }
   const go = async () => { await hub.send(claude, 'やって'); await settled(hub, claude); return calls.at(-1) }
   assert.equal((await go()).permissionMode, 'default')
@@ -1853,10 +1842,6 @@ test('任せる範囲: 自動判定は、範囲の中のタスクだけを公式
   assert.ok(auto.askWhenAutoModeCannotCheck)
   assert.ok(auto.disallowedTools.some((x) => /^Edit\(\/\/[a-z]\/.*\/trust-auto\/data\/\*\*\)$/.test(x)), String(auto.disallowedTools))
   assert.equal(await judge(), 'auto_review')
-  // 計画の段階では任せない
-  hub.setMode(claude, 'plan')
-  assert.equal((await go()).permissionMode, 'plan')
-  hub.setMode(claude, 'ask')
 
   // 作業フォルダーが範囲の外なら任せない
   const extra = path.join(root, 'extra')
@@ -1867,24 +1852,14 @@ test('任せる範囲: 自動判定は、範囲の中のタスクだけを公式
   for (const x of ['gemini', 'venice']) assert.ok(!resolveTrust({ ...TRUST_OFF, services: [x], kinds: ['auto'], current: true }, x, folder, path.join(root, 'data')).auto)
 })
 
-test('任せる範囲: 了承した計画の続きで頼んだタスクは、計画を出し直さない', async () => {
+test('任せる範囲: ほかのタスクに立てて頼んだものは、そのまま始めて返事を返す', async () => {
   const { hub, folder } = setup('trust-go')
-  const boss = hub.createSession(folder, 'codex', 'plan').id
-  const ask = async (title) => {
-    await hub.send(boss, `あとで:create_task ${JSON.stringify({ service: 'gemini', title, message: '計画して' })}`)
-    const plan = (await settled(hub, boss)).items.findLast((x) => x.type === 'plan')
-    hub.approvePlan(boss, plan.id)
-    const made = await until(() => hub.state().sessions.find((x) => x.title === title))
-    return until(() => { const x = hub.getSession(made.id); return hub.busy === 0 && x.items.length > 1 && x })
-  }
-  assert.equal((await ask('前')).items.at(-1).type, 'plan')
-  hub.setTrust({ services: ['codex'], kinds: ['orio'], current: true })
-  const done = await ask('後')
-  assert.ok(!done.items.some((x) => x.type === 'plan'), kinds(done))
-  // 計画の段階から頼んだものは、任せていても調べるだけ
-  await hub.send(boss, `道具:create_task ${JSON.stringify({ service: 'gemini', title: '調べ', message: '計画して' })}`)
+  const boss = hub.createSession(folder, 'codex').id
+  await hub.send(boss, `道具:create_task ${JSON.stringify({ service: 'gemini', title: '調べ', message: 'お願い' })}`)
   const made = await until(() => hub.state().sessions.find((x) => x.title === '調べ'))
-  await until(() => hub.busy === 0 && hub.getSession(made.id).items.at(-1)?.type === 'plan')
+  const done = await until(() => { const x = hub.getSession(made.id); return hub.busy === 0 && x.items.length > 1 && x })
+  assert.equal(kinds(done), 'user,text')
+  assert.equal(done.items.at(-1).text, 'はい')
 })
 
 test('Orioの外での変更とコミットを、開いている画面に知らせる', async () => {
@@ -1914,7 +1889,7 @@ test('任せる範囲: Codex は書き込める場所を足し、範囲の中の
   const { hub, folder, root } = setup('trust-codex')
   const extra = path.join(root, 'extra')
   fs.mkdirSync(extra)
-  const { id } = hub.createSession(folder, 'codex', 'ask')
+  const { id } = hub.createSession(folder, 'codex')
   const last = async () => (await settled(hub, id)).items.at(-1).text
   await hub.send(id, '書ける場所')
   assert.equal(await last(), '[]')
@@ -1943,7 +1918,7 @@ test('任せる範囲: Gemini は作業場所を足し、範囲の中の編集�
   const { hub, folder, root } = setup('trust-gemini')
   const extra = path.join(root, 'extra')
   fs.mkdirSync(extra)
-  const { id } = hub.createSession(folder, 'gemini', 'ask')
+  const { id } = hub.createSession(folder, 'gemini')
   const last = async () => (await settled(hub, id)).items.at(-1).text
   await hub.send(id, '作業場所')
   assert.equal(await last(), 'なし')
@@ -2036,7 +2011,7 @@ test('任せる範囲: Gemini は普段の開発コマンドとGit管理だけ�
   const { hub, folder, root } = setup('trust-gemini-dev')
   const outside = path.join(root, 'out')
   fs.mkdirSync(outside)
-  const { id } = hub.createSession(folder, 'gemini', 'ask')
+  const { id } = hub.createSession(folder, 'gemini')
   const last = async () => (await settled(hub, id)).items.at(-1).text
   const refuse = async (text) => {
     await hub.send(id, text)

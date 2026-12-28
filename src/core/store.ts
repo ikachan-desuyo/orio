@@ -5,7 +5,7 @@ import { DRAW_DEFAULTS, ENGINES } from './draw.ts'
 import { loadTrust, TRUST_DEFAULTS } from './trust.ts'
 import { adetailerDenoiseError, DRAW_NUMBERS, drawNumberError, type DrawNumber, type DrawSettings, type Item, type Session, type SessionMeta, type Settings, type Work } from '../shared.ts'
 
-const DEFAULTS: Settings = { palette: 'shinryoku', service: 'claude', mode: 'plan', recent: [], models: {}, draw: DRAW_DEFAULTS, trust: TRUST_DEFAULTS, autoService: false, autoModel: false, notifyPc: true }
+const DEFAULTS: Settings = { palette: 'shinryoku', service: 'claude', recent: [], models: {}, draw: DRAW_DEFAULTS, trust: TRUST_DEFAULTS, autoService: false, autoModel: false, notifyPc: true }
 const EXTENSIONS: Record<string, string> = { 'image/png': '.png', 'image/jpeg': '.jpg', 'image/gif': '.gif', 'image/webp': '.webp' }
 
 function writeJson(file: string, value: unknown) {
@@ -32,6 +32,8 @@ export class Store {
   constructor(private root: string) {
     fs.mkdirSync(path.join(root, 'sessions'), { recursive: true })
     this.settings = { ...DEFAULTS, ...readJson(path.join(root, 'settings.json')) }
+    // 前の版の「計画を確認」「すぐ始める」の選択。今は使わないので、次に保存するときに消す
+    delete (this.settings as Partial<Settings> & { mode?: unknown }).mode
     const draw: Partial<DrawSettings> & { webuiLauncher?: string } = { ...this.settings.draw }
     // 前の版は、ソフトの場所を決め打ちで保存していた
     if (draw.webuiLauncher !== undefined) {
@@ -64,7 +66,9 @@ export class Store {
       if (meta?.id !== id) continue
       // 前の版の記録に無いものを補う
       if (meta.service === 'gemini') splitLevel(meta)
-      this.sessions.set(id, { ...{ lead: false, model: '', effort: '', inbox: [], held: false, askers: [] }, ...meta })
+      // 前の版の進め方（mode）は使わないので外す。伝言に残る前の版の印（careful、go）は、読まれないだけで害はない
+      const { mode: _mode, ...rest } = meta as SessionMeta & { mode?: unknown }
+      this.sessions.set(id, { ...{ lead: false, model: '', effort: '', inbox: [], held: false, askers: [] }, ...rest })
     }
     const works: unknown = readJson(path.join(root, 'works.json'))
     for (const work of Array.isArray(works) ? works as Work[] : []) this.works.set(work.id, work)

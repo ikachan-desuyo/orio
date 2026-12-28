@@ -6,7 +6,6 @@ const MAX_TITLE = 40
 const WHAT: Record<AttentionKind, string> = {
   done: '作業が終わりました',
   failed: '問題が起きて止まりました',
-  plan: '計画の確認を待っています',
   question: '質問への答えを待っています',
   approval: '許可を待っています',
 }

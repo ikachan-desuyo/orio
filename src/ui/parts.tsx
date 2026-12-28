@@ -321,14 +321,13 @@ function WorkGroup({ items }: { items: WorkItem[] }) {
   )
 }
 
-function Plan({ item, busy, act, onRevise, ...markdown }: MarkdownProps & { item: PlanItem; busy: boolean; act: Act; onRevise(): void }) {
+/** 前の版の「計画を確認」で出た計画。今は過去の記録として読むだけで、了承などはできない */
+function Plan({ item, ...markdown }: MarkdownProps & { item: PlanItem }) {
   return (
-    <section class={`card ${item.status === 'waiting' ? 'open' : ''}`}>
+    <section class="card">
       <h2>計画</h2>
       <Markdown text={item.text} {...markdown} />
-      {item.status === 'waiting'
-        ? <div class="acts"><button class="go" disabled={busy} onClick={() => act((id) => hub.approvePlan(id, item.id))}>進めてもらう</button><button class="sub" onClick={onRevise}>直してほしい</button></div>
-        : <p class="acts done">{item.status === 'approved' ? '了承しました' : '実行していません'}</p>}
+      <p class="acts done">{item.status === 'approved' ? '了承しました' : '実行していません'}</p>
     </section>
   )
 }
@@ -419,8 +418,7 @@ function Handoff({ item, onOpen }: { item: HandoffItem; onOpen(id: string): void
 
 export type Act = (run: (session: string) => Promise<unknown>) => void
 type ItemViewProps = MarkdownProps & {
-  item: Item; session: string; busy: boolean; act: Act
-  onRevise(): void
+  item: Item; session: string; act: Act
   /** 送り主のタスクを開く */
   onOpen(id: string): void
   onPass?(text: string): void
@@ -456,14 +454,14 @@ export function ConversationItems({ items, onEarlier, ...props }: Omit<ItemViewP
   </ToolClock></SessionId.Provider>
 }
 
-function ItemView({ item, session, busy, act, onRevise, onPass, onOpen, ...markdown }: ItemViewProps) {
+function ItemView({ item, session, act, onPass, onOpen, ...markdown }: ItemViewProps) {
   switch (item.type) {
     case 'user': if (item.from) return <Received item={item} onOpen={onOpen} {...markdown} />
       return <div class="me">{item.images.length > 0 && <div class="shots">{item.images.map((x) => <StoredImage key={x} session={session} name={x} onOpen={markdown.onImage} />)}</div>}{item.text}</div>
     case 'text': return <div class="said"><Markdown text={item.text} {...markdown} />{onPass && <button class="pass" title="この返答を、ほかのタスクに渡して意見や作業を頼む" onClick={() => onPass(item.text)}><Icon name="pass" />ほかのタスクに渡す</button>}</div>
     case 'tool': return <Tool item={item} />
     case 'thought': return <Thought item={item} />
-    case 'plan': return <Plan item={item} busy={busy} act={act} onRevise={onRevise} {...markdown} />
+    case 'plan': return <Plan item={item} {...markdown} />
     case 'approval': return <Approval item={item} act={act} />
     case 'question': return <Ask item={item} act={act} />
     case 'notice': return <p class={`note ${item.level}`}>{item.text}</p>

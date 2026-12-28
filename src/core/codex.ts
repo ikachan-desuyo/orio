@@ -3,7 +3,7 @@ import path from 'node:path'
 import readline from 'node:readline'
 import { normalizeProgress } from '../progress.mts'
 import type { Limit, ModelInfo } from '../shared.ts'
-import { clip, GO_AHEAD, PLAN_PROMPT, reportProgress, span, stripMark, type Adapter, type Run } from './adapter.ts'
+import { clip, reportProgress, span, type Adapter, type Run } from './adapter.ts'
 import { DESK, deskCall } from './desk.ts'
 import { commandRisk, fileRisk } from './risk.ts'
 import { childEnv, findTool } from './tools.ts'
@@ -28,7 +28,7 @@ export interface Host {
   /** 1回の依頼で使った量 */
   spent(run: Run, model: string, tokens: Tokens): Promise<void>
 }
-interface Active { spent: Tokens; run: Run; turn: string; texts: Map<string, string>; last: string; outputs: Map<string, string>; files: Map<string, Json[]>
+interface Active { spent: Tokens; run: Run; turn: string; texts: Map<string, string>; outputs: Map<string, string>; files: Map<string, Json[]>
   /** 考えている途中の中身。要約（summary）と、モデルによっては生の思考（content）が、段落ごとに届く */
   thoughts: Map<string, { summary: string[]; content: string[] }>
   done(error?: Error): void
@@ -135,7 +135,7 @@ export class CodexAdapter implements Adapter {
     }
   }
 
-  async run(run: Run): Promise<{ plan: string | null }> {
+  async run(run: Run): Promise<void> {
     // まず穏やかに中断を頼み、応じなければ止める。Codexは1つを使い回しているので、動いている他の会話も止まる
     let timer: NodeJS.Timeout | undefined
     const stop = () => {
@@ -210,7 +210,7 @@ export class CodexAdapter implements Adapter {
     })))
   }
 
-  async #turn(run: Run): Promise<{ plan: string | null }> {
+  async #turn(run: Run): Promise<void> {
     await this.#start()
     const pick = await this.#pick(run), extra = await this.host?.thread(pick.model!), summary = await this.#summary(run.folder)
     const settings = {
@@ -218,8 +218,8 @@ export class CodexAdapter implements Adapter {
       cwd: run.folder,
       developerInstructions: [INSTRUCTIONS, this.host?.instructions, run.brief].filter(Boolean).join('\n\n').trim(),
       config: { ...extra?.config, ...(run.desk ? { [`mcp_servers.${DESK}`]: { url: run.desk.url, http_headers: { Authorization: run.desk.authorization }, default_tools_approval_mode: 'approve', tool_timeout_sec: 1800 } } : {}) },
-      approvalPolicy: run.stage === 'plan' ? 'never' : 'on-request',
-      sandbox: run.stage === 'plan' ? 'read-only' : 'workspace-write',
+      approvalPolicy: 'on-request',
+      sandbox: 'workspace-write',
     }
     let thread = run.ref
     if (!thread) {
@@ -232,16 +232,16 @@ export class CodexAdapter implements Adapter {
     }
     run.signal.throwIfAborted()
 
-    const text = run.stage === 'plan' ? PLAN_PROMPT + run.text : run.stage === 'execute' ? GO_AHEAD : run.text
+    const { text } = run
     // 任せたフォルダーは、Codex の公式のサンドボックスで書き込める場所に足す。通信は開けない
-    const roots = run.stage !== 'plan' && run.trust?.kinds.includes('edit') ? run.trust.extra : []
+    const roots = run.trust?.kinds.includes('edit') ? run.trust.extra : []
     // サンドボックスの外に出る許可を、公式の自動判定に任せるか。指定は次の回にも残るので、解除したら戻す。任せていなければCodexの設定のまま
-    const auto = run.stage !== 'plan' && !!run.trust?.auto
+    const auto = !!run.trust?.auto
     const reviewer = auto ? { approvalsReviewer: 'auto_review' } : this.#reviewed.has(thread) ? { approvalsReviewer: 'user' } : {}
     if (auto) this.#reviewed.add(thread); else this.#reviewed.delete(thread)
     const finished = Promise.withResolvers<void>()
     const active: Active = {
-      spent: { input: 0, cached: 0, output: 0 }, run, turn: '', texts: new Map(), last: '', outputs: new Map(), files: new Map(), thoughts: new Map(),
+      spent: { input: 0, cached: 0, output: 0 }, run, turn: '', texts: new Map(), outputs: new Map(), files: new Map(), thoughts: new Map(),
       done: (error) => (error ? finished.reject(error) : finished.resolve()),
     }
     finished.promise.catch(() => {})
@@ -254,9 +254,7 @@ export class CodexAdapter implements Adapter {
       const started = await this.#request('turn/start', {
         threadId: thread, cwd: run.folder, approvalPolicy: settings.approvalPolicy, ...pick,
         ...reviewer, ...summary,
-        sandboxPolicy: run.stage === 'plan'
-          ? { type: 'readOnly', networkAccess: false }
-          : { type: 'workspaceWrite', writableRoots: roots, networkAccess: false, excludeTmpdirEnvVar: false, excludeSlashTmp: false },
+        sandboxPolicy: { type: 'workspaceWrite', writableRoots: roots, networkAccess: false, excludeTmpdirEnvVar: false, excludeSlashTmp: false },
         input: [{ type: 'text', text, text_elements: [] }, ...run.images.map((file) => ({ type: 'localImage', path: file }))],
       })
       active.turn = started.turn.id
@@ -268,12 +266,6 @@ export class CodexAdapter implements Adapter {
       if (this.host && active.spent.input + active.spent.output > 0) await this.host.spent(run, pick.model!, active.spent)
     }
     run.signal.throwIfAborted()
-    if (run.stage !== 'plan' || !active.last) return { plan: null }
-    // 印が無い返答は、変更を伴うか分からないので計画として扱い、了承なしには進めない
-    const reply = stripMark(active.texts.get(active.last)!)
-    if (reply.kind === 'answer') return { plan: null }
-    run.sink.removeText(active.last)
-    return { plan: reply.text }
   }
 
   #notify(method: string, params: Json) {
@@ -289,8 +281,7 @@ export class CodexAdapter implements Adapter {
     const { sink } = active.run
     const say = (id: string, text: string) => {
       active.texts.set(id, text)
-      active.last = id
-      sink.text(id, active.run.stage === 'plan' ? stripMark(text).text : text)
+      sink.text(id, text)
     }
     switch (method) {
       case 'turn/started': active.turn = params.turn.id; break
@@ -385,7 +376,7 @@ export class CodexAdapter implements Adapter {
         const removes = changes.some((x) => x.kind?.type === 'delete' || x.kind?.move_path || x.kind?.movePath)
         const request = { title: 'ファイルを変更', detail: changes.map((x) => `${x.path}\n${x.diff}`).join('\n\n') || files.join('\n'), reason, risk: fileRisk(folder, files, removes) }
         // 変更の中身が分かり、削除・移動・書き込み先の追加を含まず、すべて任せた範囲の中なら確かめない
-        if (active.run.stage !== 'plan' && changes.length && !removes && !params.grantRoot && trusted(active.run.trust, 'edit', files, folder)) {
+        if (changes.length && !removes && !params.grantRoot && trusted(active.run.trust, 'edit', files, folder)) {
           sink.allowed({ ...request, reason: '任せた範囲の中なので、確かめずに許可しました。' })
           return { decision: 'accept' }
         }

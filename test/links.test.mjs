@@ -29,7 +29,7 @@ const lastText = (s) => s.items.filter((x) => x.type === 'text').at(-1)?.text
 test('Copilot: 新しい会話を始め、確認を出す進め方（agent）で答える', async () => {
   const copilot = new CopilotAdapter(fake('fake-copilot.mjs'), 300)
   const { hub, folder } = setup('copilot-new', { copilot })
-  const { id } = hub.createSession(folder, 'copilot', 'ask')
+  const { id } = hub.createSession(folder, 'copilot')
   await hub.send(id, '様子を教えて', [])
   const s = await settled(hub, id)
   assert.equal(s.ref, 'cop-1')
@@ -44,40 +44,24 @@ test('Copilot: 新しい会話を始め、確認を出す進め方（agent）で
   assert.deepEqual(models[0].efforts, ['low', 'medium', 'high'])
 })
 
-test('Copilot: 計画の段階は plan に切り替え、公式ツールの側でも書き込みとコマンドを禁じる', async () => {
-  const copilot = new CopilotAdapter(fake('fake-copilot.mjs'), 300)
-  const { hub, folder } = setup('copilot-plan', { copilot })
-  const { id } = hub.createSession(folder, 'copilot', 'plan')
-  await hub.send(id, '計画して', [])
-  let s = await settled(hub, id)
-  const plan = s.items.find((x) => x.type === 'plan')
-  assert.equal(plan?.text, '直します')
-  hub.approvePlan(id, plan.id)
-  s = await until(() => hub.busy === 0 && lastText(hub.getSession(id))?.startsWith('続き') && hub.getSession(id))
-  // 実行の段階では plan から戻す。autopilot は選ばない
-  assert.match(lastText(s), /（agent）/)
-  // 計画の段階の起動の引数
-  const { hub: hub2, folder: f2 } = setup('copilot-plan-args', { copilot: new CopilotAdapter(fake('fake-copilot.mjs'), 300) })
-  const t = hub2.createSession(f2, 'copilot', 'plan')
-  await hub2.send(t.id, '様子を教えて', [])
-  const s2 = await settled(hub2, t.id)
-  const text = s2.items.find((x) => x.type === 'plan')?.text ?? lastText(s2)
-  assert.match(text, /mode=plan/)
-  for (const x of ['--deny-tool=write', '--deny-tool=shell', '--deny-tool=memory']) assert.ok(text.includes(x), x)
-})
-
-test('Copilot: 計画の段階では、書き込みの確認をユーザーに出さずに断る', async () => {
-  const { hub, folder } = setup('copilot-plan-deny', { copilot: new CopilotAdapter(fake('fake-copilot.mjs'), 300) })
-  const { id } = hub.createSession(folder, 'copilot', 'plan')
-  await hub.send(id, '書き込んで', [])
+test('Copilot: 計画の段階は無く、plan に切り替えず、書き込みやコマンドも禁じない', async () => {
+  const { hub, folder } = setup('copilot-noplan', { copilot: new CopilotAdapter(fake('fake-copilot.mjs'), 300) })
+  const { id } = hub.createSession(folder, 'copilot')
+  await hub.send(id, '様子を教えて', [])
   const s = await settled(hub, id)
-  assert.ok(!s.items.some((x) => x.type === 'approval'))
-  assert.ok(s.items.some((x) => x.type === 'tool' && x.status === 'declined'))
+  assert.ok(!s.items.some((x) => x.type === 'plan'))
+  assert.match(lastText(s), /mode=agent/)
+  assert.doesNotMatch(lastText(s), /--deny-tool/)
+  // 書き込みの確認は、ユーザーに出す
+  await hub.send(id, '書き込んで', [])
+  const asked = await until(() => hub.getSession(id).items.find((x) => x.type === 'approval' && x.status === 'waiting'))
+  hub.resolveApproval(id, asked.id, 'once')
+  assert.equal(lastText(await settled(hub, id)), 'yes')
 })
 
 test('Copilot: 許可の確認をOrioの画面に出し、答えを公式の選択肢で返す', async () => {
   const { hub, folder } = setup('copilot-approve', { copilot: new CopilotAdapter(fake('fake-copilot.mjs'), 300) })
-  const { id } = hub.createSession(folder, 'copilot', 'ask')
+  const { id } = hub.createSession(folder, 'copilot')
   await hub.send(id, 'コマンドを動かして', [])
   const asked = await until(() => hub.getSession(id).items.find((x) => x.type === 'approval' && x.status === 'waiting'))
   assert.equal(asked.title, 'コマンドを実行')
@@ -95,7 +79,7 @@ test('Copilot: 許可の確認をOrioの画面に出し、答えを公式の選�
 
 test('Copilot: 続きの会話は session/load で開き、前の会話は出さない', async () => {
   const { hub, folder } = setup('copilot-load', { copilot: new CopilotAdapter(fake('fake-copilot.mjs'), 300) })
-  const { id } = hub.createSession(folder, 'copilot', 'ask')
+  const { id } = hub.createSession(folder, 'copilot')
   await hub.send(id, 'こんにちは', [])
   await settled(hub, id)
   await hub.send(id, 'もう一度', [])
@@ -109,7 +93,7 @@ test('Copilot: ログインしていなければ、そう伝え、連携の画�
   const { hub, folder } = setup('copilot-out', { copilot })
   process.env.FAKE_SIGNED_OUT = '1'
   try {
-    const { id } = hub.createSession(folder, 'copilot', 'ask')
+    const { id } = hub.createSession(folder, 'copilot')
     await hub.send(id, 'こんにちは', [])
     const s = await settled(hub, id)
     assert.match(s.items.at(-1).text, /ログインしていません/)
@@ -176,38 +160,27 @@ const muse = () => new MuseAdapter(() => ({ file: process.execPath, args: [path.
 
 test('Muse Code: 毎回たずねる設定（Ask me）で始め、自動の判定や無制限は選ばない', async () => {
   const { hub, folder } = setup('muse-new', { muse: muse() })
-  const { id } = hub.createSession(folder, 'muse', 'ask')
+  const { id } = hub.createSession(folder, 'muse')
   await hub.send(id, '様子を教えて', [])
   const s = await settled(hub, id)
   assert.equal(s.ref, 'muse-1')
   assert.equal(lastText(s), 'profile=ask mode=promptUnmatched')
 })
 
-test('Muse Code: 計画の段階は読み取り専用（Read-only）で、変更の確認は出さずに断る', async () => {
-  const { hub, folder } = setup('muse-plan', { muse: muse() })
-  const { id } = hub.createSession(folder, 'muse', 'plan')
+test('Muse Code: 計画の段階は無く、続きの会話でも読み取り専用（Read-only）にしない', async () => {
+  const { hub, folder } = setup('muse-noplan', { muse: muse() })
+  const { id } = hub.createSession(folder, 'muse')
   await hub.send(id, '様子を教えて', [])
-  let s = await settled(hub, id)
-  assert.match(s.items.find((x) => x.type === 'plan').text, /profile=read-only mode=denyUnmatched/)
-  const { hub: h2, folder: f2 } = setup('muse-plan2', { muse: muse() })
-  const t = h2.createSession(f2, 'muse', 'plan')
-  await h2.send(t.id, '書き込んで', [])
-  s = await settled(h2, t.id)
-  assert.ok(!s.items.some((x) => x.type === 'approval'))
-  assert.match(s.items.find((x) => x.type === 'plan').text, /^reject/)
-  // 了承したら、たずねる設定に戻して続ける
-  const { hub: h3, folder: f3 } = setup('muse-plan3', { muse: muse() })
-  const u = h3.createSession(f3, 'muse', 'plan')
-  await h3.send(u.id, '計画して', [])
-  const plan = (await settled(h3, u.id)).items.find((x) => x.type === 'plan')
-  h3.approvePlan(u.id, plan.id)
-  s = await until(() => h3.busy === 0 && lastText(h3.getSession(u.id))?.startsWith('続き') && h3.getSession(u.id))
-  assert.equal(lastText(s), '続き: ask/promptUnmatched')
+  await settled(hub, id)
+  await hub.send(id, 'もう一度様子を', [])
+  const s = await settled(hub, id)
+  assert.ok(!s.items.some((x) => x.type === 'plan'))
+  assert.equal(lastText(s), 'profile=ask mode=promptUnmatched')
 })
 
 test('Muse Code: 許可の確認をOrioに出し、いつまでも残る許可は選ばない', async () => {
   const { hub, folder } = setup('muse-approve', { muse: muse() })
-  const { id } = hub.createSession(folder, 'muse', 'ask')
+  const { id } = hub.createSession(folder, 'muse')
   await hub.send(id, 'コマンドを動かして', [])
   const asked = await until(() => hub.getSession(id).items.find((x) => x.type === 'approval' && x.status === 'waiting'))
   assert.equal(asked.detail, 'rm -rf x')
@@ -225,7 +198,7 @@ test('Muse Code: 許可の確認をOrioに出し、いつまでも残る許可�
 
 test('Muse Code: 断る選択肢のない確認は、許可せずに止める', async () => {
   const { hub, folder } = setup('muse-noreject', { muse: muse() })
-  const { id } = hub.createSession(folder, 'muse', 'ask')
+  const { id } = hub.createSession(folder, 'muse')
   await hub.send(id, '断れないもの', [])
   const s = await settled(hub, id)
   assert.ok(!s.items.some((x) => x.type === 'approval'))
@@ -236,13 +209,13 @@ test('Muse Code: 断る選択肢のない確認は、許可せずに止める', 
 test('Muse Code: 止める、ログインなし、モデルの一覧、ログインの様子', async () => {
   const adapter = muse()
   const { hub, folder } = setup('muse-misc', { muse: adapter })
-  const a = hub.createSession(folder, 'muse', 'ask')
+  const a = hub.createSession(folder, 'muse')
   await hub.send(a.id, '終わらない', [])
   await until(() => hub.getSession(a.id).status === 'running')
   await hub.stop(a.id)
   let s = await settled(hub, a.id)
   assert.equal(s.items.at(-1).text, '止めました。')
-  const b = hub.createSession(folder, 'muse', 'ask')
+  const b = hub.createSession(folder, 'muse')
   await hub.send(b.id, 'ログインなし', [])
   s = await settled(hub, b.id)
   assert.match(s.items.at(-1).text, /ログインしていません/)
@@ -252,14 +225,14 @@ test('Muse Code: 止める、ログインなし、モデルの一覧、ログイ
   process.env.FAKE_MUSE_ACCOUNT = 'weird'
   try { assert.equal((await adapter.account()).signedIn, null) } finally { delete process.env.FAKE_MUSE_ACCOUNT }
   // 従量課金になりうるので、チームには入れない
-  assert.throws(() => hub.createTeam(folder, 'plan'), /見つかりません/)
+  assert.throws(() => hub.createTeam(folder), /見つかりません/)
 })
 
 test('Muse Code: Orioの道具の渡し方を断られたら、道具なしで続ける', async () => {
   const { hub, folder } = setup('muse-nomcp', { muse: muse() })
   process.env.FAKE_MUSE_NO_MCP = '1'
   try {
-    const { id } = hub.createSession(folder, 'muse', 'ask')
+    const { id } = hub.createSession(folder, 'muse')
     await hub.send(id, 'こんにちは', [])
     const s = await settled(hub, id)
     assert.equal(lastText(s), 'はい')
@@ -269,7 +242,7 @@ test('Muse Code: Orioの道具の渡し方を断られたら、道具なしで�
 test('Copilot・Muse Code: 任せた普段の開発コマンドとGit管理だけを確かめずに動かす', async () => {
   for (const [service, adapter, yes, no] of [['copilot', new CopilotAdapter(fake('fake-copilot.mjs'), 300), 'yes', 'no'], ['muse', muse(), 'allow_once', 'reject']]) {
     const { hub, folder } = setup(`${service}-dev`, { [service]: adapter })
-    const { id } = hub.createSession(folder, service, 'ask')
+    const { id } = hub.createSession(folder, service)
     const refuse = async (text) => {
       await hub.send(id, text, [])
       const asked = await until(() => hub.getSession(id).items.find((x) => x.type === 'approval' && x.status === 'waiting'))

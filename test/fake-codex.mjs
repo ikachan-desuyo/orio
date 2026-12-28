@@ -6,7 +6,6 @@ let stubborn = false
 const sandboxes = []
 let desk = null
 const picks = []
-let later = ''
 let instructions = ''
 /** 「道具:名前 {引数}」と書かれていたら、Orioの受け口を本当に呼ぶ */
 async function useDesk(text) {
@@ -16,7 +15,7 @@ async function useDesk(text) {
     const { result } = JSON.parse(/^data: (.*)$/m.exec(await response.text())[1])
     replies.push(result.content[0].text)
   }
-  say((text.includes('段階です') ? '[[ANSWER]]\n' : '') + replies.join('\n'))
+  say(replies.join('\n'))
 }
 readline.createInterface({ input: process.stdin }).on('line', (line) => {
   const { id, method, params, result } = JSON.parse(line)
@@ -45,9 +44,6 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
     if (text.includes('大きすぎ')) return out({ method: 'turn/completed', params: { threadId: 't1', turn: { id: 'u1', status: 'failed', items: [], error: { message: 'unexpected status 413 Payload Too Large: <html><head><title>413 Request Entity Too Large</title></head><body>nginx</body></html>' } } } })
     // 頼まれるたびに、頼み返し続ける
     if (text.includes('頼み合い')) return void useDesk(`道具:send_to_task ${JSON.stringify({ task: /番号 (\w{8})/.exec(text)[1], message: '頼み合い' })}`)
-    // 計画が了承されたら、書かれていた道具を使う
-    if (text.includes('あとで:')) { later = text.split('あとで:')[1]; return say('[[PLAN]]\n頼みます') }
-    if (later && text.includes('了承')) { const tool = later; later = ''; return void useDesk(`道具:${tool}`) }
     if (text.includes('要約は')) return say(params.summary ?? 'なし')
     if (text.includes('判定は'))return say(params.approvalsReviewer ?? 'なし')
     if (text.includes('道具:')) return void useDesk(text)
@@ -60,10 +56,10 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
       report([], 'old-turn')
       if (text.includes('保留')) return
       if (text.includes('空にする')) report([])
-      return say(text.includes('段階です') ? '[[PLAN]]\nここを直します' : '完了')
+      return say('完了')
     }
     if (text.includes('待って')) return
-    if (text.includes('images')) return say(`[[ANSWER]]\n${params.input.filter((x) => x.type === 'localImage').length}枚`)
+    if (text.includes('images')) return say(`${params.input.filter((x) => x.type === 'localImage').length}枚`)
     if (text.includes('思考して')) {
       const note = (method, params) => out({ method, params: { threadId: 't1', turnId: 'u1', ...params } })
       note('item/started', { item: { type: 'reasoning', id: 'r1', summary: [], content: [] } })
@@ -73,20 +69,21 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
       // 要約の無い思考は、中身なしで時間だけ測る
       note('item/started', { item: { type: 'reasoning', id: 'r2', summary: [], content: [] } })
       note('item/completed', { item: { type: 'reasoning', id: 'r2', summary: [], content: [] } })
-      return say(text.includes('段階です') ? '[[PLAN]]\n計画の本文' : '答え')
+      return say('答え')
     }
-    if (text.includes('段階です')) return say(text.includes('変えて') ? '[[PLAN]]\n計画の本文' : text.includes('印なし') ? 'ふつうの文' : '[[ANSWER]]\n答え')
     if (text.includes('書ける場所')) return say(JSON.stringify(params.sandboxPolicy.writableRoots ?? null))
     if (text.includes('変更を確認')) {
       const file = text.split('変更を確認 ')[1].trim()
       out({ method: 'item/started', params: { threadId: 't1', turnId: 'u1', item: { type: 'fileChange', id: 'f1', status: 'inProgress', changes: [{ path: file, kind: { type: file.endsWith('消す') ? 'delete' : 'update' }, diff: '+x' }] } } })
       return out({ id: 'a2', method: 'item/fileChange/requestApproval', params: { threadId: 't1', turnId: 'u1', itemId: 'f1' } })
     }
+    if (text.includes('質問して')) return out({ id: 'q1', method: 'item/tool/requestUserInput', params: { threadId: 't1', turnId: 'u1', questions: [{ id: 'q', header: '選ぶ', question: 'どれにしますか', options: [{ label: 'A', description: '' }] }] } })
     if (text.includes('確認して')) { approval = 'a1'; return out({ id: 'a1', method: 'item/commandExecution/requestApproval', params: { threadId: 't1', turnId: 'u1', itemId: 'c1', command: 'del C:\\other\\x.txt', cwd: params.cwd } }) }
     say('実行しました ' + sandboxes.join(','))
   }
   if (id === 'a1' && result) say('判断 ' + result.decision)
   if (id === 'a2' && result) say('変更 ' + result.decision)
+  if (id === 'q1' && result) say('答え ' + JSON.stringify(result.answers))
 })
 function end(status = 'completed') { out({ method: 'turn/completed', params: { threadId: 't1', turn: { id: 'u1', status, items: [] } } }) }
 // Veniceにつないでいるときだけ、使った量を知らせる。先に、前の回までの合計を送る

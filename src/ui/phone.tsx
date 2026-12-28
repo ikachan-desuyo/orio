@@ -65,7 +65,7 @@ export function PushSettings({ onError }: { onError(error: unknown): void }) {
       </>}
       {state && !problem && <>
         <label class="check"><input type="checkbox" disabled={busy} checked={state.approval} onChange={(e) => run(() => choosePush({ approval: e.currentTarget.checked }))} />許可待ち<small>AIが操作の許可を待っているとき。押すと、許可待ちの一覧が開きます。</small></label>
-        <label class="check"><input type="checkbox" disabled={busy} checked={state.done} onChange={(e) => run(() => choosePush({ done: e.currentTarget.checked }))} />作業の完了と確認待ち<small>タスクの作業が終わったときと、計画や質問の確認を待ち始めたとき。押すと、そのタスクが開きます。手で止めたときや、ほかのタスクに頼まれた返事を返しただけのときは知らせません。</small></label>
+        <label class="check"><input type="checkbox" disabled={busy} checked={state.done} onChange={(e) => run(() => choosePush({ done: e.currentTarget.checked }))} />作業の完了と確認待ち<small>タスクの作業が終わったときと、質問の答えを待ち始めたとき。押すと、そのタスクが開きます。手で止めたときや、ほかのタスクに頼まれた返事を返しただけのときは知らせません。</small></label>
         <p class="lead">管理役のタスクから頼まれて動いたタスクは、途中で終わっても知らせず、頼んだ元のタスクが終わったときにまとめて知らせます。</p>
         {!state.on && <p class="lead">選んだものは、「このスマホに通知する」を押すと届きます。</p>}
       </>}

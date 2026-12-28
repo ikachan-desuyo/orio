@@ -5,7 +5,7 @@ import path from 'node:path'
 import readline from 'node:readline'
 import { normalizeProgress } from '../progress.mts'
 import type { Limit, ModelInfo, Risk } from '../shared.ts'
-import { clip, GO_AHEAD, PLAN_PROMPT, reportProgress, stripMark, type Adapter, type Run } from './adapter.ts'
+import { clip, reportProgress, type Adapter, type Run } from './adapter.ts'
 import { DESK, deskCall } from './desk.ts'
 import { commandRisk, fileRisk } from './risk.ts'
 import { childEnv, findTool } from './tools.ts'
@@ -15,13 +15,12 @@ import { trusted } from './trust.ts'
 type Json = Record<string, any>
 const MIME: Record<string, string> = { '.png': 'image/png', '.jpg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp' }
 const INSTRUCTIONS = '返答は、ユーザーが別の言語を求めない限り日本語で書いてください。\n\n'
-const PLAN_EXTRA = '計画は返答にだけ書き、implementation_plan.md などのファイルは作らないでください。\n'
 const CHANGES = new Set(['edit', 'delete', 'move'])
 
 /** 「/C:/…」の形で届くこともある */
 const plainPath = (file: string) => file.replace(/^\/(?=[a-z]:)/i, '')
 const fileOf = (call: Json): string => plainPath(String(call.rawInput?.Path ?? call.args?.Path ?? call.locations?.[0]?.path ?? ''))
-/** 計画などの下書き。フォルダーの中ではなく、Gemini自身の置き場に書かれる */
+/** 作業メモなどの下書き。フォルダーの中ではなく、Gemini自身の置き場に書かれる */
 const isDraft = (call: Json) => !!(call.rawInput ?? call.args)?.ArtifactMetadata || /[\\/]\.gemini[\\/]antigravity[^\\/]*[\\/]brain[\\/]/.test(fileOf(call))
 
 /** Orioの道具の使い方を読んでいるだけのもの */
@@ -76,15 +75,14 @@ export class GeminiAdapter implements Adapter {
 
   constructor(private command = () => ({ file: findTool('gemini'), args: ['acp'] }), private patience = 4000) {}
 
-  async run(run: Run): Promise<{ plan: string | null }> {
-    const { sink, folder, signal, stage } = run
+  async run(run: Run): Promise<void> {
+    const { sink, folder, signal, trust } = run
     const { file, args } = this.command()
     if (!file) throw new Error('Geminiの公式ツール（Antigravity CLI、agy）が見つかりません。')
     const images = await Promise.all(run.images.map(async (x) => ({ type: 'image', mimeType: MIME[path.extname(x)], data: (await fs.readFile(x)).toString('base64') })))
     signal.throwIfAborted()
 
-    // 任せたフォルダーは、公式の --add-dir で作業場所に足す。計画の段階では足さない
-    const trust = stage === 'plan' ? null : run.trust
+    // 任せたフォルダーは、公式の --add-dir で作業場所に足す
     const extra = trust && (trust.kinds.includes('read') || trust.kinds.includes('edit')) ? trust.extra.flatMap((x) => ['--add-dir', x]) : []
     const child = spawn(file, [...args, ...extra], { cwd: folder, env: childEnv(), stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true })
     this.#children.add(child)
@@ -106,7 +104,7 @@ export class GeminiAdapter implements Adapter {
       write({ id: next, method, params })
     })
 
-    let session = '', talking = false, last = '', asked = false, draft = '', broke = ''
+    let session = '', talking = false
     /** 作業場所を動かすコマンドを許可したあとは、コマンドを自動では許可しない */
     let moved = false
     const texts = new Map<string, string>(), calls = new Map<string, Json>()
@@ -118,17 +116,7 @@ export class GeminiAdapter implements Adapter {
       thought = null
       const call = { ...calls.get(update.toolCallId), ...update }
       calls.set(update.toolCallId, call)
-      if (call.name === 'ask_question') { asked = true; return }
-      if (isGuide(call)) return
-      if (isDraft(call)) {
-        if (stage === 'plan') draft = String((call.rawInput ?? call.args)?.Content ?? draft)
-        return
-      }
-      if (stage === 'plan' && CHANGES.has(call.kind) && !broke) {
-        // 指示だけでは確実に防げないので、見つけたらすぐに止めて知らせる
-        broke = `計画の段階なのに、Geminiが ${path.relative(folder, path.resolve(folder, fileOf(call))) || 'ファイル'} を変更しようとしたため止めました。左の「変更」で、変わっていないか確かめてください。`
-        cancel()
-      }
+      if (call.name === 'ask_question' || isGuide(call) || isDraft(call)) return
       const { title, detail } = describe(folder, call)
       const output = typeof call.rawOutput === 'string' ? call.rawOutput : ''
       const denied = /user denied permission/i.test(output)
@@ -145,9 +133,7 @@ export class GeminiAdapter implements Adapter {
         thought = null
         const key = x.messageId ?? 'other'
         texts.set(key, (texts.get(key) ?? '') + x.content.text)
-        last = key
-        const text = texts.get(key)!.trimStart()
-        sink.text(key, stage === 'plan' ? stripMark(text).text : text)
+        sink.text(key, texts.get(key)!.trimStart())
       } else if (x.sessionUpdate === 'agent_thought_chunk') {
         thought ??= { key: `t${++thoughts}`, text: '' }
         if (x.content?.type === 'text' && typeof x.content.text === 'string') thought.text += x.content.text
@@ -161,7 +147,6 @@ export class GeminiAdapter implements Adapter {
       const choose = (...kinds: string[]) => kinds.map((k) => options.find((x) => x.kind === k)).find(Boolean)
       const no = () => { const x = choose('reject_once', 'reject_always'); return { outcome: x && !signal.aborted ? { outcome: 'selected', optionId: x.optionId } : { outcome: 'cancelled' } } }
       const call = { ...calls.get(params.toolCall?.toolCallId), ...params.toolCall }
-      if (stage === 'plan' && CHANGES.has(call.kind) && !isDraft(call)) return no()
       const once = choose('allow_once'), always = choose('allow_always')
       if (!once && !always) return no()
       if (isOwn(call)) return { outcome: { outcome: 'selected', optionId: (once ?? always)!.optionId } }
@@ -216,18 +201,18 @@ export class GeminiAdapter implements Adapter {
       if (!run.model && run.picked && !this.#standard) this.#standard = (await request('session/new', { cwd: folder, mcpServers: [] })).models?.currentModelId ?? ''
       const model = (run.model && await this.#variant(run.model, run.effort)) || (run.picked ? this.#standard : '')
       if (model) await request('session/set_model', { sessionId: session, modelId: model })
-      await request('session/set_mode', { sessionId: session, modeId: stage === 'plan' ? 'plan' : 'default' })
+      // 前の版で計画の進め方にした会話も、普通の進め方に戻す
+      await request('session/set_mode', { sessionId: session, modeId: 'default' })
       signal.throwIfAborted()
       talking = true
-      const body = stage === 'plan' ? PLAN_EXTRA + PLAN_PROMPT + run.text : stage === 'execute' ? GO_AHEAD : run.text || '画像を見てください。'
+      const body = run.text || '画像を見てください。'
       const { stopReason } = await request('session/prompt', { sessionId: session, prompt: [...images, { type: 'text', text: run.ref ? `${run.remind ? `${run.remind}\n\n` : ''}${body}` : `${INSTRUCTIONS}${run.brief && `${run.brief}\n\n`}${body}` }] })
       signal.throwIfAborted()
-      if (broke) throw new Error(broke)
       if (stopReason === 'refusal') sink.notice('Geminiが、この依頼への対応を断りました。')
       else if (stopReason === 'max_tokens' || stopReason === 'max_turn_requests') sink.notice('長くなったため、Geminiが途中で止まりました。続けて話しかけると再開できます。')
     } catch (error) {
       signal.throwIfAborted()
-      throw broke ? new Error(broke) : error
+      throw error
     } finally {
       clearTimeout(timer)
       signal.removeEventListener('abort', stop)
@@ -235,14 +220,6 @@ export class GeminiAdapter implements Adapter {
       child.stdin.end()
       if (child.exitCode === null) { const late = setTimeout(() => this.#kill(child), 3000); child.on('exit', () => clearTimeout(late)) }
     }
-    if (stage !== 'plan' || asked) return { plan: null }
-    if (draft) { if (last) sink.removeText(last); return { plan: stripMark(draft).text } }
-    if (!last) return { plan: null }
-    // 印が無い返答は、変更を伴うか分からないので計画として扱い、了承なしには進めない
-    const reply = stripMark(texts.get(last)!.trimStart())
-    if (reply.kind === 'answer') return { plan: null }
-    sink.removeText(last)
-    return { plan: reply.text }
   }
 
   /** 会話を始めずに、公式ツールに問い合わせる */

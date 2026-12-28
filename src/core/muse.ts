@@ -5,7 +5,7 @@ import path from 'node:path'
 import readline from 'node:readline'
 import { normalizeProgress } from '../progress.mts'
 import type { Limit, ModelInfo, Risk } from '../shared.ts'
-import { clip, GO_AHEAD, PLAN_PROMPT, reportProgress, stripMark, type Adapter, type Run } from './adapter.ts'
+import { clip, reportProgress, type Adapter, type Run } from './adapter.ts'
 import { DESK, deskCall } from './desk.ts'
 import { commandRisk, fileRisk } from './risk.ts'
 import { childEnv, findTool } from './tools.ts'
@@ -42,9 +42,9 @@ function profiles(result: unknown): { id: string; text: string }[] {
   walk(result)
   return found
 }
-/** 計画の段階は読み取り専用、それ以外は毎回たずねるもの。AIの自動判定（Auto-review）や無制限のものは選ばない */
-export const pickProfile = (rows: { id: string; text: string }[], plan: boolean) =>
-  plan ? rows.find((x) => /read[\s_-]?only/i.test(x.text)) : rows.find((x) => /\bask\b|ask[\s_-]?me/i.test(x.text) && !/auto|unrestricted|read[\s_-]?only/i.test(x.text))
+/** 毎回たずねるもの。AIの自動判定（Auto-review）や無制限、読み取り専用のものは選ばない */
+export const pickProfile = (rows: { id: string; text: string }[]) =>
+  rows.find((x) => /\bask\b|ask[\s_-]?me/i.test(x.text) && !/auto|unrestricted|read[\s_-]?only/i.test(x.text))
 
 const ownTool = (name: string, args: unknown) => {
   const tool = new RegExp(`^(?:mcp__)?${DESK}[-/_:.]+(\\w+)$`).exec(name)?.[1]
@@ -141,11 +141,9 @@ export class MuseAdapter implements Adapter {
     return { child, write, request, hello, done }
   }
 
-  async run(run: Run): Promise<{ plan: string | null }> {
-    const { sink, folder, signal, stage } = run
-    const plan = stage === 'plan'
-    const trust = plan ? null : run.trust
-    let session = '', turn = '', talking = false, last = ''
+  async run(run: Run): Promise<void> {
+    const { sink, folder, signal, trust } = run
+    let session = '', turn = '', talking = false
     /** 作業場所を動かすコマンドを許可したあとは、コマンドを自動では許可しない */
     let moved = false
     const texts = new Map<string, string>(), kinds = new Map<string, string>(), tools = new Map<string, Json>(), thoughts = new Map<string, string>()
@@ -163,9 +161,7 @@ export class MuseAdapter implements Adapter {
       kinds.set(x.itemId, x.kind)
       if (x.kind === 'agentMessage') {
         if (typeof x.text === 'string') texts.set(x.itemId, x.text)
-        last = x.itemId
-        const text = (texts.get(x.itemId) ?? '').trimStart()
-        sink.text(x.itemId, plan ? stripMark(text).text : text)
+        sink.text(x.itemId, (texts.get(x.itemId) ?? '').trimStart())
       } else if (x.kind === 'reasoning') {
         // 中身の形が公開されていないので、文字の項目が届いたときだけ見せる
         const text = typeof x.text === 'string' ? x.text : typeof x.summary === 'string' ? x.summary : null
@@ -184,9 +180,7 @@ export class MuseAdapter implements Adapter {
       const kind = kinds.get(x.itemId)
       if (kind === 'agentMessage' && (!x.field || x.field === 'text')) {
         texts.set(x.itemId, (texts.get(x.itemId) ?? '') + String(x.delta ?? ''))
-        last = x.itemId
-        const text = texts.get(x.itemId)!.trimStart()
-        sink.text(x.itemId, plan ? stripMark(text).text : text)
+        sink.text(x.itemId, texts.get(x.itemId)!.trimStart())
       } else if (kind === 'reasoning' && (!x.field || x.field === 'text' || x.field === 'summary')) {
         thoughts.set(x.itemId, (thoughts.get(x.itemId) ?? '') + String(x.delta ?? ''))
         sink.thought(x.itemId, thoughts.get(x.itemId)!.trimStart())
@@ -219,7 +213,6 @@ export class MuseAdapter implements Adapter {
         cancel()
         return
       }
-      if (plan && !shown.own && shown.kind !== 'read') return void send(choices.no)
       if (shown.own && choices.once) return void send(choices.once)
       if (shown.kind && choices.once && !x.protectedWrite && trusted(trust, shown.kind, shown.places, folder)) {
         sink.allowed({ title: shown.title, detail: shown.detail, risk: shown.risk, reason: '任せた範囲の中なので、確かめずに許可しました。' })
@@ -248,9 +241,9 @@ export class MuseAdapter implements Adapter {
     try {
       await hello
       if (run.images.length) sink.notice('Muse Codeには、画像を渡せません（公式の決まりでの渡し方をOrioで確かめられていないため）。文章だけを送ります。')
-      // 計画の段階は読み取り専用、それ以外は毎回たずねる許可の種類を、公式の一覧から選ぶ。見つからなければ始めない
-      const profile = pickProfile(profiles(await request('permissionProfile/list', {})), plan)
-      if (!profile) throw new Error(plan ? 'Muse Codeの読み取り専用の設定（Read-only）が見つからないため、計画の段階を始められません。' : 'Muse Codeの、毎回たずねる設定（Ask me）が見つからないため始められません。自動の判定に任せる設定は使いません。')
+      // 毎回たずねる許可の種類を、公式の一覧から選ぶ。見つからなければ始めない
+      const profile = pickProfile(profiles(await request('permissionProfile/list', {})))
+      if (!profile) throw new Error('Muse Codeの、毎回たずねる設定（Ask me）が見つからないため始められません。自動の判定に任せる設定は使いません。')
       const roots = [folder, ...(trust && (trust.kinds.includes('read') || trust.kinds.includes('edit')) ? trust.extra : [])]
       const mcp = run.desk ? { mcpServers: { [DESK]: { transport: 'streamableHttp', url: run.desk.url, headers: { Authorization: run.desk.authorization } } } } : null
       const base = { permissionProfile: profile.id, workspaceRoot: folder, ...(roots.length > 1 && { workspaceRoots: roots }) }
@@ -262,7 +255,7 @@ export class MuseAdapter implements Adapter {
           const made = await request('session/resume', { ...params, sessionId: run.ref, commandId: uuid7(), excludeItems: true })
           return String(made?.session?.sessionId ?? made?.sessionId ?? run.ref)
         }
-        const made = await request('session/start', { ...params, commandId: uuid7(), approvalMode: plan ? 'denyUnmatched' : 'promptUnmatched' })
+        const made = await request('session/start', { ...params, commandId: uuid7(), approvalMode: 'promptUnmatched' })
         return String(made?.session?.sessionId ?? made?.sessionId ?? '')
       }
       try { session = await open(mcp) } catch (error) {
@@ -273,11 +266,11 @@ export class MuseAdapter implements Adapter {
       }
       if (!session) throw new Error('Muse Codeの会話を始められませんでした。')
       if (!run.ref) sink.ref(session)
-      // 続きの会話でも、段階に合う許可の進め方に戻す
-      if (run.ref) await request('session/setApprovalMode', { sessionId: session, commandId: uuid7(), mode: plan ? 'denyUnmatched' : 'promptUnmatched' })
+      // 続きの会話でも、毎回たずねる進め方に戻す（前の版で、計画の段階として読み取り専用にした会話もある）
+      if (run.ref) await request('session/setApprovalMode', { sessionId: session, commandId: uuid7(), mode: 'promptUnmatched' })
       signal.throwIfAborted()
       talking = true
-      const body = plan ? PLAN_PROMPT + run.text : stage === 'execute' ? GO_AHEAD : run.text || '（画像は渡せませんでした）'
+      const body = run.text || '（画像は渡せませんでした）'
       const ended = new Promise<Json>((resolve) => { finish = resolve })
       const started = await request('turn/start', { sessionId: session, commandId: uuid7(), input: [{ type: 'text', text: run.ref ? `${run.remind ? `${run.remind}\n\n` : ''}${body}` : `${INSTRUCTIONS}${run.brief && `${run.brief}\n\n`}${body}` }], ...(run.effort && { reasoningEffort: run.effort }) })
       turn = String(started?.turnId ?? '')
@@ -302,11 +295,6 @@ export class MuseAdapter implements Adapter {
       signal.removeEventListener('abort', stop)
       done()
     }
-    if (!plan || !last) return { plan: null }
-    const reply = stripMark((texts.get(last) ?? '').trimStart())
-    if (reply.kind === 'answer') return { plan: null }
-    sink.removeText(last)
-    return { plan: reply.text }
   }
 
   async #catalog(request: (method: string, params: Json) => Promise<any>): Promise<ModelInfo[]> {

@@ -41,7 +41,6 @@ function assertPushTopic(topic, expected) {
 
 test('PCの通知: 文面と、出すとき', () => {
   assert.deepEqual(pcNotice('done', '調べ役', 'Orioの調整'), { title: 'Orio・Orioの調整', body: '「調べ役」の作業が終わりました' })
-  assert.equal(pcNotice('plan', 'a').body, '「a」の計画の確認を待っています')
   assert.equal(pcNotice('question', 'a').title, 'Orio')
   assert.match(pcNotice('approval', 'a').body, /許可を待って/)
   assert.match(pcNotice('failed', 'a').body, /問題が起きて/)
@@ -71,7 +70,7 @@ test('PCの通知の設定: 前の版の設定でも読め、切り替えられ�
 
 test('知らせる区切り: 完了、確認待ち、手で止めたとき', async () => {
   const { hub, folder, told } = setup('attention')
-  const a = hub.createSession(folder, 'gemini', 'ask')
+  const a = hub.createSession(folder, 'gemini')
   await hub.send(a.id, 'こんにちは')
   await quiet(hub)
   assert.deepEqual(told, [[a.id, 'done']])
@@ -94,17 +93,17 @@ test('知らせる区切り: 完了、確認待ち、手で止めたとき', asy
   await pause()
   assert.deepEqual(told, [])
 
-  // 計画の確認待ち
-  const p = hub.createSession(folder, 'gemini', 'plan')
-  await hub.send(p.id, '計画して')
+  // 質問の答え待ち
+  const p = hub.createSession(folder, 'codex')
+  await hub.send(p.id, '質問して')
   await until(() => hub.getSession(p.id).status === 'waiting')
-  assert.deepEqual(told, [[p.id, 'plan']])
+  assert.deepEqual(told, [[p.id, 'question']])
 })
 
 test('知らせる区切り: 依頼元に返事をするだけの完了は知らせない', async () => {
   const { hub, folder, told } = setup('relay')
-  const a = hub.createSession(folder, 'gemini', 'ask')
-  const b = hub.createSession(folder, 'gemini', 'ask', a.work)
+  const a = hub.createSession(folder, 'gemini')
+  const b = hub.createSession(folder, 'gemini', a.work)
   // b が終わって a に返事をし、a が続きを終えたときだけ知らせる
   hub.pass(a.id, b.id, 'お願い', true)
   await quiet(hub)
@@ -122,7 +121,7 @@ test('知らせる区切り: 依頼元に返事をするだけの完了は知ら
 
 test('知らせる区切り: 再起動で戻したタスクは知らせない', async () => {
   const { hub, folder, root } = setup('restore')
-  const a = hub.createSession(folder, 'gemini', 'ask')
+  const a = hub.createSession(folder, 'gemini')
   await hub.send(a.id, '終わらない')
   await until(() => hub.getSession(a.id).status === 'running')
   hub.close()
@@ -155,7 +154,7 @@ test('スマホの通知: 完了の通知は選んだ端末にだけ、決まっ
     assert.deepEqual([status.on, status.approval, status.done], [true, true, false])
     assert.deepEqual(Object.keys(server.devices[0]).sort(), ['createdAt', 'id', 'lastSeen', 'name'])
 
-    const a = hub.createSession(folder, 'gemini', 'ask')
+    const a = hub.createSession(folder, 'gemini')
     hub.rename(a.id, '秘密のタスク名')
     await hub.send(a.id, '秘密の依頼')
     await quiet(hub)
@@ -174,13 +173,17 @@ test('スマホの通知: 完了の通知は選んだ端末にだけ、決まっ
     assert.equal(sent[0].target.endpoint, endpoint)
     assert.ok(!/秘密|gemini|はい/i.test(sent[0].raw))
 
-    // 計画の確認待ちは「確認待ち」
-    const p = hub.createSession(folder, 'gemini', 'plan')
-    hub.rename(p.id, '秘密の計画')
-    await hub.send(p.id, '計画して')
+    // 質問の答え待ちは「確認待ち」
+    const p = hub.createSession(folder, 'codex')
+    hub.rename(p.id, '秘密の質問')
+    await hub.send(p.id, '質問して')
     await until(() => sent.length === 2)
     assert.deepEqual(sent[1].payload, { kind: 'check', body: CHECK_TEXT, open: p.id })
     assertPushTopic(sent[1].topic, 'orio-updated')
+    const question = hub.getSession(p.id).items.find((x) => x.type === 'question')
+    hub.answerQuestion(p.id, question.id, { q: ['A'] })
+    await quiet(hub)
+    await until(() => sent.length === 3)
 
     // 許可待ちは今までどおり。完了だけ選ばない端末には、許可待ちだけが届く
     sent.length = 0
@@ -281,7 +284,7 @@ test('スマホの通知: テスト通知と、送れなかったときの記録
     // 普段の通知の失敗も、握りつぶさずに記録する
     sent.length = 0
     fail = Object.assign(new Error('x'), { statusCode: 403, body: 'forbidden' })
-    const a = hub.createSession(folder, 'gemini', 'ask')
+    const a = hub.createSession(folder, 'gemini')
     await hub.send(a.id, 'こんにちは')
     await until(() => sent.length === 1)
     await until(async () => (await post({ do: 'status' })).value.last.note === '403 配信サービスに断られました（鍵が変わった可能性があります）（forbidden）')
@@ -348,7 +351,7 @@ test('スマホの通知: Orioを前に出して見ている端末には送ら�
     assert.equal((await post(t1, { do: 'front', visible: 'yes' })).ok, false)
 
     // 完了: 前の端末には送らず、裏の端末には送る
-    const a = hub.createSession(folder, 'gemini', 'ask')
+    const a = hub.createSession(folder, 'gemini')
     await hub.send(a.id, 'こんにちは')
     await until(() => to(e2).length === 1)
     await pause()
@@ -368,12 +371,16 @@ test('スマホの通知: Orioを前に出して見ている端末には送ら�
     await until(() => to(e2).length === 3)
 
     // 確認待ち
-    const p = hub.createSession(folder, 'gemini', 'plan')
-    await hub.send(p.id, '計画して')
+    const p = hub.createSession(folder, 'codex')
+    await hub.send(p.id, '質問して')
     await until(() => to(e2).length === 4)
     await pause()
     assert.deepEqual(to(e1), [])
     assert.equal(to(e2)[3], 'check')
+    hub.answerQuestion(p.id, hub.getSession(p.id).items.find((x) => x.type === 'question').id, { q: ['A'] })
+    await quiet(hub)
+    await until(() => to(e2).length === 5)
+    assert.deepEqual(to(e1), [])
     // 送らなかったことは、失敗として残さない
     assert.equal(saved()[0].lastPush, undefined)
     assert.equal((await post(t1, { do: 'status' })).value.last, undefined)

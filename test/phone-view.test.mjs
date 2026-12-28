@@ -29,7 +29,7 @@ function seeded(name) {
   fs.mkdirSync(folder, { recursive: true })
   const first = make(root)
   first.openFolder(folder)
-  const { id } = first.createSession(folder, 'codex', 'plan')
+  const { id } = first.createSession(folder, 'codex')
   first.close()
   const big = 'line of output\n'.repeat(20_000)
   const items = [

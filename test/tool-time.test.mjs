@@ -57,7 +57,7 @@ test('ツールの開始と最初の終了を記録し、出力の追記や停�
     await stopped
     return { plan: null }
   })
-  const { id } = hub.createSession(folder, 'codex', 'ask')
+  const { id } = hub.createSession(folder, 'codex')
   const tools = (hub) => hub.getSession(id).items.filter((item) => item.type === 'tool')
   await hub.send(id, '実行して')
   const sink = await ready.promise
@@ -89,8 +89,8 @@ test('ツールの開始と最初の終了を記録し、出力の追記や停�
 
 test('古い履歴を読み込み、異常終了した実行を終了時刻の推測なしで閉じる', (t) => {
   const { hub, folder, make, root } = setup(t)
-  const busy = hub.createSession(folder, 'codex', 'ask')
-  const idle = hub.createSession(folder, 'codex', 'ask', busy.work)
+  const busy = hub.createSession(folder, 'codex')
+  const idle = hub.createSession(folder, 'codex', busy.work)
   hub.close()
   const at = Date.now() - 15 * 60_000
   const old = { ...command, id: 'old', at, status: 'done' }

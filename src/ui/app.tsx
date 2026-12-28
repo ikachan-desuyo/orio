@@ -3,7 +3,7 @@ import type { ComponentType } from 'preact'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks'
 import { resolveMarkdownLink } from '../file-links.mts'
 import type { HubEvent } from '../shared.ts'
-import { ADETAILER_DENOISE, DRAW_NUMBERS, DRAW_PRESETS, leftOf, LOW_LEFT, pickService, SERVICES, type AppState, type ModelChoice, type PendingApproval, type DrawEngine, type DrawNumber, type DrawSize, type DrawState, type FileEntry, type Mode, type Palette, type ServiceId, type ShowRequest, type Session, type SessionMeta, type Work, type ChangedFile, type Changes } from '../shared.ts'
+import { ADETAILER_DENOISE, DRAW_NUMBERS, DRAW_PRESETS, leftOf, LOW_LEFT, pickService, SERVICES, type AppState, type ModelChoice, type PendingApproval, type DrawEngine, type DrawNumber, type DrawSize, type DrawState, type FileEntry, type Palette, type ServiceId, type ShowRequest, type Session, type SessionMeta, type Work, type ChangedFile, type Changes } from '../shared.ts'
 import { bridge, hub, hubWith, phone, shell } from './api.ts'
 import { touchesFolder } from './folder-events.mts'
 import { DRAW_FORM, drawOptions, DrawPane, type DrawForm } from './draw.tsx'
@@ -31,10 +31,6 @@ const PALETTES: Record<Palette, { label: string; colors: [string, string] }> = {
   shinryoku: { label: '深緑と鳥の子', colors: ['#17403b', '#f3d9a0'] },
   budou: { label: '葡萄と若草', colors: ['#472232', '#c8db7c'] },
   miru: { label: '海松と桃', colors: ['#3d401d', '#f3a3b4'] },
-}
-const MODES: Record<Mode, { label: string; hint: string }> = {
-  plan: { label: '計画を確認', hint: '変更の前に計画を見せてもらい、了承してから進めます' },
-  ask: { label: 'すぐ始める', hint: '計画なしで始め、必要なところで許可を求めます' },
 }
 const base = (path: string) => path.split(/[\\/]/).filter(Boolean).at(-1) ?? path
 /** ロゴマークに添える文字。iの点と下の糸で、束ねる線のモチーフにつなげる */
@@ -587,7 +583,7 @@ function App() {
 
   useEffect(() => { if (folder && !phone && !opening) input.current?.focus({ preventScroll: true }) }, [key, !!opening])
 
-  const running = !!current && current.status !== 'idle' && !(current.status === 'waiting' && current.items.at(-1)?.type === 'plan')
+  const running = !!current && current.status !== 'idle'
   const starting = !current && !!folder
   const ready = !!app, sidebarQuota = !phone && !narrow && tab === 'work' && !listOff
   const quotaDialog = dialog === 'limits'
@@ -610,7 +606,6 @@ function App() {
   const usableIds = (app?.services ?? []).filter((x) => x.found).map((x) => x.id)
   const auto = !current && app?.settings.autoService ? (quota.list ? pickService(quota.list, usableIds, app.settings.service) : { service: null, note: '利用枠を確かめています…' }) : null
   const service = current?.service ?? override.service ?? auto?.service ?? app?.settings.service ?? 'claude'
-  const mode = current?.mode ?? app?.settings.mode ?? 'plan'
   const ownModel = override.model?.for === service ? override.model : undefined
   const picked = current ?? ownModel ?? (app?.settings.autoModel ? { model: '', effort: '' } : { model: '', effort: '', ...app?.settings.models[service] })
   const missing = app?.services.find((x) => x.id === service && !x.found)
@@ -641,7 +636,7 @@ function App() {
       let id = current?.id
       if (!id) {
         // 画面に見えているサービスとモデルで、最初の依頼から始める
-        const meta = await hub.createSession(folder, service, mode, target || undefined, undefined, { model: picked.model, effort: picked.effort })
+        const meta = await hub.createSession(folder, service, target || undefined, undefined, { model: picked.model, effort: picked.effort })
         setOverride({})
         id = meta.id
         await openSession(meta)
@@ -676,7 +671,7 @@ function App() {
   const makeLead = (x: Work) => setForm({
     title: 'まとめ役を立てる', lead: 'ほかのタスクに仕事を分けて頼み、返事を集めて報告するタスクです。作業の一番上にピン止めします。',
     fields: [{ id: 'service', type: 'select', label: 'まとめ役に使うAI', value: usable.some((s) => s.id === service) ? service : usable[0]?.id ?? '', options: usable.map((s) => [s.id, nameOf(s)]) }],
-    go: '立てる', run: async (v) => openSession(await hub.createSession(folder, v.service, mode, x.id, true)),
+    go: '立てる', run: async (v) => openSession(await hub.createSession(folder, v.service, x.id, true)),
   })
   const drawSettings = (state: DrawState | null) => {
     if (!state) { hub.drawState().then(drawSettings, fail); return }
@@ -711,7 +706,7 @@ function App() {
       },
     })
   }
-  const makeTeam = () => { hub.createTeam(folder, mode).then(openSession).catch(fail) }
+  const makeTeam = () => { hub.createTeam(folder).then(openSession).catch(fail) }
   /** 今のタスクから、ほかのタスクか新しいタスクへ渡す */
   const passOn = (from: SessionMeta, text: string) => {
     const others = mine.filter((x) => x.work === from.work && x.id !== from.id)
@@ -720,7 +715,7 @@ function App() {
       title: 'ほかのタスクに渡す', lead: '相手はこの会話を見ていません。頼みたいことや前提も書き足してください。',
       fields: [{ id: 'to', type: 'select', label: '渡す相手', value: options[0]?.[0] ?? '', options }, { id: 'text', type: 'area', label: '渡す文章', value: text }, { id: 'ask', type: 'check', label: '終わったら、返事をこのタスクに届けて続ける', value: true }],
       go: '渡す', run: async (v) => {
-        const to: string = v.to.startsWith('new:') ? (await hub.createSession(folder, v.to.slice(4), from.mode, from.work)).id : v.to
+        const to: string = v.to.startsWith('new:') ? (await hub.createSession(folder, v.to.slice(4), from.work)).id : v.to
         await hub.pass(from.id, to, v.text, v.ask)
         setToast('渡しました。')
       },
@@ -892,7 +887,7 @@ function App() {
     { group: '探す・開く', keys: ['Ctrl+K Ctrl+S'], label: 'キー操作の一覧', shown: true, run: open('keys') },
     ...EDIT_KEYS.map(([keys, label]) => ({ group: '編集', keys: [keys], label, shown: true, ready: false, run() {} })),
   ]
-  const busy = app.sessions.filter((x) => x.status === 'running' || (x.status === 'waiting' && x.activity !== '計画の確認待ち')).length
+  const busy = app.sessions.filter((x) => x.status !== 'idle').length
   const restart = () => { setDialog(null); hub.restart().catch(fail) }
   const actions: Command[] = [
     ...shortcuts.current.filter((x) => x.label && x.ready !== false).map((x) => ({ label: x.label, note: x.keys[0] ?? '', run: x.run })),
@@ -1000,8 +995,8 @@ function App() {
                     <p>{opening.error ?? '会話を読み込んでいます…'}</p>
                     {opening.error && <button class="sub" onClick={() => openSession(opening.id)}>読み直す</button>}
                   </div> : current && <>
-                    <ConversationItems key={current.id} items={current.items} session={current.id} folder={current.folder} busy={running} act={act}
-                      onImage={setPicture} onRevise={() => input.current?.focus()} onLink={follow} onEarlier={() => { stick.current = false }}
+                    <ConversationItems key={current.id} items={current.items} session={current.id} folder={current.folder} act={act}
+                      onImage={setPicture} onLink={follow} onEarlier={() => { stick.current = false }}
                       onOpen={(id) => {
                         const sender = sessions.find((s) => s.id === id)
                         if (sender) void openSession(sender)
@@ -1028,7 +1023,7 @@ function App() {
                 <div class="shot" key={x.id}><button aria-label="画像を大きく見る" onClick={() => setPicture(x.url)}><img src={x.url} alt="送る画像" /></button>
                   <button class="x" aria-label="この画像を外す" onClick={() => edit((d) => ({ ...d, images: d.images.filter((i) => i.id !== x.id) }))}><Icon name="x" /></button></div>
               ))}</div>}
-              <textarea ref={input} aria-label="依頼を入力" placeholder={running ? '作業中です。次の依頼を書いておけます' : current?.items.at(-1)?.type === 'plan' && current.status === 'waiting' ? '計画の直してほしいところを書く' : phone ? '依頼を書く' : '依頼を書く（Enterで送信、Shift+Enterで改行）'}
+              <textarea ref={input} aria-label="依頼を入力" placeholder={running ? '作業中です。次の依頼を書いておけます' : phone ? '依頼を書く' : '依頼を書く（Enterで送信、Shift+Enterで改行）'}
                 value={draft.text} onInput={(e) => { const text = e.currentTarget.value; edit((x) => ({ ...x, text })) }}
                 onKeyDown={(e) => { if (e.key === 'Enter' && !phone && !e.shiftKey && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); void send() } }} />
               {missing && <div class="warn">{missing.hint}{missing.id === 'venice' && !phone && /キー/.test(missing.hint) ? <> <button class="link" onClick={veniceKey}>キーを登録する</button></> : <> <button class="link" onClick={() => setDialog('links')}>サービス連携を開く</button></>}</div>}
@@ -1048,11 +1043,6 @@ function App() {
                   return <button key={x.id} class="chip" aria-pressed={x.id === service} title={left.hint} onClick={() => chooseService(x.id)}><Thread id={x.id} />{x.label}{left.text && <small class={`left ${left.tone}`}>{left.text}</small>}</button>
                 })}
                 {!missing && <ModelPicker service={service} model={picked.model} effort={picked.effort} disabled={running} narrow={narrow} onLimits={() => setDialog('limits')} onChange={chooseModel} />}
-                <span class="sep" />
-                <span class="modes">{(Object.keys(MODES) as Mode[]).map((x) => (
-                  <button key={x} class="chip" title={MODES[x].hint} aria-pressed={x === mode} disabled={running}
-                    onClick={() => (current ? hub.setMode(current.id, x) : hub.setSettings({ mode: x })).catch(fail)}>{MODES[x].label}</button>
-                ))}</span>
                 </div>
                 {running
                   ? <button class="send" title="止める" aria-label="止める" onClick={() => hub.stop(current!.id).catch(fail)}><Icon name="stop" /></button>
@@ -1085,7 +1075,7 @@ function App() {
         <label class="check"><input type="checkbox" checked={app.settings.autoModel} onChange={(e) => hub.setSettings({ autoModel: e.currentTarget.checked }).catch(fail)} />モデルを自動選択<small>選んだAIの標準のモデルを使います。</small></label>
         <p class="lead">オンでも、新しいタスクの画面でタスクごとに手で選び直せます。今あるタスクは切り替えません。</p>
         {!phone && <><h3>PCへの通知</h3>
-          <label class="check"><input type="checkbox" checked={app.settings.notifyPc} onChange={(e) => hub.setSettings({ notifyPc: e.currentTarget.checked }).catch(fail)} />作業が終わったらPCに通知する<small>タスクの作業が終わったときや、計画・質問・許可の確認を待ち始めたときに、Windowsの通知で知らせます。通知を押すと、そのタスクを開きます。Orioの窓を前に出して見ている間は出しません。手で止めたときや、ほかのタスクに頼まれた返事を返しただけのときも出しません。</small></label></>}
+          <label class="check"><input type="checkbox" checked={app.settings.notifyPc} onChange={(e) => hub.setSettings({ notifyPc: e.currentTarget.checked }).catch(fail)} />作業が終わったらPCに通知する<small>タスクの作業が終わったときや、質問・許可の確認を待ち始めたときに、Windowsの通知で知らせます。通知を押すと、そのタスクを開きます。Orioの窓を前に出して見ている間は出しません。手で止めたときや、ほかのタスクに頼まれた返事を返しただけのときも出しません。</small></label></>}
         <h3>サービス連携</h3><p class="lead">各AI、Venice、Git・GitHubの、インストールとログインの様子、最初の手順、アカウントの切り替え。</p>
         <button class="sub" onClick={() => setDialog('links')}>サービス連携を開く</button>
         <TrustPanel trust={app.settings.trust} onError={fail} />

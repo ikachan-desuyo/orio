@@ -20,17 +20,15 @@ async function callDesk(desk, name, args) {
   return `${data.result.isError ? 'エラー:' : ''}${data.result.content[0].text}`
 }
 
-/** 渡された依頼を runs に残す、にせのAI。「道具:名前 {引数}」があれば最後のものを使い、「計画して」なら計画を出し、「待って」なら止められるまで待つ */
+/** 渡された依頼を runs に残す、にせのAI。「道具:名前 {引数}」があれば最後のものを使い、「待って」なら止められるまで待つ */
 function fakeAdapter(runs) {
   return {
     async run(run) {
       runs.push(run)
       if (!run.ref) run.sink.ref(`ref-${runs.length}`)
-      if (run.text.includes('待って')) { await new Promise((resolve) => run.signal.addEventListener('abort', resolve)); return { plan: null } }
-      if (run.stage === 'plan' && run.text.includes('計画して')) return { plan: '直します' }
+      if (run.text.includes('待って')) return void await new Promise((resolve) => run.signal.addEventListener('abort', resolve))
       const call = [...run.text.matchAll(/道具:(\w+) (\{.*?\})(?=$|\n)/gm)].at(-1)
       run.sink.text('a', call && run.desk ? await callDesk(run.desk, call[1], JSON.parse(call[2])) : 'はい')
-      return { plan: null }
     },
     async models() { return [{ id: 'm1', label: 'M1', efforts: ['high'], effort: '', standard: true }] },
     async limits() { return [] },
@@ -60,16 +58,15 @@ const today = () => { const now = new Date(); return `${now.getMonth() + 1}/${no
 
 test('引き継ぎ: 名前・設定・ピン留め・まとめ役を移し、メモを作り、次の送信まで動かない', async () => {
   const { hub, make, folder, runs } = setup('normal')
-  const a = hub.createSession(folder, 'codex', 'plan', undefined, true, { model: 'm1', effort: 'high' })
+  const a = hub.createSession(folder, 'codex', undefined, true, { model: 'm1', effort: 'high' })
   hub.rename(a.id, 'タスク管理用')
   await hub.send(a.id, '最初の依頼です'); await settled(hub)
-  await hub.send(a.id, '計画して'); await until(() => meta(hub, a.id).status === 'waiting')
-  assert.match(hub.handoffBlocker(a.id), /確認を待っている/)
-  assert.throws(() => hub.handoff(a.id), /確認を待っている/)
-  hub.approvePlan(a.id, hub.getSession(a.id).items.findLast((x) => x.type === 'plan').id); await settled(hub)
-  hub.setMode(a.id, 'ask')
+  await hub.send(a.id, '待って'); await until(() => meta(hub, a.id).status === 'running')
+  assert.match(hub.handoffBlocker(a.id), /作業中/)
+  assert.throws(() => hub.handoff(a.id), /作業中/)
+  await hub.stop(a.id); await settled(hub)
   await hub.send(a.id, '二つ目の依頼'); await settled(hub)
-  const before = runs.length, other = hub.createSession(folder, 'gemini', 'ask', a.work)
+  const before = runs.length, other = hub.createSession(folder, 'gemini', a.work)
 
   assert.equal(hub.handoffBlocker(a.id), '')
   const made = hub.handoff(a.id)
@@ -78,7 +75,7 @@ test('引き継ぎ: 名前・設定・ピン留め・まとめ役を移し、メ
   assert.equal(old.title, `タスク管理用（〜${today()}）`)
   assert.ok(old.closed > 0)
   assert.deepEqual([old.pinned, old.lead, old.next, old.handingOff || ''], [false, false, made.id, ''])
-  assert.deepEqual([fresh.prev, fresh.pinned, fresh.lead, fresh.model, fresh.effort, fresh.mode, fresh.work, fresh.folder, fresh.service, fresh.picked], [a.id, true, true, 'm1', 'high', 'ask', a.work, a.folder, 'codex', true])
+  assert.deepEqual([fresh.prev, fresh.pinned, fresh.lead, fresh.model, fresh.effort, fresh.work, fresh.folder, fresh.service, fresh.picked], [a.id, true, true, 'm1', 'high', a.work, a.folder, 'codex', true])
   assert.deepEqual([fresh.ref, fresh.status, fresh.handoffPending], ['', 'idle', true])
   // メモはOrioが機械的に作る。前のタスクのAIには頼まない
   assert.equal(hub.busy, 0)
@@ -86,7 +83,7 @@ test('引き継ぎ: 名前・設定・ピン留め・まとめ役を移し、メ
   const memo = hub.getSession(made.id).items
   assert.deepEqual(memo.map((x) => x.type), ['handoff'])
   assert.deepEqual(memo[0].from, { id: a.id, title: old.title, service: 'codex' })
-  for (const x of [a.id.slice(0, 8), 'read_task', '最初の依頼です', '二つ目の依頼', '最新の計画', '直します', '許可', /全\d+件/, /#\d+/]) assert.match(memo[0].text, x instanceof RegExp ? x : new RegExp(x))
+  for (const x of [a.id.slice(0, 8), 'read_task', '最初の依頼です', '二つ目の依頼', '許可', /全\d+件/, /#\d+/]) assert.match(memo[0].text, x instanceof RegExp ? x : new RegExp(x))
   // 届いた伝言は、すぐには渡さない
   await hub.send(other.id, `道具:send_to_task {"task":"タスク管理用","message":"よろしく"}`); await settled(hub)
   assert.match(lastText(hub, other.id), /引き継いだばかり/)
@@ -126,7 +123,7 @@ test('引き継ぎ: 名前・設定・ピン留め・まとめ役を移し、メ
 
 test('引き継ぎ: 落ち着いていないタスクと、引き継ぎ済み・閉じたタスクは断る', async () => {
   const { hub, folder } = setup('blocked')
-  const a = hub.createSession(folder, 'codex', 'ask'), b = hub.createSession(folder, 'codex', 'ask', a.work)
+  const a = hub.createSession(folder, 'codex'), b = hub.createSession(folder, 'codex', a.work)
   await hub.send(a.id, '待って')
   assert.match(hub.handoffBlocker(a.id), /作業中/)
   assert.throws(() => hub.handoff(a.id), /作業中/)
@@ -135,11 +132,11 @@ test('引き継ぎ: 落ち着いていないタスクと、引き継ぎ済み・
   hub.pin(a.id, true)
   assert.equal(hub.handoffBlocker(a.id), '')
   const x = meta(hub, a.id), y = meta(hub, b.id)
-  y.askers = [{ id: a.id, careful: false }]
+  y.askers = [{ id: a.id }]
   assert.match(hub.handoffBlocker(b.id), /ほかのタスクが返事を待っている/)
   assert.match(hub.handoffBlocker(a.id), /ほかのタスクの返事を待っている/)
   y.askers = []
-  x.inbox = [{ id: 'm', at: 1, from: { id: b.id, title: 'b', service: 'codex' }, text: 'x', reply: false, ask: false, careful: false }]
+  x.inbox = [{ id: 'm', at: 1, from: { id: b.id, title: 'b', service: 'codex' }, text: 'x', reply: false, ask: false }]
   assert.match(hub.handoffBlocker(a.id), /伝言/)
   x.inbox = []
   hub.pin(a.id, false)
@@ -155,7 +152,7 @@ test('引き継ぎ: 落ち着いていないタスクと、引き継ぎ済み・
 test('引き継ぎ: 途中で止まっても、起動したときに終わらせる', async () => {
   // 1つ目の印だけが残った: 新しいタスクを、決めてあった番号で作る
   const one = setup('crash-before')
-  const a = one.hub.createSession(one.folder, 'codex', 'ask')
+  const a = one.hub.createSession(one.folder, 'codex')
   one.hub.rename(a.id, '途中')
   await one.hub.send(a.id, '依頼'); await settled(one.hub)
   const planned = crypto.randomUUID()
@@ -172,7 +169,7 @@ test('引き継ぎ: 途中で止まっても、起動したときに終わらせ
 
   // 新しいタスクまで書けていた: 作り直さずに、元のタスクの片付けだけをする
   const two = setup('crash-after')
-  const b = two.hub.createSession(two.folder, 'codex', 'ask')
+  const b = two.hub.createSession(two.folder, 'codex')
   two.hub.rename(b.id, '後半')
   const done = two.hub.handoff(b.id)
   Object.assign(meta(two.hub, b.id), { title: '後半', closed: 0, next: '', handingOff: done.id, pinned: true })
@@ -187,7 +184,7 @@ test('引き継ぎ: 途中で止まっても、起動したときに終わらせ
 
 test('引き継ぎ済みのタスクには送れず、引き継ぎ先を案内する。読むことはでき、名前では閉じていないほうを選ぶ', async () => {
   const { hub, folder } = setup('refuse')
-  const a = hub.createSession(folder, 'codex', 'ask'), c = hub.createSession(folder, 'codex', 'ask', a.work)
+  const a = hub.createSession(folder, 'codex'), c = hub.createSession(folder, 'codex', a.work)
   hub.rename(a.id, '元')
   await hub.send(a.id, '前の会話で決めたこと'); await settled(hub)
   const made = hub.handoff(a.id), short = made.id.slice(0, 8)
@@ -207,7 +204,7 @@ test('引き継ぎ済みのタスクには送れず、引き継ぎ先を案内�
   assert.match(lastText(hub, c.id), new RegExp(`${short}「元」に引き継ぎ済み`))
 
   // 名前で探すとき、閉じたタスクと閉じていないタスクが同じ名前なら、閉じていないほうを選ぶ
-  const d = hub.createSession(folder, 'codex', 'ask', a.work), e = hub.createSession(folder, 'codex', 'ask', a.work)
+  const d = hub.createSession(folder, 'codex', a.work), e = hub.createSession(folder, 'codex', a.work)
   hub.rename(d.id, '同じ'); hub.rename(e.id, '同じ')
   hub.closeTask(d.id)
   await hub.send(c.id, '道具:send_to_task {"task":"同じ","message":"届いて"}'); await settled(hub)
@@ -254,7 +251,7 @@ test('read_task: 範囲指定、総件数、続きの案内、前の呼び方と
 
   // 道具から: task だけなら直近の12件
   const { hub, folder } = setup('read')
-  const a = hub.createSession(folder, 'codex', 'ask'), b = hub.createSession(folder, 'codex', 'ask', a.work)
+  const a = hub.createSession(folder, 'codex'), b = hub.createSession(folder, 'codex', a.work)
   for (let i = 1; i <= 8; i++) { await hub.send(b.id, `発言${i}`); await settled(hub) }
   await hub.send(a.id, `道具:read_task {"task":"${b.id.slice(0, 8)}"}`); await settled(hub)
   assert.match(lastText(hub, a.id), /^【#5 ユーザー】\n発言3[^]*全16件中 5〜16件目/)
@@ -284,24 +281,24 @@ test('ルールの念押し: Gemini・Copilot・Muse Codeだけに、設定が�
     assert.ok(text.length <= 80, text)
     assert.match(text, /念押し[^]*日本語[^]*他フォルダー[^]*重い操作/)
   }
-  const base = { ref: 'r', title: 't', folder: 'f', mode: 'ask', lead: false }
+  const base = { ref: 'r', title: 't', folder: 'f', lead: false }
   assert.equal(nextRules({ ...base, ref: '' }, 'w').remind, '')
   assert.notEqual(nextRules(base, 'w').remind, '')
 
   const { hub, folder, runs } = setup('remind')
   for (const service of ['gemini', 'copilot', 'muse', 'codex', 'claude']) {
-    const a = hub.createSession(folder, service, 'ask')
+    const a = hub.createSession(folder, service)
     const reminds = []
     for (let i = 0; i < 12; i++) { await hub.send(a.id, `依頼${i}`); await settled(hub); reminds.push(runs.at(-1).remind ?? '') }
     hub.rename(a.id, `${service}の係`)
     await hub.send(a.id, '名前を変えた'); await settled(hub); reminds.push(runs.at(-1).remind ?? '')
     await hub.send(a.id, '次'); await settled(hub); reminds.push(runs.at(-1).remind ?? '')
-    hub.setMode(a.id, 'plan')
-    await hub.send(a.id, '進め方を変えた'); await settled(hub); reminds.push(runs.at(-1).remind ?? '')
+    hub.rename(a.id, `${service}の係2`)
+    await hub.send(a.id, 'もう一度変えた'); await settled(hub); reminds.push(runs.at(-1).remind ?? '')
     const on = reminds.map((x, i) => (x ? i : -1)).filter((x) => x >= 0)
     if (service === 'codex' || service === 'claude') assert.deepEqual(on, [], service)
     else {
-      // 1回目はルールの全文を渡すので要らない。そこから10ターン目と、名前・進め方を変えた直後に付ける
+      // 1回目はルールの全文を渡すので要らない。そこから10ターン目と、名前を変えた直後に付ける
       assert.deepEqual(on, [10, 12, 14], service)
       assert.match(reminds[12], new RegExp(`${service}の係`))
       for (const x of reminds) assert.ok(x.length <= 80)

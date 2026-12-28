@@ -30,7 +30,8 @@ export function visibleConversation(rows: ConversationRow[], start: number): Con
     const row = rows[i]!
     if (row.kind !== 'item') continue
     const { item } = row
-    if ((item.type === 'approval' || item.type === 'question' || item.type === 'plan') && item.status === 'waiting') visible.push(row)
+    // 前の版の計画（plan）は、もう答えられないので、古いものは前に寄せたままにする
+    if ((item.type === 'approval' || item.type === 'question') && item.status === 'waiting') visible.push(row)
   }
   return visible.concat(rows.slice(start))
 }

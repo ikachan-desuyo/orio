@@ -3,7 +3,7 @@ import type { Item, SessionMeta } from '../shared.ts'
 /** 会話の中の発言。no は1から数える参照用の番号で、read_task の before と from に使う */
 export interface Entry { no: number; label: string; kind: 'user' | 'from' | 'text' | 'plan' | 'handoff'; text: string }
 
-/** 読む発言は、ユーザーとタスクからの依頼、返答、計画、引き継ぎメモ。道具や確認の記録は数えない */
+/** 読む発言は、ユーザーとタスクからの依頼、返答、計画（前の版の履歴）、引き継ぎメモ。道具や確認の記録は数えない */
 export function entries(items: Item[]): Entry[] {
   const found: Entry[] = []
   for (const x of items) {
@@ -82,6 +82,7 @@ export function handoffMemo(from: Pick<SessionMeta, 'id' | 'title'>, items: Item
   if (earlier?.type === 'handoff') parts.push(`■ 前のタスクも、さらに前のタスク「${earlier.from.title}」（番号 ${earlier.from.id.slice(0, 8)}）から引き継いだものです。その要約は、前のタスクの #${all.find((x) => x.kind === 'handoff')!.no} の引き継ぎメモにあります。`)
   const first = all.find((x) => x.kind === 'user')
   if (first) parts.push(`■ 最初の依頼（#${first.no}）\n${clip(first.text, 1500)}`)
+  // 計画は前の版の「計画を確認」で残ったもの。過去の会話を引き継ぐときのために読む
   const plans = items.filter((x) => x.type === 'plan')
   const plan = plans.at(-1), planEntry = all.findLast((x) => x.kind === 'plan')
   if (plan?.type === 'plan' && planEntry) parts.push(`■ 最新の計画（#${planEntry.no}、${{ waiting: '了承待ち', approved: '了承済み', closed: '実行していない' }[plan.status]}）\n${clip(plan.text, 1500)}`)
@@ -104,8 +105,8 @@ export function handoffMemo(from: Pick<SessionMeta, 'id' | 'title'>, items: Item
 /** ルールの念押しを入れるターンの間隔 */
 export const RULE_EVERY = 10
 const RULE_MAX = 80
-/** 念押しの文を変えるもの。名前・フォルダー・進め方・まとめ役 */
-export const rulesKey = (meta: Pick<SessionMeta, 'title' | 'folder' | 'mode' | 'lead'>) => JSON.stringify([meta.title, meta.folder, meta.mode, meta.lead])
+/** 念押しの文を変えるもの。名前・フォルダー・まとめ役 */
+export const rulesKey = (meta: Pick<SessionMeta, 'title' | 'folder' | 'lead'>) => JSON.stringify([meta.title, meta.folder, meta.lead])
 
 /** 80字以内の、短いルールの念押し */
 export function reminder(meta: Pick<SessionMeta, 'title' | 'lead'>, work: string): string {
@@ -122,7 +123,7 @@ export function reminder(meta: Pick<SessionMeta, 'title' | 'lead'>, work: string
  * 最初の発言にしかルールを渡さないサービスで、今回の念押しを決める。
  * 新しい会話（ref が無い）は全文を渡すので要らない。設定が変わったときと、RULE_EVERY ターンごとに入れる
  */
-export function nextRules(meta: Pick<SessionMeta, 'ref' | 'rules' | 'title' | 'folder' | 'mode' | 'lead'>, work: string): { remind: string; rules: { key: string; turns: number } } {
+export function nextRules(meta: Pick<SessionMeta, 'ref' | 'rules' | 'title' | 'folder' | 'lead'>, work: string): { remind: string; rules: { key: string; turns: number } } {
   const key = rulesKey(meta)
   if (!meta.ref) return { remind: '', rules: { key, turns: 0 } }
   const turns = (meta.rules?.turns ?? 0) + 1

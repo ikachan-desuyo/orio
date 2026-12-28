@@ -4,7 +4,7 @@ import path from 'node:path'
 import readline from 'node:readline'
 import { normalizeProgress } from '../progress.mts'
 import type { Limit, ModelInfo, Risk } from '../shared.ts'
-import { clip, GO_AHEAD, PLAN_PROMPT, reportProgress, stripMark, type Adapter, type Run } from './adapter.ts'
+import { clip, reportProgress, type Adapter, type Run } from './adapter.ts'
 import { DESK, deskCall } from './desk.ts'
 import { commandRisk, fileRisk } from './risk.ts'
 import { childEnv, findTool } from './tools.ts'
@@ -15,10 +15,6 @@ type Json = Record<string, any>
 const MIME: Record<string, string> = { '.png': 'image/png', '.jpg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp' }
 const INSTRUCTIONS = '返答は、ユーザーが別の言語を求めない限り日本語で書いてください。\n\n'
 const CHANGES = new Set(['edit', 'delete', 'move'])
-/** 計画の段階でも通してよい、状態を変えない種類 */
-const LOOKS = new Set(['read', 'search', 'fetch', 'think'])
-/** 計画の段階で、公式ツールの側でも禁じる道具。拒否の規則は、ほかのどの許可より優先される */
-const PLAN_DENY = ['write', 'shell', 'memory']
 const LOGIN = 'Copilotにログインしていません。設定の「サービス連携」からログインしてから、もう一度試してください。'
 
 const plainPath = (file: string) => file.replace(/^\/(?=[a-z]:)/i, '')
@@ -86,20 +82,17 @@ export class CopilotAdapter implements Adapter {
 
   constructor(private command = () => ({ file: findTool('copilot'), args: [] as string[] }), private patience = 4000) {}
 
-  async run(run: Run): Promise<{ plan: string | null }> {
-    const { sink, folder, signal, stage } = run
+  async run(run: Run): Promise<void> {
+    const { sink, folder, signal, trust } = run
     const { file, args } = this.command()
     if (!file) throw new Error('GitHub Copilot CLI（copilot）が見つかりません。設定の「サービス連携」で入れ方を確かめてください。')
     const images = await Promise.all(run.images.map(async (x) => ({ type: 'image', mimeType: MIME[path.extname(x)], data: (await fs.readFile(x)).toString('base64') })))
     signal.throwIfAborted()
 
-    const trust = stage === 'plan' ? null : run.trust
     const extra = trust && (trust.kinds.includes('read') || trust.kinds.includes('edit')) ? trust.extra.map((x) => `--add-dir=${x}`) : []
-    // 計画の段階では、書き込み・コマンド・記憶を公式ツールの側でも禁じる。一括許可の指定は使わない
-    const guard = stage === 'plan' ? PLAN_DENY.map((x) => `--deny-tool=${x}`) : []
     const pickModel = run.model ? [`--model=${run.model}`] : []
     const pickEffort = run.effort ? [`--reasoning-effort=${run.effort}`] : []
-    const child = spawn(file, [...args, '--acp', '--stdio', ...guard, ...extra, ...pickModel, ...pickEffort], { cwd: folder, env: childEnv(), stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true })
+    const child = spawn(file, [...args, '--acp', '--stdio', ...extra, ...pickModel, ...pickEffort], { cwd: folder, env: childEnv(), stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true })
     this.#children.add(child)
     child.on('exit', () => this.#children.delete(child))
     child.stdin.on('error', () => {})
@@ -119,7 +112,7 @@ export class CopilotAdapter implements Adapter {
       write({ id: next, method, params })
     })
 
-    let session = '', talking = false, last = '', part = 0, broke = ''
+    let session = '', talking = false, part = 0
     /** 作業場所を動かすコマンドを許可したあとは、コマンドを自動では許可しない */
     let moved = false
     const texts = new Map<string, string>(), calls = new Map<string, Json>()
@@ -133,10 +126,6 @@ export class CopilotAdapter implements Adapter {
       calls.set(update.toolCallId, call)
       // 道具のあとの文章は、別のまとまりとして出す
       part++
-      if (stage === 'plan' && (CHANGES.has(call.kind) || call.kind === 'execute') && call.status === 'completed' && !broke && !isOwn(call)) {
-        broke = `計画の段階なのに、Copilotが状態を変える操作（${describeCall(folder, call).title}）を終えたため止めました。左の「変更」で、変わっていないか確かめてください。`
-        cancel()
-      }
       const { title, detail } = describeCall(folder, call)
       const output = typeof call.rawOutput === 'string' ? call.rawOutput : call.rawOutput ? JSON.stringify(call.rawOutput) : (call.content ?? []).filter((x: Json) => x?.type === 'content' && x.content?.type === 'text').map((x: Json) => x.content.text).join('\n')
       sink.tool(call.toolCallId, {
@@ -153,9 +142,7 @@ export class CopilotAdapter implements Adapter {
         thought = null
         const key = x.messageId ?? `p${part}`
         texts.set(key, (texts.get(key) ?? '') + x.content.text)
-        last = key
-        const text = texts.get(key)!.trimStart()
-        sink.text(key, stage === 'plan' ? stripMark(text).text : text)
+        sink.text(key, texts.get(key)!.trimStart())
       } else if (x.sessionUpdate === 'agent_thought_chunk') {
         thought ??= { key: `t${++thoughts}`, text: '' }
         if (x.content?.type === 'text' && typeof x.content.text === 'string') thought.text += x.content.text
@@ -169,8 +156,6 @@ export class CopilotAdapter implements Adapter {
       const choose = (...kinds: string[]) => kinds.map((k) => options.find((x) => x.kind === k)).find(Boolean)
       const no = () => { const x = choose('reject_once', 'reject_always'); return { outcome: x && !signal.aborted ? { outcome: 'selected', optionId: x.optionId } : { outcome: 'cancelled' } } }
       const call = { ...calls.get(params.toolCall?.toolCallId), ...params.toolCall }
-      // 計画の段階では、読む・調べる以外は通さない（Orioの道具は、Orioの側で段階を見て断る）
-      if (stage === 'plan' && !isOwn(call) && !LOOKS.has(call.kind)) return no()
       const once = choose('allow_once'), always = choose('allow_always')
       if (!once && !always) return no()
       if (isOwn(call)) return { outcome: { outcome: 'selected', optionId: (once ?? always)!.optionId } }
@@ -233,46 +218,34 @@ export class CopilotAdapter implements Adapter {
       // 前の会話で別のモデルを選んでいたら、標準に戻す
       const want = run.model || (run.picked ? this.#standard : '')
       if (want && found.current && want !== found.current && this.#list.some((x) => x.id === want)) await request('session/set_model', { sessionId: session, modelId: want })
-      await this.#mode(request, session, opened, stage === 'plan')
+      await this.#mode(request, session, opened)
       signal.throwIfAborted()
       talking = true
-      const body = stage === 'plan' ? PLAN_PROMPT + run.text : stage === 'execute' ? GO_AHEAD : run.text || '画像を見てください。'
+      const body = run.text || '画像を見てください。'
       const { stopReason } = await request('session/prompt', { sessionId: session, prompt: [...images, { type: 'text', text: run.ref ? `${run.remind ? `${run.remind}\n\n` : ''}${body}` : `${INSTRUCTIONS}${run.brief && `${run.brief}\n\n`}${body}` }] })
       signal.throwIfAborted()
-      if (broke) throw new Error(broke)
       if (stopReason === 'refusal') sink.notice('Copilotが、この依頼への対応を断りました。')
       else if (stopReason === 'max_tokens' || stopReason === 'max_turn_requests') sink.notice('長くなったため、Copilotが途中で止まりました。続けて話しかけると再開できます。')
     } catch (error) {
       if ((error as Error).message === LOGIN) this.seen = { ok: false, at: Date.now() }
       signal.throwIfAborted()
-      throw broke ? new Error(broke) : error
+      throw error
     } finally {
       clearTimeout(timer)
       signal.removeEventListener('abort', stop)
       child.stdin.end()
       if (child.exitCode === null) { const late = setTimeout(() => this.#kill(child), 3000); child.on('exit', () => clearTimeout(late)) }
     }
-    if (stage !== 'plan' || !last) return { plan: null }
-    // 印が無い返答は、変更を伴うか分からないので計画として扱い、了承なしには進めない
-    const reply = stripMark(texts.get(last)!.trimStart())
-    if (reply.kind === 'answer') return { plan: null }
-    sink.removeText(last)
-    return { plan: reply.text }
   }
 
-  /** 計画の段階は公式の plan に、それ以外は確認を出す普通の進め方にする。自動で進める autopilot は使わない */
-  async #mode(request: (method: string, params: Json) => Promise<any>, session: string, opened: Json, plan: boolean) {
+  /** 確認を出す普通の進め方にする。計画だけの plan や、自動で進める autopilot は使わない */
+  async #mode(request: (method: string, params: Json) => Promise<any>, session: string, opened: Json) {
     const modes: Json[] = opened?.modes?.availableModes ?? []
     if (!modes.length) return
     const current = String(opened.modes.currentModeId ?? '')
     const text = (x: Json) => `${x.id} ${x.name ?? ''}`
-    const wanted = plan
-      ? modes.find((x) => /plan/i.test(text(x)))
-      : modes.find((x) => x.id === current && !/plan|autopilot|allow.?all|yolo/i.test(text(x))) ?? modes.find((x) => !/plan|autopilot|allow.?all|yolo/i.test(text(x)))
-    if (!wanted) {
-      if (!plan) throw new Error('Copilotで、確認を出しながら進める進め方を選べませんでした。')
-      return
-    }
+    const wanted = modes.find((x) => x.id === current && !/plan|autopilot|allow.?all|yolo/i.test(text(x))) ?? modes.find((x) => !/plan|autopilot|allow.?all|yolo/i.test(text(x)))
+    if (!wanted) throw new Error('Copilotで、確認を出しながら進める進め方を選べませんでした。')
     if (wanted.id !== current) await request('session/set_mode', { sessionId: session, modeId: wanted.id })
   }
 

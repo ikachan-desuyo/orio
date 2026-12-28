@@ -28,9 +28,7 @@ async function answer(text) {
     tell({ sessionUpdate: 'plan', entries })
     if (text.includes('保留')) return
     say('完了')
-  } else if (text.includes('了承しました')) say(`続き: 実行しました（${mode}）`)
-  else if (text.includes('様子')) say(`mode=${mode} model=${model} args=${argv.join(' ')}`)
-  else if (text.includes('計画して')) say('[[PLAN]]\n直します')
+  } else if (text.includes('様子')) say(`mode=${mode} model=${model} args=${argv.join(' ')}`)
   else if (text.includes('書き込んで')) {
     const call = { toolCallId: `w${++step}`, title: 'Edit x.txt', kind: 'edit', status: 'pending', locations: [{ path: path.resolve('x.txt') }], rawInput: { path: path.resolve('x.txt') }, content: [{ type: 'diff', path: path.resolve('x.txt'), oldText: 'a', newText: 'b' }] }
     tell({ sessionUpdate: 'tool_call', ...call })

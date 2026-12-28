@@ -36,8 +36,8 @@ const TYPES: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.j
 
 /** スマホから呼べるもの。ターミナル、ファイルの編集、Gitの操作は、PCの前だけに限る */
 const ALLOWED = new Set([
-  'state', 'restart', 'cancelRestart', 'openFolder', 'browse', 'makeFolder', 'listFiles', 'allFiles', 'search', 'readFile', 'changes', 'diff', 'history', 'commit', 'setSettings', 'createSession', 'getSession', 'viewSession', 'getItem', 'setMode', 'rename', 'pin', 'renameWork', 'deleteWork',
-  'deleteSession', 'closeTask', 'reopenTask', 'handoffBlocker', 'handoff', 'send', 'approvePlan', 'resolveApproval', 'pendingApprovals', 'answerQuestion', 'stop', 'image', 'models', 'limits', 'links', 'drawState', 'draw', 'cancelDraw', 'createTeam', 'setModel', 'pass', 'deliver', 'dropInbox', 'stopWork',
+  'state', 'restart', 'cancelRestart', 'openFolder', 'browse', 'makeFolder', 'listFiles', 'allFiles', 'search', 'readFile', 'changes', 'diff', 'history', 'commit', 'setSettings', 'createSession', 'getSession', 'viewSession', 'getItem', 'rename', 'pin', 'renameWork', 'deleteWork',
+  'deleteSession', 'closeTask', 'reopenTask', 'handoffBlocker', 'handoff', 'send', 'resolveApproval', 'pendingApprovals', 'answerQuestion', 'stop', 'image', 'models', 'limits', 'links', 'drawState', 'draw', 'cancelDraw', 'createTeam', 'setModel', 'pass', 'deliver', 'dropInbox', 'stopWork',
   // 任せる範囲は、広げるのはPCの前だけにし、スマホからは解除だけができる
   'clearTrust',
 ])
@@ -61,7 +61,7 @@ const digest = (text: string) => crypto.createHash('sha256').update(text).digest
 const PUSH_HOSTS = [/(^|\.)push\.apple\.com$/, /^fcm\.googleapis\.com$/, /(^|\.)push\.services\.mozilla\.com$/, /(^|\.)notify\.windows\.com$/]
 /** 通知に出す言葉。タスク名や操作の内容は、画面を開いて認証を通ってから見せる */
 export const PUSH_TEXT = 'Orioで許可待ちがあります'
-/** 作業の完了と、計画・質問の確認待ちに出す言葉。こちらも、タスク名や返答の中身は送らない */
+/** 作業の完了と、質問の答え待ちに出す言葉。こちらも、タスク名や返答の中身は送らない */
 export const DONE_TEXT = 'Orioで作業が終わりました'
 export const CHECK_TEXT = 'Orioで確認待ちがあります'
 /** 設定の「テスト通知を送る」で、押した端末にだけ出す言葉 */

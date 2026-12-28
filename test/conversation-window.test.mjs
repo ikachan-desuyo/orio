@@ -41,14 +41,17 @@ test('ストリーミングの追記や行の削除で、表示済みの先頭�
 })
 
 test('ページ外の未回答カードも表示し、古いページを開いても二重に出さない', () => {
-  const pending = ['approval', 'plan', 'question'].map((type) => ({ id: type, type, status: 'waiting' }))
+  const pending = ['approval', 'question'].map((type) => ({ id: type, type, status: 'waiting' }))
   const closed = { id: 'closed', type: 'approval', status: 'approved' }
-  const items = [closed, ...pending, ...messages(50)]
+  // 前の版で了承待ちのまま残った計画は、もう答えられないので前に寄せない
+  const legacy = { id: 'plan', type: 'plan', text: '古い計画', status: 'waiting' }
+  const items = [closed, pending[0], legacy, pending[1], ...messages(50)]
   const rows = groupConversation(items)
   const start = historyStart(rows, earlierBoundary(rows))
   const visible = visibleConversation(rows, start).map(rowId)
-  assert.deepEqual(visible.slice(0, 3), pending.map((item) => item.id))
+  assert.deepEqual(visible.slice(0, 2), pending.map((item) => item.id))
   assert.ok(!visible.includes(closed.id))
+  assert.ok(!visible.includes(legacy.id))
   const all = visibleConversation(rows, 0).map(rowId)
   assert.deepEqual(all, items.map((item) => item.id))
 })

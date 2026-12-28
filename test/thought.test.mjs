@@ -65,7 +65,7 @@ test('思考の時間を記録し、返答・道具・ターンの終わり・�
       },
     },
   })
-  const { id } = hub.createSession(folder, 'codex', 'ask')
+  const { id } = hub.createSession(folder, 'codex')
   const seen = []
   hub.listen((event) => { if (event.type === 'session' && event.meta.id === id) seen.push(event.meta.runningSince) })
   await hub.send(id, '考えて')
@@ -97,7 +97,7 @@ test('思考の時間を記録し、返答・道具・ターンの終わり・�
 
 test('考えている途中で途切れた履歴は、時間の推測なしで閉じる', (t) => {
   const { hub, folder, make, root } = setup(t, { codex: { close() {}, async run() { return { plan: null } } } })
-  const { id } = hub.createSession(folder, 'codex', 'ask')
+  const { id } = hub.createSession(folder, 'codex')
   hub.close()
   const at = Date.now() - 60_000
   fs.writeFileSync(path.join(root, 'sessions', id, 'items.json'), JSON.stringify([{ id: 'x', at, type: 'thought', text: '途中', status: 'running', startedAt: at }]), 'utf8')
@@ -108,7 +108,7 @@ test('考えている途中で途切れた履歴は、時間の推測なしで�
 
 test('思考の中身が長いときは、後ろを残して切り詰める', async (t) => {
   const { hub, folder } = setup(t, { codex: { close() {}, async run({ sink }) { sink.thought('a', 'あ'.repeat(30_000)); return { plan: null } } } })
-  const { id } = hub.createSession(folder, 'codex', 'ask')
+  const { id } = hub.createSession(folder, 'codex')
   await hub.send(id, '長く')
   const [item] = thoughts(await settled(hub, id))
   assert.ok(item.text.length < 21_000)
@@ -117,7 +117,7 @@ test('思考の中身が長いときは、後ろを残して切り詰める', as
 
 test('Gemini: 思考の中身を受け取り、道具や返答に移ったら閉じる。計画や返答には混ぜない', async (t) => {
   const { hub, folder } = setup(t, { gemini: new GeminiAdapter(() => ({ file: process.execPath, args: [path.resolve('test/fake-gemini.mjs')] }), 300) })
-  const { id } = hub.createSession(folder, 'gemini', 'ask')
+  const { id } = hub.createSession(folder, 'gemini')
   await hub.send(id, '思考して')
   let session = await settled(hub, id)
   assert.equal(kinds(session), 'user,thought,tool,thought,text')
@@ -130,20 +130,14 @@ test('Gemini: 思考の中身を受け取り、道具や返答に移ったら閉
   assert.deepEqual([session.items.at(-1).type, session.items.at(-1).text, session.items.at(-1).status], ['thought', '途中', 'done'])
 })
 
-test('Codex: 思考の要約を段落ごとに受け取り、要約が無いものは中身なしで閉じる。計画には混ぜない', async (t) => {
+test('Codex: 思考の要約を段落ごとに受け取り、要約が無いものは中身なしで閉じる', async (t) => {
   const { hub, folder } = setup(t, { codex: new CodexAdapter(() => ({ file: process.execPath, args: [path.resolve('test/fake-codex.mjs')] }), 300) })
-  const ask = hub.createSession(folder, 'codex', 'ask')
+  const ask = hub.createSession(folder, 'codex')
   await hub.send(ask.id, '思考して')
   let session = await settled(hub, ask.id)
   assert.equal(kinds(session), 'user,thought,thought,text')
   assert.deepEqual(thoughts(session).map((x) => [x.text, x.status]), [['**計画**を立てる\n\n確かめる', 'done'], ['', 'done']])
   assert.equal(session.items.at(-1).text, '答え')
-
-  const plan = hub.createSession(folder, 'codex', 'plan')
-  await hub.send(plan.id, '思考して')
-  session = await settled(hub, plan.id)
-  assert.equal(kinds(session), 'user,thought,thought,plan')
-  assert.equal(session.items.at(-1).text, '計画の本文')
 })
 
 test('Codex: 思考の要約を頼む。自分の設定で決めているときと、ほかのサービスにつないでいるときは頼まない', async (t) => {
@@ -155,7 +149,7 @@ test('Codex: 思考の要約を頼む。自分の設定で決めているとき�
     gemini: new CodexAdapter(fake({}), 300, host),
   })
   const reply = async (agent) => {
-    const { id } = hub.createSession(folder, agent, 'ask')
+    const { id } = hub.createSession(folder, agent)
     await hub.send(id, '要約は')
     return (await settled(hub, id)).items.at(-1).text
   }
@@ -186,7 +180,7 @@ test('Claude: 思考のまとまりを逐次受け取り、終わりの知らせ
     return Object.assign(run, { interrupt: async () => {}, close() {} })
   }
   const { hub, folder } = setup(t, { claude: new ClaudeAdapter(async () => query, () => 'claude.exe') })
-  const { id } = hub.createSession(folder, 'claude', 'ask')
+  const { id } = hub.createSession(folder, 'claude')
   await hub.send(id, 'やって')
   const session = await settled(hub, id)
   assert.equal(kinds(session), 'user,thought,thought,text')

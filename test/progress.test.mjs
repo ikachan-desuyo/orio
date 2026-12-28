@@ -99,7 +99,7 @@ async function until(check) {
 for (const service of Object.keys(adapter)) {
   test(`進捗 ${service}: 実行中に配信し、完了と停止で消す`, async (t) => {
     const { hub, root, events } = setup(t, service)
-    const { id } = hub.createSession(root, service, 'ask')
+    const { id } = hub.createSession(root, service)
     await hub.send(id, '進捗サンプル')
     await until(() => hub.getSession(id).status === 'idle')
     const update = events.find((event) => event.progress?.length)
@@ -128,7 +128,7 @@ for (const service of Object.keys(adapter)) {
 
 test('進捗 Gemini: 空の計画を実行中にも配信する', async (t) => {
   const { hub, root, events } = setup(t, 'gemini')
-  const { id } = hub.createSession(root, 'gemini', 'ask')
+  const { id } = hub.createSession(root, 'gemini')
   await hub.send(id, '進捗サンプルを表示して空にする')
   await until(() => hub.getSession(id).status === 'idle')
   const at = events.findIndex((event) => event.progress?.length)
@@ -137,13 +137,12 @@ test('進捗 Gemini: 空の計画を実行中にも配信する', async (t) => {
   assert.equal(events[at + 1].progress, undefined)
 })
 
-test('進捗 Codex: 計画の了承待ちと再起動後に進捗を持ち越さない', async (t) => {
+test('進捗 Codex: 再起動後に進捗を持ち越さない', async (t) => {
   const { hub, root, data, events } = setup(t, 'codex')
-  const { id } = hub.createSession(root, 'codex', 'plan')
-  await hub.send(id, '進捗サンプル')
-  await until(() => hub.getSession(id).status === 'waiting')
+  const { id } = hub.createSession(root, 'codex')
+  await hub.send(id, '進捗サンプル保留')
+  await until(() => events.find((event) => event.progress?.length))
   assert.deepEqual(events.find((event) => event.progress?.length)?.progress, expected)
-  assert.equal(hub.getSession(id).progress, undefined)
   hub.close()
 
   const file = path.join(data, 'sessions', id, 'meta.json')
@@ -151,7 +150,7 @@ test('進捗 Codex: 計画の了承待ちと再起動後に進捗を持ち越さ
   fs.writeFileSync(file, JSON.stringify({ ...saved, progress: expected }), 'utf8')
   const reopened = new Hub(data, {})
   try {
-    assert.equal(reopened.getSession(id).status, 'waiting')
+    assert.equal(reopened.getSession(id).status, 'idle')
     assert.equal(reopened.getSession(id).progress, undefined)
     assert.equal(reopened.state().sessions[0].progress, undefined)
   } finally { reopened.close() }
@@ -170,7 +169,7 @@ test('進捗 Claude: TaskList、作成、更新と削除の結果を反映する
     yield { type: 'result', is_error: false }
   })
   const { hub, root, events } = setup(t, 'claude', fake)
-  const { id } = hub.createSession(root, 'claude', 'ask')
+  const { id } = hub.createSession(root, 'claude')
   await hub.send(id, '進捗サンプル')
   await until(() => hub.getSession(id).status === 'idle')
   const updates = events.flatMap((event) => event.progress ? [event.progress] : [])

@@ -1,8 +1,6 @@
 // 画面と中心部分の両方で使う型。スマホの画面を足すときも、ここの形をそのまま使う。
 
 export type ServiceId = 'codex' | 'claude' | 'gemini' | 'venice' | 'copilot' | 'muse'
-/** plan: 変更の前に計画を見せて了承を待つ / ask: すぐ始めて、必要なところで許可を求める */
-export type Mode = 'plan' | 'ask'
 export type Palette = 'shinryoku' | 'budou' | 'miru'
 
 export const SERVICES: Record<ServiceId, { label: string; color: string; /** 使った分だけ料金がかかる。AIが勝手に始めないようにする */ metered?: boolean }> = {
@@ -39,10 +37,6 @@ export interface Message {
   id: string; at: number; from: Sender; text: string; reply: boolean
   /** 終わったら、送り主に返事を送る */
   ask: boolean
-  /** 計画の段階から頼まれたもの。受け取った側も、変更せずに調べるだけにする */
-  careful: boolean
-  /** ユーザーが了承した計画の続きとして頼まれたもの。受け取った側は、計画を出し直さずに始める */
-  go?: boolean
 }
 export interface TextItem extends Base { type: 'text'; text: string }
 export interface ToolItem extends Base {
@@ -55,6 +49,7 @@ export interface ToolItem extends Base {
   /** 画面に送るときに本文を省いた。開いたときに getItem で読み直す */
   clipped?: true
 }
+/** 前の版の「計画を確認」で出た計画。今は作られず、過去の履歴として読めるように残している */
 export interface PlanItem extends Base { type: 'plan'; text: string; status: 'waiting' | 'approved' | 'closed' }
 export interface ApprovalItem extends Base {
   type: 'approval'; title: string; detail: string; reason: string; risk: Risk; canRemember: boolean
@@ -68,7 +63,7 @@ export interface QuestionItem extends Base {
 }
 export interface NoticeItem extends Base { type: 'notice'; text: string; level: 'info' | 'error' }
 /**
- * AIが考えている間の記録。返答（TextItem）とは別のもので、計画やほかのタスクへの返事には使わない。
+ * AIが考えている間の記録。返答（TextItem）とは別のもので、ほかのタスクへの返事には使わない。
  * text は AI が中身を送らないモデルでは空のまま
  */
 export interface ThoughtItem extends Base {
@@ -94,7 +89,7 @@ export interface SessionMeta {
   work: string
   /** 作業の中で一番上に置く */
   pinned: boolean
-  id: string; folder: string; service: ServiceId; mode: Mode; title: string
+  id: string; folder: string; service: ServiceId; title: string
   /** サービス側の会話の番号。続きから話すときに使う */
   ref: string
   createdAt: number; updatedAt: number
@@ -114,7 +109,7 @@ export interface SessionMeta {
   /** 止めたあとなど、届いた伝言を自動では渡さない */
   held: boolean
   /** 返事を待っているタスク */
-  askers: { id: string; careful: boolean }[]
+  askers: { id: string }[]
   /** 完了して閉じた時刻。0 か無ければ閉じていない。閉じたタスクは通常の一覧から外し、「完了済み」に置く。会話は残す */
   closed?: number
   /** 引き継ぎ元のタスク */
@@ -209,7 +204,7 @@ export const TRUST_KINDS: Record<TrustKind, { label: string; hint: string }> = {
   dev: { label: '普段の開発コマンドとGit管理（Gemini・Copilot・Muse Code）', hint: '範囲の中での確認・ビルド・テスト（npm test、npm run …、tsc など）と、git の status・diff・log・add・commit・push・pull などを確かめません。Orioが1つずつ形を確かめ、; や && でつないだものはすべてが当てはまるときだけです。強制プッシュ、reset --hard、clean、ブランチの削除、ファイルの削除、範囲の外や .git の中に触れるもの、読み切れない書き方は確かめます。テストやビルドは、プロジェクトのスクリプトと設定のとおりに動きます' },
   commands: { label: '決めたコマンド（Claude Code）', hint: '下に書いた規則に合うコマンドだけを、確かめずに動かします' },
   image: { label: '画像を作る', hint: '範囲の中に保存するときに確かめません' },
-  orio: { label: 'ほかのタスクとのやり取り', hint: '範囲の中のフォルダーのタスクを読む・頼む・画面に出すときに確かめません。了承した計画の続きで頼まれたタスクは、計画を出し直さずに始めます' },
+  orio: { label: 'ほかのタスクとのやり取り', hint: '範囲の中のフォルダーのタスクを読む・頼む・画面に出すときに確かめません' },
 }
 /** AIごとに、任せる範囲が効くところ。公式の設定で渡せるものだけを使う */
 export const TRUST_REACH: Record<ServiceId, string> = {
@@ -233,7 +228,7 @@ export interface TrustSettings {
   claudeRules: string[]
 }
 export interface Settings {
-  palette: Palette; service: ServiceId; mode: Mode; recent: string[]; models: Partial<Record<ServiceId, ModelChoice>>; draw: DrawSettings; trust: TrustSettings
+  palette: Palette; service: ServiceId; recent: string[]; models: Partial<Record<ServiceId, ModelChoice>>; draw: DrawSettings; trust: TrustSettings
   /** 新しいタスクのサービスを、利用枠の残りで選ぶ。タスクごとに手で変えられる */
   autoService: boolean
   /** 新しいタスクのモデルを、そのサービスの標準にする。タスクごとに手で変えられる */
@@ -338,7 +333,7 @@ export interface PushState {
   on: boolean; key: string
   /** 許可待ちを知らせる（前の版で登録した端末も、知らせる） */
   approval: boolean
-  /** 作業の完了と、計画・質問の確認待ちを知らせる（前の版で登録した端末は、知らせない） */
+  /** 作業の完了と、質問の答え待ちを知らせる（前の版で登録した端末は、知らせない） */
   done: boolean
   /** 直近に配信サービスへ送った結果。届け先のURLや鍵は含めない */
   last?: PushResult
@@ -371,14 +366,14 @@ export type HubEvent =
   /** 再起動の予約が変わった。problem は、始められずに取りやめた理由 */
   | { type: 'restart'; waiting: boolean; problem?: string }
   /**
-   * ユーザーに知らせたい区切り。done: 終わった / failed: 問題が起きて終わった / plan: 計画の確認待ち / question: 質問の答え待ち / approval: 許可待ち。
+   * ユーザーに知らせたい区切り。done: 終わった / failed: 問題が起きて終わった / question: 質問の答え待ち / approval: 許可待ち。
    * 手で止めたもの、再起動での復元、依頼元に返事をしただけのもの、ほかのタスクの返事を待つものでは出ない
    */
   | { type: 'attention'; session: string; kind: AttentionKind }
   /** PCの通知を押したときに、そのタスクを開く。PCの窓にだけ送る */
   | { type: 'openTask'; session: string }
 
-export type AttentionKind = 'done' | 'failed' | 'plan' | 'question' | 'approval'
+export type AttentionKind = 'done' | 'failed' | 'question' | 'approval'
 
 /** 画面から中心部分を呼ぶ窓口。PCではElectronの中で、スマホではTailscale越しのHTTPで呼ぶ */
 export interface HubApi {
@@ -407,7 +402,7 @@ export interface HubApi {
   diff(folder: string, path: string, from?: string, commit?: string): Promise<FileDiff>
   history(folder: string, count: number): Promise<History>
   commit(folder: string, hash: string): Promise<CommitDetail>
-  setSettings(patch: Partial<Pick<Settings, 'palette' | 'service' | 'mode' | 'models' | 'autoService' | 'autoModel' | 'notifyPc'>>): void
+  setSettings(patch: Partial<Pick<Settings, 'palette' | 'service' | 'models' | 'autoService' | 'autoModel' | 'notifyPc'>>): void
   /** 任せる範囲を変える。PCの画面からだけ呼べる */
   setTrust(patch: Partial<TrustSettings>): void
   /** 任せる範囲をすべて解除する。スマホからも呼べる */
@@ -426,9 +421,9 @@ export interface HubApi {
   /** サービス連携の様子。公式の読み取りだけの確かめ方を使い、ログインの情報そのものは読まない。folder を渡すと、そのフォルダーのGitの設定も見る */
   links(folder?: string, fresh?: boolean): Promise<Links>
   /** work を渡さなければ、新しい作業を作ってその中に入れる。model を渡さなければ、設定で選んであるモデル */
-  createSession(folder: string, service: ServiceId, mode: Mode, work?: string, lead?: boolean, model?: ModelChoice): SessionMeta
+  createSession(folder: string, service: ServiceId, work?: string, lead?: boolean, model?: ModelChoice): SessionMeta
   /** まとめ役と、使えるAIごとのタスクをそろえた作業を作る。返すのはまとめ役 */
-  createTeam(folder: string, mode: Mode): SessionMeta
+  createTeam(folder: string): SessionMeta
   /** VeniceのAPIキーを確かめて登録する。空なら登録を消す。返すのは残高の説明 */
   setVeniceKey(key: string): Promise<string>
   setModel(id: string, model: string, effort: string): void
@@ -448,7 +443,6 @@ export interface HubApi {
   viewSession(id: string): Session
   /** 省いて送った項目の全文 */
   getItem(id: string, item: string): Item
-  setMode(id: string, mode: Mode): void
   rename(id: string, title: string): void
   deleteSession(id: string): Promise<void>
   /** 完了して閉じる。動いている、確認を待っている、やり取りが残っている、ピン止めしているタスクは断る */
@@ -460,7 +454,6 @@ export interface HubApi {
   /** 同じ設定の新しいタスクを作って引き継ぐ。返すのは新しいタスク。AIはユーザーの次の送信から動く */
   handoff(id: string): SessionMeta
   send(id: string, text: string, images: ImageInput[]): Promise<void>
-  approvePlan(id: string, item: string): void
   resolveApproval(id: string, item: string, decision: 'once' | 'session' | 'no'): void
   /** すべてのタスクの、答えを待っている許可。古い順 */
   pendingApprovals(): PendingApproval[]

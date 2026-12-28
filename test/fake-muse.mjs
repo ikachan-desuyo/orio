@@ -30,9 +30,7 @@ async function turn(turnId, text) {
     note('session/todoListChanged', { sessionId: session, revision: 1, items })
     if (text.includes('保留')) return
     say('完了')
-  } else if (text.includes('了承しました')) say(`続き: ${profile}/${mode}`)
-  else if (text.includes('様子')) say(`profile=${profile} mode=${mode}`)
-  else if (text.includes('計画して')) say('[[PLAN]]\n直します')
+  } else if (text.includes('様子')) say(`profile=${profile} mode=${mode}`)
   else if (text.includes('コマンド')) {
     // 「コマンド: 文面」で、動かすコマンドを選べる
     const line = text.split('コマンド: ')[1]?.trim() || 'rm -rf x'

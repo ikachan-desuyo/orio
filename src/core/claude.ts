@@ -4,7 +4,7 @@ import path from 'node:path'
 import type { CanUseTool, Options, PermissionResult, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
 import { MAX_PROGRESS_STEPS, normalizeProgress, normalizeStep } from '../progress.mts'
 import type { Limit, ModelInfo, ProgressStep, Question, Risk } from '../shared.ts'
-import { clip, GO_AHEAD, reportProgress, type Adapter, type Run } from './adapter.ts'
+import { clip, reportProgress, type Adapter, type Run } from './adapter.ts'
 import { DESK, deskCall } from './desk.ts'
 import { commandRisk, fileRisk } from './risk.ts'
 import { childEnv, findTool } from './tools.ts'
@@ -15,10 +15,6 @@ type Query = typeof import('@anthropic-ai/claude-agent-sdk').query
 
 const INSTRUCTIONS = `返答は、ユーザーが別の言語を求めない限り日本語で書いてください。
 ファイルの変更は、sed や python などのコマンドではなく、Edit と Write で行ってください（コマンドは、そのたびにユーザーの許可を待つことがあります）。`
-const PLAN_INSTRUCTIONS = `まず、依頼が「調べる・読む・説明する」だけで答えられるものか、状態を変える操作（ファイルの作成・変更・削除、インストール、送信など）が必要なものかを見分けてください。
-- 調べて答えるだけの依頼なら、必要なものを読んで、そのまま返答で答えてください。計画ファイルは書かず、ExitPlanMode も呼ばないでください。
-- 状態を変える操作が必要な依頼なら、先に必要なだけ調べ、計画ファイルに、何をどう変えるか、影響範囲、確認の方法、元に戻せない操作の有無を日本語で簡潔に書き、ExitPlanMode を呼んでください。計画の内容を返答で繰り返す必要はありません。
-- 決められない点があるときは、AskUserQuestion で質問してください。`
 /** Orioの道具の、Claudeから見た名前の頭 */
 const OWN = `mcp__${DESK}__`
 const EDITS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit'])
@@ -45,9 +41,6 @@ function describe(folder: string, name: string, input: Json): { title: string; d
   }
   return { title: file ? `${name}: ${short}` : name, detail: JSON.stringify(input, null, 1), risk }
 }
-
-/** 計画の段階でClaude Codeが自分用に書く下書き。計画のカードに同じ内容が出るので、作業としては見せない */
-const isPlanDraft = (input: Json) => /[\\/]\.claude[\\/]plans[\\/][^\\/]+\.md$/.test(String(input.file_path ?? ''))
 
 const plain = (content: unknown): string =>
   typeof content === 'string' ? content
@@ -96,7 +89,7 @@ export class ClaudeAdapter implements Adapter {
   constructor(private load: () => Promise<Query> = async () => (await import('@anthropic-ai/claude-agent-sdk')).query,
     private find = () => findTool('claude'), private wait = 30 * 60_000, private grace = 15_000) {}
 
-  async run(run: Run): Promise<{ plan: string | null }> {
+  async run(run: Run): Promise<void> {
     const { sink, folder, signal } = run
     const executable = this.find()
     if (!executable) throw new Error('Claude Codeの公式ツール（claude）が見つかりません。')
@@ -107,13 +100,7 @@ export class ClaudeAdapter implements Adapter {
     })))
     signal.throwIfAborted()
 
-    let plan: string | null = null
     const canUseTool: CanUseTool = async (name, input: Json, options): Promise<PermissionResult> => {
-      if (name === 'ExitPlanMode') {
-        // ここで区切り、了承されたら同じ会話の続きとして実行する。返事を待つ間にアプリを閉じても失われない
-        plan = String(input.plan ?? '').trim()
-        return { behavior: 'deny', message: 'ユーザーが計画を確認しています。', interrupt: true }
-      }
       if (name === 'AskUserQuestion') {
         const questions: Question[] = (input.questions ?? []).map((x: Json) => ({
           id: x.question, header: x.header ?? '', question: x.question, multiple: !!x.multiSelect,
@@ -124,7 +111,6 @@ export class ClaudeAdapter implements Adapter {
         return { behavior: 'allow', updatedInput: { ...input, answers: Object.fromEntries(Object.entries(answers).map(([id, x]) => [id, x.join(', ')])) } }
       }
       if (name.startsWith(OWN)) return { behavior: 'allow' }
-      if (run.stage === 'plan' && EDITS.has(name)) return { behavior: 'deny', message: '今は計画の段階なので、変更はできません。' }
       const shown = describe(folder, name, input)
       if (options.blockedPath && !shown.risk.outside.includes(options.blockedPath)) {
         shown.risk = { ...shown.risk, outside: [...shown.risk.outside, ...fileRisk(folder, [options.blockedPath]).outside] }
@@ -132,7 +118,7 @@ export class ClaudeAdapter implements Adapter {
       // 任せた範囲の読み書きは確かめない。場所は道具の入力の値だけで決め、安全のための確認（suppressAlwaysAllowRule）は省かない
       const kind = READS.has(name) ? 'read' : EDITS.has(name) ? 'edit' : null
       const places = name === 'Glob' || name === 'Grep' ? searchPlaces(name, input, folder) : [input.file_path ?? input.notebook_path]
-      if (kind && run.stage !== 'plan' && !options.suppressAlwaysAllowRule && places
+      if (kind && !options.suppressAlwaysAllowRule && places
         && trusted(run.trust, kind, [...places, ...(options.blockedPath ? [options.blockedPath] : [])], folder)) {
         sink.allowed({ ...shown, reason: '任せた範囲の中なので、確かめずに許可しました。' })
         return { behavior: 'allow' }
@@ -146,15 +132,15 @@ export class ClaudeAdapter implements Adapter {
 
     // 許可の返事を送れるように、結果が出るまで入力を開いておく
     const ended = Promise.withResolvers<void>()
-    const text = run.stage === 'execute' ? GO_AHEAD : run.text
+    const { text } = run
     async function* prompt(): AsyncGenerator<SDKUserMessage> {
       yield { type: 'user', parent_tool_use_id: null, message: { role: 'user', content: images.length ? [...images, { type: 'text', text: text || '画像を見てください。' }] : text } }
       await ended.promise
     }
     const abort = new AbortController()
     let errors = ''
-    // 任せた範囲は、Claude Code の公式の設定で渡す。計画の段階では渡さない
-    const trust = run.stage === 'plan' ? null : run.trust
+    // 任せた範囲は、Claude Code の公式の設定で渡す
+    const { trust } = run
     const extra = trust?.kinds.includes('edit') ? trust.extra : []
     // 自動判定に任せても、任せる範囲の設定などは書き換えさせない。.claude は公式ツールが自分で守る
     const guard = trust?.auto ? trust.protect.filter((x) => !/[\\/]\.claude(\.json)?$/.test(x)).map((x) => `Edit(//${x.replace(/^([a-z]):/i, (_, d: string) => d.toLowerCase()).replaceAll('\\', '/')}/**)`) : []
@@ -163,9 +149,8 @@ export class ClaudeAdapter implements Adapter {
       cwd: folder, pathToClaudeCodeExecutable: executable, abortController: abort, canUseTool,
       // 返答とバックグラウンドの処理がすべて終わったこと（session_state_changed の idle）を知らせてもらう
       env: childEnv({ CLAUDE_AGENT_SDK_CLIENT_APP: 'orio/0.1.0', MCP_TOOL_TIMEOUT: '1800000', CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: '1' }),
-      permissionMode: run.stage === 'plan' ? 'plan' : trust?.auto ? 'auto' : run.stage === 'execute' ? 'acceptEdits' : 'default',
+      permissionMode: trust?.auto ? 'auto' : 'default',
       includePartialMessages: true,
-      ...(run.stage === 'plan' ? { planModeInstructions: PLAN_INSTRUCTIONS } : {}),
       systemPrompt: { type: 'preset', preset: 'claude_code', append: `${INSTRUCTIONS}\n\n${run.brief}`.trim() },
       stderr: (data) => { errors = (errors + data).slice(-600) },
       ...(run.ref ? { resume: run.ref } : {}),
@@ -255,7 +240,7 @@ export class ClaudeAdapter implements Adapter {
               if (![...live.values()].some((x) => x.text.trim() === block.text.trim())) sink.text(`${event.uuid}`, block.text)
             } else if (block.type === 'tool_use' && block.name === 'TodoWrite') {
               reportProgress(sink, normalizeProgress(block.input?.todos, 'content'))
-            } else if (block.type === 'tool_use' && !['ExitPlanMode', 'AskUserQuestion', 'ToolSearch'].includes(block.name) && !isPlanDraft(block.input)) {
+            } else if (block.type === 'tool_use' && !['AskUserQuestion', 'ToolSearch'].includes(block.name)) {
               if (TASK_TOOLS.has(block.name)) taskCalls.set(block.id, block)
               const { title, detail } = describe(folder, block.name, block.input)
               sink.tool(block.id, { title, detail, status: 'running' })
@@ -275,8 +260,8 @@ export class ClaudeAdapter implements Adapter {
         } else if (event.type === 'system' && event.subtype === 'compact_boundary') {
           sink.notice('会話が長くなったため、Claudeがここまでの内容を要約しました。')
         } else if (event.type === 'result') {
-          if (event.is_error && plan === null && !signal.aborted) { ended.resolve(); throw new Error((event.errors?.join('\n') || event.result || 'Claude Codeの処理が失敗しました。') as string) }
-          if (plan !== null || signal.aborted || !background.size) { ended.resolve(); break }
+          if (event.is_error && !signal.aborted) { ended.resolve(); throw new Error((event.errors?.join('\n') || event.result || 'Claude Codeの処理が失敗しました。') as string) }
+          if (signal.aborted || !background.size) { ended.resolve(); break }
           // 処理が終わると Claude Code が自分で続きの返答を始めるので、入力を開いたまま待つ
           answered = true
           sink.activity(`バックグラウンドの処理（${background.size}件）の終わりを待っています`)
@@ -284,7 +269,7 @@ export class ClaudeAdapter implements Adapter {
         }
       }
     } catch (error) {
-      if (plan === null && !signal.aborted && !closedByUs) throw errors.trim() && error instanceof Error ? new Error(`${error.message}\n${errors.trim()}`) : error
+      if (!signal.aborted && !closedByUs) throw errors.trim() && error instanceof Error ? new Error(`${error.message}\n${errors.trim()}`) : error
     } finally {
       clearTimeout(timer)
       clearTimeout(ceiling)
@@ -295,7 +280,6 @@ export class ClaudeAdapter implements Adapter {
       this.#running.delete(handle)
     }
     signal.throwIfAborted()
-    return { plan }
   }
 
   /** 会話を始めずに、Claude Codeに問い合わせる。利用枠は使わない */
