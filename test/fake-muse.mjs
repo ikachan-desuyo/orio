@@ -75,7 +75,8 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
     const turnId = `turn-${++n}`
     reply({ status: 'accepted', turnId })
     turns.set(turnId, true)
-    return void turn(turnId, params.input.at(-1).text)
+    // Orioが続きの会話の先頭に付けるルールの念押しは、依頼の中身として読まない
+    return void turn(turnId, params.input.at(-1).text.replace(/^［念押し］[^\n]*\n\n/, ''))
   }
   if (method === 'turn/cancel') { reply({}); return note('turn/completed', { sessionId: session, turnId: params.turnId, terminal: 'cancelled' }) }
   if (method === 'approval/decide') {

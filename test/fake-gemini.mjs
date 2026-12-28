@@ -10,8 +10,13 @@ const say = (text) => { const messageId = `step-${++step}`; for (const x of text
 const end = (stopReason = 'end_turn') => write({ id: prompt, result: { stopReason } })
 const file = (name) => ({ rawInput: { Path: path.resolve(name) }, locations: [{ path: `/${path.resolve(name)}` }] })
 
+/** Orioが続きの会話の先頭に付けるルールの念押しは、依頼の中身として読まない。「念押しは」と聞かれたら返す */
+let reminded = ''
+const unremind = (text) => { const found = /^(［念押し］[^\n]*)\n\n/.exec(text); reminded = found?.[1] ?? ''; return found ? text.slice(found[0].length) : text }
+
 async function answer(text) {
-  if (text.includes('進捗サンプル')) {
+  if (text.includes('念押しは')) say(reminded || 'なし')
+  else if (text.includes('進捗サンプル')) {
     const entries = ['調査', '実装', '確認'].map((content, i) => ({ content, status: ['completed', 'in_progress', 'pending'][i] }))
     tell({ sessionUpdate: 'plan', entries })
     if (text.includes('保留')) return
@@ -65,7 +70,7 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
   const { id, method, params, result } = JSON.parse(line)
   if (!method) return answers.get(id)?.(result)
   if (method === 'session/cancel') return end('cancelled')
-  if (method === 'session/prompt') { prompt = id; return void answer(params.prompt.at(-1).text) }
+  if (method === 'session/prompt') { prompt = id; return void answer(unremind(params.prompt.at(-1).text)) }
   if (method === 'session/resume') { session = params.sessionId; say('前の会話') }
   write({ id, result: method === 'session/new' ? { sessionId: session } : {} })
 }).on('close', () => process.exit())

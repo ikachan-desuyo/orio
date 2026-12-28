@@ -689,6 +689,11 @@ test('Gemini: 答え・計画・了承・許可・計画中の変更・停止', 
   assert.match(session.items.at(-1).text, /計画の段階なのに、Geminiが x\.txt/)
 
   hub.setMode(id, 'ask')
+  // 進め方を変えたら、続きの会話の先頭にルールの念押しを付ける。次からは付けない
+  await hub.send(id, '念押しは')
+  assert.match((await settled(hub, id)).items.at(-1).text, /^［念押し］作業「教えて」のタスク「教えて」。日本語で/)
+  await hub.send(id, '念押しは')
+  assert.equal((await settled(hub, id)).items.at(-1).text, 'なし')
   for (const [decision, status, said] of [['once', 'done', 'allow'], ['no', 'declined', 'deny']]) {
     await hub.send(id, 'コマンド')
     const ask = await until(() => hub.getSession(id).items.find((x) => x.type === 'approval' && x.status === 'waiting'))

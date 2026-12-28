@@ -80,7 +80,9 @@ export interface ThoughtItem extends Base {
   /** 画面に送るときに本文を省いた。開いたときに getItem で読み直す */
   clipped?: true
 }
-export type Item = UserItem | TextItem | ToolItem | ThoughtItem | PlanItem | ApprovalItem | QuestionItem | NoticeItem
+/** 前のタスクから引き継いだときに、Orioが機械的に作るメモ。最初の依頼と一緒にAIへ渡す */
+export interface HandoffItem extends Base { type: 'handoff'; text: string; /** 引き継ぎ元のタスク */ from: Sender }
+export type Item = UserItem | TextItem | ToolItem | ThoughtItem | PlanItem | ApprovalItem | QuestionItem | NoticeItem | HandoffItem
 
 export type Status = 'idle' | 'running' | 'waiting'
 export interface ProgressStep { text: string; status: 'pending' | 'doing' | 'done' }
@@ -115,6 +117,16 @@ export interface SessionMeta {
   askers: { id: string; careful: boolean }[]
   /** 完了して閉じた時刻。0 か無ければ閉じていない。閉じたタスクは通常の一覧から外し、「完了済み」に置く。会話は残す */
   closed?: number
+  /** 引き継ぎ元のタスク */
+  prev?: string
+  /** 引き継ぎ先のタスク。あれば、このタスクには送れない */
+  next?: string
+  /** 引き継ぎの途中の印。決めてある引き継ぎ先の番号。起動時に残っていれば、引き継ぎを終わらせる */
+  handingOff?: string
+  /** 引き継ぎメモを、まだAIに渡していない */
+  handoffPending?: boolean
+  /** Gemini・Copilot・Muse Codeで、最後にルールを渡したときのタスクの設定と、そこからのターン数 */
+  rules?: { key: string; turns: number }
 }
 export interface ModelInfo { id: string; label: string; efforts: string[]; /** 深さを選ばないときのもの。分からなければ空 */ effort: string; /** 選ばないときに使われるもの */ standard: boolean; /** 料金など */ note?: string; detail?: string }
 /** used は使った割合（0〜100）、resetsAt は元に戻る時刻 */
@@ -443,6 +455,10 @@ export interface HubApi {
   closeTask(id: string): void
   /** 閉じたタスクを、作業の一覧に戻す */
   reopenTask(id: string): void
+  /** 引き継げない理由。空なら引き継げる */
+  handoffBlocker(id: string): string
+  /** 同じ設定の新しいタスクを作って引き継ぐ。返すのは新しいタスク。AIはユーザーの次の送信から動く */
+  handoff(id: string): SessionMeta
   send(id: string, text: string, images: ImageInput[]): Promise<void>
   approvePlan(id: string, item: string): void
   resolveApproval(id: string, item: string, decision: 'once' | 'session' | 'no'): void

@@ -279,7 +279,7 @@ export class MuseAdapter implements Adapter {
       talking = true
       const body = plan ? PLAN_PROMPT + run.text : stage === 'execute' ? GO_AHEAD : run.text || '（画像は渡せませんでした）'
       const ended = new Promise<Json>((resolve) => { finish = resolve })
-      const started = await request('turn/start', { sessionId: session, commandId: uuid7(), input: [{ type: 'text', text: run.ref ? body : `${INSTRUCTIONS}${run.brief && `${run.brief}\n\n`}${body}` }], ...(run.effort && { reasoningEffort: run.effort }) })
+      const started = await request('turn/start', { sessionId: session, commandId: uuid7(), input: [{ type: 'text', text: run.ref ? `${run.remind ? `${run.remind}\n\n` : ''}${body}` : `${INSTRUCTIONS}${run.brief && `${run.brief}\n\n`}${body}` }], ...(run.effort && { reasoningEffort: run.effort }) })
       turn = String(started?.turnId ?? '')
       const early = finished.get(turn)
       const result = early ?? await ended

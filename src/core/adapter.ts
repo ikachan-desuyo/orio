@@ -48,6 +48,8 @@ export interface Run {
   picked: boolean
   /** 自分がどのタスクで、ほかのタスクとどうやり取りするか */
   brief: string
+  /** 続きの会話で、依頼の前に付ける短いルールの念押し。最初の発言で brief を渡すサービスだけが使う */
+  remind?: string
   desk: DeskAccess | null
   /** ユーザーが任せた範囲。無ければ今までどおり、すべて確かめる。計画の段階では使わない */
   trust?: Trust | null

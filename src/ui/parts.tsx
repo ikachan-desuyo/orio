@@ -6,7 +6,7 @@ import { resolveMarkdownImage } from '../file-images.mts'
 import { resolveMarkdownLink } from '../file-links.mts'
 import { progressSummary } from '../progress.mts'
 import { SERVICES, type SessionMeta, type UserItem } from '../shared.ts'
-import type { ApprovalItem, Item, PlanItem, ProgressStep, QuestionItem, ThoughtItem, ToolItem } from '../shared.ts'
+import type { ApprovalItem, HandoffItem, Item, PlanItem, ProgressStep, QuestionItem, ThoughtItem, ToolItem } from '../shared.ts'
 import { hub, phone } from './api.ts'
 import { earlierBoundary, historyStart, rowId, visibleConversation } from './conversation-window.mts'
 import { PREVIEW_SIDE, previewUrl, THUMB_SIDE, watchImage, type Picture } from './lazy-image.ts'
@@ -408,6 +408,15 @@ function Received({ item, onOpen, ...markdown }: MarkdownProps & { item: UserIte
   )
 }
 
+/** 前のタスクから引き継いだときのメモ。Orioが機械的に作ったもので、畳んでおく。見出しから前のタスクを開ける */
+function Handoff({ item, onOpen }: { item: HandoffItem; onOpen(id: string): void }) {
+  return (
+    <LazyDetails className="card from handoff"
+      summary={<><i class="th" style={{ background: SERVICES[item.from.service]?.color }} /><span>引き継ぎメモ：</span><button class="link" onClick={(e) => { e.preventDefault(); onOpen(item.from.id) }}>{item.from.title}</button><span>から</span></>}
+      body={() => <pre class="thought-text">{item.text}</pre>} />
+  )
+}
+
 export type Act = (run: (session: string) => Promise<unknown>) => void
 type ItemViewProps = MarkdownProps & {
   item: Item; session: string; busy: boolean; act: Act
@@ -458,5 +467,7 @@ function ItemView({ item, session, busy, act, onRevise, onPass, onOpen, ...markd
     case 'approval': return <Approval item={item} act={act} />
     case 'question': return <Ask item={item} act={act} />
     case 'notice': return <p class={`note ${item.level}`}>{item.text}</p>
+    case 'handoff': return <Handoff item={item} onOpen={onOpen} />
+    default: return null
   }
 }

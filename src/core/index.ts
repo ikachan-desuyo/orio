@@ -1,6 +1,7 @@
 export { Hub, HUB_METHODS } from './hub.ts'
 export { Painter, takeLoras } from './draw.ts'
 export { Desk } from './desk.ts'
+export { entries, handoffMemo, handoffTitle, nextRules, readRange, reminder, RULE_EVERY } from './handoff.ts'
 export { stripMark } from './adapter.ts'
 export { CodexAdapter, readableCommand } from './codex.ts'
 export { VeniceAdapter } from './venice.ts'

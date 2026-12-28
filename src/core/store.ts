@@ -95,10 +95,11 @@ export class Store {
 
   saveSettings() { writeJson(path.join(this.root, 'settings.json'), this.settings) }
 
-  add(meta: SessionMeta) {
+  /** 履歴ごとすぐに書く。引き継ぎメモなど、最初から中身のある会話も途中で欠けないようにする */
+  add(meta: SessionMeta, items: Item[] = []) {
     fs.mkdirSync(this.#dir(meta.id), { recursive: true })
     this.sessions.set(meta.id, meta)
-    this.#items.set(meta.id, [])
+    this.#items.set(meta.id, items)
     this.saveNow(meta.id)
   }
 

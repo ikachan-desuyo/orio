@@ -54,7 +54,7 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
   const { id, method, params, result } = JSON.parse(line)
   if (!method) return answers.get(id)?.(result)
   if (method === 'session/cancel') return end('cancelled')
-  if (method === 'session/prompt') { prompt = id; return void answer(params.prompt.at(-1).text) }
+  if (method === 'session/prompt') { prompt = id; return void answer(params.prompt.at(-1).text.replace(/^［念押し］[^\n]*\n\n/, '')) }
   if (method === 'initialize') return write({ id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true, mcpCapabilities: { http: true } }, authMethods: [{ id: 'copilot-login' }] } })
   if (method === 'session/new' && process.env.FAKE_SIGNED_OUT) return write({ id, error: { code: -32000, message: 'Authentication required' } })
   if (method === 'session/load') { say('前の会話'); return write({ id, result: opened() }) }

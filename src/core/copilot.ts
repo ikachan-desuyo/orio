@@ -237,7 +237,7 @@ export class CopilotAdapter implements Adapter {
       signal.throwIfAborted()
       talking = true
       const body = stage === 'plan' ? PLAN_PROMPT + run.text : stage === 'execute' ? GO_AHEAD : run.text || '画像を見てください。'
-      const { stopReason } = await request('session/prompt', { sessionId: session, prompt: [...images, { type: 'text', text: run.ref ? body : `${INSTRUCTIONS}${run.brief && `${run.brief}\n\n`}${body}` }] })
+      const { stopReason } = await request('session/prompt', { sessionId: session, prompt: [...images, { type: 'text', text: run.ref ? `${run.remind ? `${run.remind}\n\n` : ''}${body}` : `${INSTRUCTIONS}${run.brief && `${run.brief}\n\n`}${body}` }] })
       signal.throwIfAborted()
       if (broke) throw new Error(broke)
       if (stopReason === 'refusal') sink.notice('Copilotが、この依頼への対応を断りました。')

@@ -2,12 +2,13 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import {
-  adetailerDenoiseError, DRAW_NUMBERS, DRAW_PRESETS, drawNumberError, type DrawEngine, type DrawNumber, type DrawRequest, type DrawSettings, type DrawSize, SERVICES, VIEWS, type ShowRequest, type ApprovalItem, type AttentionKind,type FileEntry, type GitAction, type HubApi, type HubEvent, type ImageInput, type Item, type Message, type Mode, type ModelInfo, type PlanItem,
+  adetailerDenoiseError, DRAW_NUMBERS, DRAW_PRESETS, drawNumberError, type DrawEngine, type DrawNumber, type DrawRequest, type DrawSettings, type DrawSize, SERVICES, VIEWS, type ShowRequest, type ApprovalItem, type AttentionKind,type FileEntry, type GitAction, type HandoffItem, type HubApi, type HubEvent, type ImageInput, type Item, type Message, type Mode, type ModelInfo, type PlanItem,
   type Links, type ModelChoice, pickService, type Question, type QuestionItem, type Sender, type ServiceId, type ServiceLimits, type Session, type SessionMeta, type Settings, type ThoughtItem, type ToolItem, type TrustSettings, type Work,
 } from '../shared.ts'
 import { clip, type Adapter, type Sink, type Stage } from './adapter.ts'
 import { DESK, Desk, IMAGE_SETTINGS } from './desk.ts'
 import { DRAW_DEFAULTS, ENGINES, Painter } from './draw.ts'
+import { handoffMemo, handoffTitle, nextRules, readRange } from './handoff.ts'
 import { allFiles, changes, commit, createFile, diff, gitDir, HIDDEN, history, locate, readFile, renameFile, saveNew, search, writeFile } from './files.ts'
 import { act, touchesFiles } from './git.ts'
 import { browse, checkPlace, makeFolder } from './places.ts'
@@ -25,6 +26,8 @@ interface Running { sink?: Sink; drawing?: boolean; stage: Stage; abort: AbortCo
 const TOOL_NAMES: Partial<Record<ServiceId, string>> = { gemini: '（Antigravity CLI、agy）', copilot: '（GitHub Copilot CLI、copilot）', muse: '（Muse Code CLI、muse）' }
 const NEW_WORK = '新しい作業'
 const NEW_TASK = '新しいタスク'
+/** 最初の発言にしかルールを渡さないので、ときどき念押しするサービス */
+const REMINDED = new Set<ServiceId>(['gemini', 'copilot', 'muse'])
 /** 人が何もしないまま続けてよい、タスクどうしのやり取りの回数 */
 const MAX_RELAYS = 30
 /** AIが増やしてよい、1つの作業の中のタスクの数 */
@@ -90,6 +93,10 @@ export class Hub implements HubApi {
       if (!planWaits) items.push({ id: crypto.randomUUID(), at: Date.now(), type: 'notice', level: 'info', text: 'アプリが閉じられたため、ここで止まりました。続けて話しかけると再開できます。' })
       Object.assign(meta, { status: planWaits ? 'waiting' : 'idle', activity: '', runningSince: 0 })
       this.#store.saveNow(meta.id)
+    }
+    // 引き継ぎの途中で終わったものは、決めてあった引き継ぎ先で終わらせる
+    for (const meta of [...this.#store.sessions.values()]) {
+      if (meta.handingOff) try { this.#handoffRecover(meta) } catch { /* 履歴が開けなくても起動する */ }
     }
     if (planned && this.#store.sessions.has(planned.by)) try { this.#put(planned.by, { type: 'notice', level: 'info', text: 'Orioを再起動しました。続けて話しかけられます。' }) } catch { /* 履歴が開けなくても起動する */ }
   }
@@ -448,18 +455,81 @@ export class Hub implements HubApi {
     const waiting = [...meta.askers, ...meta.inbox.filter((x) => x.ask).map((x) => ({ id: x.from.id, careful: x.careful }))]
     this.#store.delete(id)
     this.#emit({ type: 'deleted', session: id })
+    // 引き継ぎ先を消したら、元のタスクをまた使えるようにする（閉じたまま）
+    const before = meta.prev ? this.#store.sessions.get(meta.prev) : undefined
+    if (before?.next === id) { this.#patch(before.id, { next: '' }); this.#store.saveNow(before.id) }
     for (const x of waiting) this.#post(x.id, { from: this.#sender(meta), text: '（このタスクは消されたため、返事はありません）', reply: true, ask: false, careful: x.careful })
   }
 
   /** 閉じられない理由。空なら閉じられる。返答を終えただけのタスクを、勝手に完了とは見なさない */
-  #unclosable(meta: SessionMeta): string {
+  #unclosable(meta: SessionMeta, pinned = true): string {
     if (this.#running.has(meta.id) || meta.status === 'running') return '作業中の'
     if (meta.status === 'waiting') return 'ユーザーの確認を待っている'
     if (meta.inbox.length) return '届いた伝言が残っている'
     if (meta.askers.length) return 'ほかのタスクが返事を待っている'
     if (this.#waitsFor(meta.id).length) return 'ほかのタスクの返事を待っている'
-    if (meta.pinned) return 'ピン止めしている'
+    if (pinned && meta.pinned) return 'ピン止めしている'
     return ''
+  }
+
+  // ---------------------------------------------------------------- 引き継ぎ
+
+  /** 二重に押されても、同じタスクを2回引き継がない */
+  #handing = new Set<string>()
+  /** 引き継ぎ済みのタスクに送ろうとしたときの案内 */
+  #handedOff(meta: SessionMeta): string {
+    const to = this.#store.sessions.get(meta.next!)
+    return `「${meta.title}」は${to ? `「${to.title}」（番号 ${to.id.slice(0, 8)}）` : '新しいタスク'}に引き継ぎ済みなので、送れません。${to ? '引き継ぎ先に送ってください。' : ''}`
+  }
+  handoffBlocker(id: string): string {
+    const meta = this.#store.get(id)
+    if (meta.next) return `「${meta.title}」は、もう引き継いであります。`
+    if (this.#handing.has(id) || meta.handingOff) return `「${meta.title}」は、引き継いでいる途中です。`
+    if (meta.closed) return `「${meta.title}」は完了して閉じてあるので、引き継げません。`
+    const why = this.#unclosable(meta, false)
+    return why ? `「${meta.title}」は${why}ため、まだ引き継げません。落ち着いてから引き継いでください。` : ''
+  }
+  handoff(id: string): SessionMeta {
+    const why = this.handoffBlocker(id)
+    if (why) throw new Error(why)
+    this.#handing.add(id)
+    try {
+      const meta = this.#store.get(id), renamed = this.#handoffName(meta), next = crypto.randomUUID()
+      // 1. 引き継ぎ先を決めた印を、先に書いておく。ここから先で止まっても、起動したときに終わらせる
+      this.#patch(id, { handingOff: next })
+      this.#store.saveNow(id)
+      // 2. 新しいタスクを、引き継ぎメモと一緒に一度で書く
+      const made = this.#handoffMake(meta, next, renamed)
+      // 3. 元のタスクを閉じて、名前を変える
+      this.#handoffFinish(meta, made, renamed)
+      return { ...made }
+    } finally { this.#handing.delete(id) }
+  }
+  /** 元のタスクの新しい名前。同じ作業の中のほかのタスクと重ならないようにする */
+  #handoffName(meta: SessionMeta) { return handoffTitle(meta.title, new Date(), (title) => this.#mates(meta.work).some((x) => x.id !== meta.id && x.title === title)) }
+  #handoffMake(old: SessionMeta, id: string, renamed: string): SessionMeta {
+    const now = Date.now()
+    const meta: SessionMeta = {
+      id, work: old.work, pinned: old.pinned, folder: old.folder, service: old.service, mode: old.mode, title: old.title,
+      ref: '', createdAt: now, updatedAt: now, status: 'idle', activity: '', lead: old.lead, model: old.model, effort: old.effort, ...(old.picked && { picked: true }),
+      // 最初の依頼はユーザーが送る。それまでに届いた伝言は、すぐには渡さない
+      inbox: [], held: true, askers: [], prev: old.id, handoffPending: true,
+    }
+    const memo: HandoffItem = { id: crypto.randomUUID(), at: now, type: 'handoff', text: handoffMemo({ id: old.id, title: renamed }, this.#store.items(old.id)), from: { id: old.id, title: renamed, service: old.service } }
+    this.#store.add(meta, [memo])
+    this.#emit({ type: 'session', meta: { ...meta } })
+    return meta
+  }
+  #handoffFinish(old: SessionMeta, made: SessionMeta, renamed: string) {
+    // ピン留めとまとめ役は新しいタスクに移す。消さずに空にする。スマホへはJSONで送るので、無い項目では画面の古い値が残る
+    Object.assign(old, { title: renamed, closed: Date.now(), pinned: false, lead: false, next: made.id, handingOff: '' })
+    this.#store.saveNow(old.id)
+    this.#emit({ type: 'session', meta: { ...old } })
+  }
+  #handoffRecover(old: SessionMeta) {
+    const renamed = this.#handoffName(old)
+    const made = this.#store.sessions.get(old.handingOff!) ?? this.#handoffMake(old, old.handingOff!, renamed)
+    this.#handoffFinish(old, made, renamed)
   }
   closeTask(id: string) {
     const meta = this.#store.get(id)
@@ -470,7 +540,10 @@ export class Hub implements HubApi {
     this.#store.saveNow(id)
   }
   reopenTask(id: string) {
-    if (!this.#store.get(id).closed) return
+    const meta = this.#store.get(id)
+    if (!meta.closed) return
+    // 引き継ぎ済みのタスクは、勝手に一覧へ戻さない。続きは引き継ぎ先で行う
+    if (meta.next) throw new Error(`「${meta.title}」は引き継ぎ済みなので、一覧には戻せません。引き継ぎ先のタスクを使ってください。`)
     // 消さずに 0 にする。スマホへはJSONで送るので、無い項目では画面の古い値が残る
     this.#patch(id, { closed: 0 })
     this.#store.saveNow(id)
@@ -514,6 +587,7 @@ export class Hub implements HubApi {
   async send(id: string, text: string, images: ImageInput[] = []) {
     const meta = this.#store.get(id)
     if (this.#running.has(id)) throw new Error('まだ作業中です。終わるのを待つか、止めてから送ってください。')
+    if (meta.next) throw new Error(this.#handedOff(meta))
     if (!text.trim() && !images.length) return
     // 閉じたタスクに話しかけたら、作業の一覧に戻す
     if (meta.closed) this.reopenTask(id)
@@ -589,6 +663,7 @@ export class Hub implements HubApi {
   pass(from: string, to: string, text: string, ask: boolean) {
     const a = this.#store.get(from), b = this.#store.get(to)
     if (from === to || a.work !== b.work) throw new Error('同じ作業の、別のタスクを選んでください。')
+    if (b.next) throw new Error(this.#handedOff(b))
     if (!text.trim()) throw new Error('渡す文章がありません。')
     this.#relays.delete(a.work)
     if (b.held && !b.inbox.length) this.#patch(to, { held: false })
@@ -610,8 +685,8 @@ export class Hub implements HubApi {
     const meta = this.#store.sessions.get(to)
     if (!meta) return
     const text = message.text.length > MAX_MESSAGE ? `${message.text.slice(0, MAX_MESSAGE)}\n…（後ろを省略）` : message.text
-    // 閉じたタスクに届いたやり取りを見落とさないよう、一覧に戻す
-    if (meta.closed) this.reopenTask(to)
+    // 閉じたタスクに届いたやり取りを見落とさないよう、一覧に戻す。引き継ぎ済みのものは戻さない
+    if (meta.closed && !meta.next) this.reopenTask(to)
     this.#patch(to, { inbox: [...meta.inbox, { ...message, text, id: crypto.randomUUID(), at: Date.now() }] })
     this.#drain(to)
   }
@@ -695,7 +770,10 @@ export class Hub implements HubApi {
     const careful = running.stage === 'plan'
     const pick = <T extends { id: string; title: string }>(key: string, near: T[], all: T[]): T | undefined => {
       const found = all.filter((x) => key.length >= 6 && x.id.startsWith(key))
-      return [found, near.filter((x) => x.title === key), all.filter((x) => x.title === key)].find((x) => x.length === 1)?.[0]
+      // 名前で探すときは、閉じていないタスクを先に見る。引き継いだ元と先が同じ名前でも、続きのほうを選ぶ
+      const open = (list: T[]) => list.filter((x) => !(x as { closed?: number }).closed)
+      const named = (list: T[]) => list.filter((x) => x.title === key)
+      return [found, open(named(near)), named(near), open(named(all)), named(all)].find((x) => x.length === 1)?.[0]
     }
     const find = (self = false): SessionMeta => {
       const key = String(input.task ?? '').trim()
@@ -733,7 +811,8 @@ export class Hub implements HubApi {
       case 'list_tasks': {
         // 完了して閉じたものは、closed を付けたときだけ出す。会話は read_task で読める
         const done = (x: SessionMeta) => !!x.closed === !!input.closed
-        const shut = (x: SessionMeta) => `${line(x)}、完了済み（${new Date(x.closed!).toLocaleString('ja')} に閉じた）`
+        const handed = (x: SessionMeta) => { const to = x.next && this.#store.sessions.get(x.next); return to ? `、番号 ${to.id.slice(0, 8)}「${to.title}」に引き継ぎ済み` : '' }
+        const shut = (x: SessionMeta) => `${line(x)}、完了済み（${new Date(x.closed!).toLocaleString('ja')} に閉じた）${handed(x)}`
         const rows = (list: SessionMeta[]) => list.filter((x) => x.id === id || done(x)).map((x) => (x.closed ? shut(x) : line(x)))
         const hidden = (list: SessionMeta[]) => { const n = list.filter((x) => x.closed).length; return !input.closed && n ? [`（完了して閉じたタスク${n}件は省きました。closed を true にすると見られます）`] : [] }
         if (input.all) return [...this.#store.works.values()].map((w) => [`作業 ${w.id.slice(0, 8)}「${w.title}」${w.id === me.work ? '（今の作業）' : ''} ${w.folder}`, ...rows(this.#mates(w.id)), ...hidden(this.#mates(w.id))].join('\n')).join('\n\n').slice(0, MAX_MESSAGE)
@@ -743,14 +822,16 @@ export class Hub implements HubApi {
       case 'read_task': {
         const from = find()
         await away(from, 'ほかのフォルダーの会話を読む')
-        const lines = this.#store.items(from.id).flatMap((x) => (x.type === 'user' ? [`【${x.from ? `「${x.from.title}」から` : 'ユーザー'}】\n${x.text}`] : x.type === 'text' ? [`【返答】\n${x.text}`] : x.type === 'plan' ? [`【計画】\n${x.text}`] : []))
-        return lines.length ? lines.slice(-12).join('\n\n').slice(-MAX_MESSAGE) : 'まだやり取りはありません。'
+        // 引き継ぎ済みのタスクも、元の番号のまま読める
+        return readRange(this.#store.items(from.id), input, MAX_MESSAGE)
       }
       case 'send_to_task': {
         const to = find()
         message()
+        if (to.next) throw new Error(this.#handedOff(to))
         await away(to, 'ほかのフォルダーのタスクに頼む')
         post(to)
+        if (to.handoffPending) return `「${to.title}」は引き継いだばかりで、まだ動いていないので、伝言を置いておきました。ユーザーが次に送ったあとで届きます。`
         return to.held ? 'ユーザーが止めているタスクなので、伝言を置いておきました。ユーザーが再開すると届きます。' : `「${to.title}」に送りました。${later}`
       }
       case 'create_task': {
@@ -959,7 +1040,13 @@ export class Hub implements HubApi {
   #start(id: string, stage: Stage, text: string, images: string[]) {
     const running: Running = { stage, abort: new AbortController(), answers: new Map(), finished: Promise.resolve() }
     this.#running.set(id, running)
-    this.#patch(id, { status: 'running', activity: '始めています', progress: undefined, runningSince: Date.now(), updatedAt: Date.now() })
+    // 引き継いだタスクの最初のターンでは、引き継ぎメモを依頼の前に付けて渡す
+    const handoff = this.#store.get(id).handoffPending
+    if (handoff) {
+      const memo = this.#store.items(id).find((x) => x.type === 'handoff')
+      if (memo?.type === 'handoff') text = `${memo.text}\n\n【ここからが今回の依頼です】\n${text}`
+    }
+    this.#patch(id, { status: 'running', activity: '始めています', progress: undefined, runningSince: Date.now(), updatedAt: Date.now(), ...(handoff && { handoffPending: false }) })
     running.finished = this.#run(id, running, stage, text, images)
   }
 
@@ -971,13 +1058,21 @@ export class Hub implements HubApi {
     // 受け口を用意できなくても、1人での会話は続けられるようにする
     const desk = await this.#desk.access(id).catch(() => null)
     running.sink = this.#sink(id, running)
+    // 最初の発言にしかルールを渡さないサービスには、設定が変わったときと、決まったターンごとに短く念押しする
+    let remind = ''
+    if (REMINDED.has(meta.service)) {
+      const next = nextRules(meta, this.#store.work(meta.work).title)
+      remind = next.remind
+      meta.rules = next.rules
+      this.#store.save(id)
+    }
     try {
       running.abort.signal.throwIfAborted()
       const missing = this.#missing(meta.service)
       if (missing) throw new Error(missing)
       const done = await this.#adapter(meta.service).run({
         folder: meta.folder, ref: meta.ref, stage, text, images: images.map((x) => this.#store.imagePath(id, x)),
-        signal: running.abort.signal, sink: running.sink, model: meta.model, effort: meta.effort, picked: !!meta.picked, brief: desk ? this.#brief(meta) : '', desk,
+        signal: running.abort.signal, sink: running.sink, model: meta.model, effort: meta.effort, picked: !!meta.picked, brief: desk ? this.#brief(meta) : '', ...(remind && { remind }), desk,
         trust: stage === 'plan' ? null : this.#trust(meta),
       })
       plan = done.plan
@@ -1129,7 +1224,7 @@ export class Hub implements HubApi {
 export const HUB_METHODS = [
   'state', 'restart', 'cancelRestart', 'openFolder', 'browse', 'makeFolder', 'forgetFolder', 'listFiles', 'allFiles', 'search', 'readFile', 'writeFile', 'createFile', 'renameFile', 'git', 'changes', 'diff', 'history', 'commit', 'setSettings', 'setTrust', 'clearTrust', 'createSession', 'getSession', 'viewSession', 'getItem', 'setMode', 'rename',
   'pin', 'renameWork', 'deleteWork',
-  'deleteSession', 'closeTask', 'reopenTask', 'send', 'approvePlan', 'resolveApproval', 'answerQuestion', 'stop', 'image', 'pendingApprovals',
+  'deleteSession', 'closeTask', 'reopenTask', 'handoffBlocker', 'handoff', 'send', 'approvePlan', 'resolveApproval', 'answerQuestion', 'stop', 'image', 'pendingApprovals',
   'models', 'limits', 'links', 'createTeam', 'setVeniceKey', 'setModel', 'pass', 'deliver', 'dropInbox', 'stopWork',
   'drawState', 'setDraw', 'draw', 'cancelDraw', 'quitDraw',
 ] as const satisfies readonly (keyof HubApi)[]
