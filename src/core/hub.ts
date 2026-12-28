@@ -12,6 +12,7 @@ import { allFiles, changes, commit, createFile, diff, gitDir, HIDDEN, history, l
 import { act, touchesFiles } from './git.ts'
 import { browse, checkPlace, makeFolder } from './places.ts'
 import { fileRisk, isInside } from './risk.ts'
+import { lightSession } from '../session-view.mts'
 import { Store } from './store.ts'
 import { findTool, type ToolName } from './tools.ts'
 import { checkLinks, probe as runProbe, type Probe } from './links.ts'
@@ -384,6 +385,13 @@ export class Hub implements HubApi {
   }
 
   getSession(id: string): Session { return this.#store.full(id) }
+  /** 画面で開くときは、閉じて表示する長い本文を省いて送る。スマホでは特に、履歴の大半を占める道具の全文が重い */
+  viewSession(id: string): Session { return lightSession(this.#store.full(id)) }
+  getItem(id: string, item: string): Item {
+    const found = this.#store.items(id).find((x) => x.id === item)
+    if (!found) throw new Error('この項目は見つかりません。')
+    return found
+  }
 
   /** どのタスクで許可を待っているか。古い順 */
   pendingApprovals() {
@@ -1119,7 +1127,7 @@ export class Hub implements HubApi {
 
 /** 画面から呼んでよいものの一覧。ここに無い名前は受け付けない */
 export const HUB_METHODS = [
-  'state', 'restart', 'cancelRestart', 'openFolder', 'browse', 'makeFolder', 'forgetFolder', 'listFiles', 'allFiles', 'search', 'readFile', 'writeFile', 'createFile', 'renameFile', 'git', 'changes', 'diff', 'history', 'commit', 'setSettings', 'setTrust', 'clearTrust', 'createSession', 'getSession', 'setMode', 'rename',
+  'state', 'restart', 'cancelRestart', 'openFolder', 'browse', 'makeFolder', 'forgetFolder', 'listFiles', 'allFiles', 'search', 'readFile', 'writeFile', 'createFile', 'renameFile', 'git', 'changes', 'diff', 'history', 'commit', 'setSettings', 'setTrust', 'clearTrust', 'createSession', 'getSession', 'viewSession', 'getItem', 'setMode', 'rename',
   'pin', 'renameWork', 'deleteWork',
   'deleteSession', 'closeTask', 'reopenTask', 'send', 'approvePlan', 'resolveApproval', 'answerQuestion', 'stop', 'image', 'pendingApprovals',
   'models', 'limits', 'links', 'createTeam', 'setVeniceKey', 'setModel', 'pass', 'deliver', 'dropInbox', 'stopWork',

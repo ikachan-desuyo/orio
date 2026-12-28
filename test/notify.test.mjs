@@ -34,6 +34,11 @@ async function until(check) {
 const quiet = (hub) => until(() => hub.busy === 0 && hub.state().sessions.every((x) => x.held || !x.inbox.length))
 const pause = (ms = 150) => new Promise((r) => setTimeout(r, ms))
 
+function assertPushTopic(topic, expected) {
+  assert.match(topic, /^(?:[A-Za-z0-9_-]{4}){1,8}$/, 'Topic は URL-safe Base64 の文字を4文字単位で32文字以内にする')
+  assert.equal(topic, expected)
+}
+
 test('PCの通知: 文面と、出すとき', () => {
   assert.deepEqual(pcNotice('done', '調べ役', 'Orioの調整'), { title: 'Orio・Orioの調整', body: '「調べ役」の作業が終わりました' })
   assert.equal(pcNotice('plan', 'a').body, '「a」の計画の確認を待っています')
@@ -165,7 +170,7 @@ test('スマホの通知: 完了の通知は選んだ端末にだけ、決まっ
     await hub.send(a.id, '秘密の依頼')
     await until(() => sent.length === 1)
     assert.deepEqual(sent[0].payload, { kind: 'done', body: DONE_TEXT, open: a.id })
-    assert.equal(sent[0].topic, 'orio-done')
+    assertPushTopic(sent[0].topic, 'orio-updated')
     assert.equal(sent[0].target.endpoint, endpoint)
     assert.ok(!/秘密|gemini|はい/i.test(sent[0].raw))
 
@@ -175,6 +180,7 @@ test('スマホの通知: 完了の通知は選んだ端末にだけ、決まっ
     await hub.send(p.id, '計画して')
     await until(() => sent.length === 2)
     assert.deepEqual(sent[1].payload, { kind: 'check', body: CHECK_TEXT, open: p.id })
+    assertPushTopic(sent[1].topic, 'orio-updated')
 
     // 許可待ちは今までどおり。完了だけ選ばない端末には、許可待ちだけが届く
     sent.length = 0
@@ -183,7 +189,7 @@ test('スマホの通知: 完了の通知は選んだ端末にだけ、決まっ
     await until(() => sent.length === 1)
     assert.deepEqual(Object.keys(sent[0].payload).sort(), ['body', 'open'])
     assert.equal(sent[0].payload.body, PUSH_TEXT)
-    assert.equal(sent[0].topic, 'orio-approval')
+    assertPushTopic(sent[0].topic, 'orio-approve')
     hub.resolveApproval(a.id, hub.pendingApprovals()[0].item.id, 'no')
     await quiet(hub)
     await pause()
@@ -246,7 +252,7 @@ test('スマホの通知: テスト通知と、送れなかったときの記録
     assert.equal(sent.length, 1)
     assert.deepEqual(sent[0].payload, { kind: 'test', body: TEST_TEXT })
     assert.equal(TEST_TEXT, 'Orioのテスト通知です')
-    assert.equal(sent[0].topic, 'orio-test')
+    assertPushTopic(sent[0].topic, 'orio-testing')
     assert.equal(sent[0].vapid.subject, 'https://ikachan-desuyo.github.io/orio/')
     assert.equal(ok.value.on, true)
     assert.equal(ok.value.last.ok, true)
@@ -270,6 +276,8 @@ test('スマホの通知: テスト通知と、送れなかったときの記録
       assert.equal((await post({ do: 'status' })).value.last.note, bad.value.last.note)
     }
 
+    for (const { topic } of sent) assertPushTopic(topic, 'orio-testing')
+
     // 普段の通知の失敗も、握りつぶさずに記録する
     sent.length = 0
     fail = Object.assign(new Error('x'), { statusCode: 403, body: 'forbidden' })
@@ -278,6 +286,8 @@ test('スマホの通知: テスト通知と、送れなかったときの記録
     await until(() => sent.length === 1)
     await until(async () => (await post({ do: 'status' })).value.last.note === '403 配信サービスに断られました（鍵が変わった可能性があります）（forbidden）')
     assert.equal(sent[0].payload.kind, 'done')
+    assertPushTopic(sent[0].topic, 'orio-updated')
+    sent.length = 0
 
     // 404・410: 届け先を消す（今までどおり）
     for (const code of [404, 410]) {
@@ -290,6 +300,8 @@ test('スマホの通知: テスト通知と、送れなかったときの記録
       assert.match(gone.value.last.note, new RegExp(`^${code} 届け先が無くなりました`))
       assert.equal(saved().push, undefined)
     }
+    for (const { topic } of sent) assertPushTopic(topic, 'orio-testing')
+
     // 通知が有効でない端末には送らない
     sent.length = 0
     const off = await post({ do: 'test' })

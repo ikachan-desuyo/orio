@@ -12,11 +12,25 @@ const COOKIE = 'orio_device'
 const MAX_BODY = 60_000_000
 const PAIR_MINUTES = 10
 const LETTERS = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'
+/** これより小さい応答は、縮めても速くならないのでそのまま送る */
+const GZIP_OVER = 1024
+/** SSEで、つながっていることを画面に知らせる間隔 */
+const PING_MS = 20_000
+/** Accept-Encoding に gzip があり、q=0 で断っていないか */
+export function acceptsGzip(header: string | string[] | undefined): boolean {
+  const value = Array.isArray(header) ? header.join(',') : header ?? ''
+  return value.split(',').some((part) => {
+    const [name, ...params] = part.trim().toLowerCase().split(';').map((x) => x.trim())
+    if (name !== 'gzip' && name !== '*') return false
+    const q = params.find((x) => x.startsWith('q='))
+    return !q || Number(q.slice(2)) > 0
+  })
+}
 const TYPES: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.webmanifest': 'application/manifest+json' }
 
 /** スマホから呼べるもの。ターミナル、ファイルの編集、Gitの操作は、PCの前だけに限る */
 const ALLOWED = new Set([
-  'state', 'restart', 'cancelRestart', 'openFolder', 'browse', 'makeFolder', 'listFiles', 'allFiles', 'search', 'readFile', 'changes', 'diff', 'history', 'commit', 'setSettings', 'createSession', 'getSession', 'setMode', 'rename', 'pin', 'renameWork', 'deleteWork',
+  'state', 'restart', 'cancelRestart', 'openFolder', 'browse', 'makeFolder', 'listFiles', 'allFiles', 'search', 'readFile', 'changes', 'diff', 'history', 'commit', 'setSettings', 'createSession', 'getSession', 'viewSession', 'getItem', 'setMode', 'rename', 'pin', 'renameWork', 'deleteWork',
   'deleteSession', 'closeTask', 'reopenTask', 'send', 'approvePlan', 'resolveApproval', 'pendingApprovals', 'answerQuestion', 'stop', 'image', 'models', 'limits', 'links', 'drawState', 'draw', 'cancelDraw', 'createTeam', 'setModel', 'pass', 'deliver', 'dropInbox', 'stopWork',
   // 任せる範囲は、広げるのはPCの前だけにし、スマホからは解除だけができる
   'clearTrust',
@@ -73,7 +87,9 @@ export function pushTarget(value: unknown): PushTarget {
 }
 
 // 同じ topic の届いていない通知は、配信サービスの側で新しいもの1つにまとまる
-const sendWebPush: PushSend = (target, payload, vapid, topic = 'orio-approval') => webpush.sendNotification(target, payload, { vapidDetails: vapid, TTL: 3600, urgency: 'high', topic, timeout: 15_000 })
+// Apple Web Push に合わせ、URL-safe Base64 の文字を4文字単位で32文字以内にする
+const APPROVAL_TOPIC = 'orio-approve'
+const sendWebPush: PushSend = (target, payload, vapid, topic = APPROVAL_TOPIC) => webpush.sendNotification(target, payload, { vapidDetails: vapid, TTL: 3600, urgency: 'high', topic, timeout: 15_000 })
 
 /** スマホの画面を配り、呼び出しを受ける。このPCの中だけで待ち受け、外とはTailscaleが中継する */
 export class PhoneServer {
@@ -121,7 +137,8 @@ export class PhoneServer {
       server.listen(this.port, '127.0.0.1', resolve)
     })
     this.#server = server
-    this.#timer = setInterval(() => { for (const x of this.#clients) x.response.write(': ok\n\n') }, 20_000)
+    // 画面が「まだつながっているか」を見分けられるように、名前付きの知らせにする（コメント行は画面から見えない）
+    this.#timer = setInterval(() => { for (const x of this.#clients) x.response.write('event: ping\ndata: 1\n\n') }, PING_MS)
   }
 
   async stop() {
@@ -148,8 +165,21 @@ export class PhoneServer {
   // ---------------------------------------------------------------- 受け付け
 
   #json(response: http.ServerResponse, code: number, value: unknown, headers: http.OutgoingHttpHeaders = {}) {
-    response.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...headers })
-    response.end(JSON.stringify(value))
+    const head: http.OutgoingHttpHeaders = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', Vary: 'Accept-Encoding', ...headers }
+    const body = Buffer.from(JSON.stringify(value))
+    // 会話の履歴などは数百KBになり、外からつなぐと転送に時間がかかるので縮めて送る。
+    // 縮める処理は別のスレッドで行い、PCの画面やAIとのやり取りを止めない
+    if (body.length < GZIP_OVER || !acceptsGzip(response.req?.headers['accept-encoding'])) {
+      response.writeHead(code, head)
+      response.end(body)
+      return
+    }
+    zlib.gzip(body, (error, zipped) => {
+      if (response.destroyed) return
+      if (error) { response.writeHead(code, head); response.end(body); return }
+      response.writeHead(code, { ...head, 'Content-Encoding': 'gzip' })
+      response.end(zipped)
+    })
   }
 
   #device(request: http.IncomingMessage): Saved | undefined {
@@ -250,7 +280,7 @@ export class PhoneServer {
     if (data.do === 'test') {
       // 押した端末にだけ、決まった言葉を1つ送り、配信サービスが受け取ったかをその場で返す
       if (!device.push) throw new Error('このスマホの通知はまだ有効になっていません。「このスマホに通知する」を押してください。')
-      await this.#send(device, JSON.stringify({ kind: 'test', body: TEST_TEXT }), 'orio-test')
+      await this.#send(device, JSON.stringify({ kind: 'test', body: TEST_TEXT }), 'orio-testing')
     } else if (data.do === 'subscribe') {
       const target = pushTarget(data.subscription)
       // 同じスマホを登録し直したときに、2つ届かないようにする
@@ -319,13 +349,13 @@ export class PhoneServer {
       const key = `${event.session}/${event.item.id}`
       if (event.item.status !== 'waiting') this.#notified.delete(key)
       // 画面がつながっていても、スマホが裏にいれば見えないので、いつも送る
-      else if (!this.#notified.has(key)) { this.#notified.add(key); this.#notify(wantsApproval, JSON.stringify({ body: PUSH_TEXT, open: `${event.session}/${event.item.id}` }), 'orio-approval') }
+      else if (!this.#notified.has(key)) { this.#notified.add(key); this.#notify(wantsApproval, JSON.stringify({ body: PUSH_TEXT, open: `${event.session}/${event.item.id}` }), APPROVAL_TOPIC) }
     }
     if (event.type === 'attention') {
       // 許可待ちは上で知らせている。完了と確認待ちは、選んだ端末にだけ送る
       if (event.kind !== 'approval') {
         const done = event.kind === 'done' || event.kind === 'failed'
-        this.#notify(wantsDone, JSON.stringify({ kind: done ? 'done' : 'check', body: done ? DONE_TEXT : CHECK_TEXT, open: event.session }), 'orio-done')
+        this.#notify(wantsDone, JSON.stringify({ kind: done ? 'done' : 'check', body: done ? DONE_TEXT : CHECK_TEXT, open: event.session }), 'orio-updated')
       }
       // 画面には要らない知らせなので、送らない
       return

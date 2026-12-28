@@ -4,7 +4,8 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { resolveMarkdownLink } from '../file-links.mts'
 import type { HubEvent } from '../shared.ts'
 import { ADETAILER_DENOISE, DRAW_NUMBERS, DRAW_PRESETS, leftOf, LOW_LEFT, pickService, SERVICES, type AppState, type ModelChoice, type PendingApproval, type DrawEngine, type DrawNumber, type DrawSize, type DrawState, type FileEntry, type Mode, type Palette, type ServiceId, type ShowRequest, type Session, type SessionMeta, type Work, type ChangedFile, type Changes } from '../shared.ts'
-import { bridge, hub, phone, shell } from './api.ts'
+import { bridge, hub, hubWith, phone, shell } from './api.ts'
+import { touchesFolder } from './folder-events.mts'
 import { DRAW_FORM, drawOptions, DrawPane, type DrawForm } from './draw.tsx'
 import { FolderPicker } from './folders.tsx'
 import { hasDraft, moveDrafts } from './drafts.ts'
@@ -211,7 +212,9 @@ function App() {
   const picker = useRef<HTMLInputElement>(null)
   const feed = useRef<HTMLDivElement>(null)
   const stick = useRef(true)
-  const wanted = useRef<{ id: string; changes: SessionChange[] } | null>(null)
+  const wanted = useRef<{ id: string; changes: SessionChange[]; abort: AbortController } | null>(null)
+  /** 読み込み中の会話をあきらめる。スマホでは通信も切って、次の読み込みに回線を空ける */
+  const dropWanted = () => { wanted.current?.abort.abort(); wanted.current = null }
   /** AIからの、画面に出す頼みに応じる */
   const respond = useRef<(x: ShowRequest) => void>(() => {})
 
@@ -271,7 +274,7 @@ function App() {
     if (!path) return
     try {
       const full = await hub.openFolder(path)
-      wanted.current = null
+      dropWanted()
       setOpening(null)
       setFolder(full)
       setCurrent(null)
@@ -284,10 +287,13 @@ function App() {
   const pick = useCallback(() => { shell.pickFolder().then(openFolder, fail) }, [])
 
   const readSession = useCallback(async (id: string, accept: (session: Session) => void, reject: (error: unknown) => void) => {
-    const request = { id, changes: [] as SessionChange[] }
+    // 前の読み込みが残っていたら止める（同じ回線を取り合って、新しいほうが遅れないように）
+    wanted.current?.abort.abort()
+    const request = { id, changes: [] as SessionChange[], abort: new AbortController() }
     wanted.current = request
     try {
-      const session = await hub.getSession(id)
+      // 閉じて表示する道具や思考の長い本文は省いて受け取り、開いたときに読み直す
+      const session = await hubWith(request.abort.signal, 'viewSession', id)
       if (wanted.current === request) accept(request.changes.reduce(applySessionChange, session))
     } catch (error) {
       if (wanted.current === request) reject(error)
@@ -407,10 +413,11 @@ function App() {
       if (event.type === 'session') {
         setApp((x) => x && { ...x, sessions: [...x.sessions.filter((s) => s.id !== event.meta.id), event.meta] })
         setPending((all) => (all.some((x) => x.session.id === event.meta.id) ? all.map((x) => (x.session.id === event.meta.id ? { ...x, session: event.meta } : x)) : all))
-        if (event.meta.status !== 'running') setVersion((x) => x + 1)
+        // ほかのフォルダーのタスクが終わっても、今のフォルダーの git status は変わらない
+        if (event.meta.status !== 'running' && touchesFolder(event, place.current.folder, taskMetas.current)) setVersion((x) => x + 1)
       }
       if (event.type === 'item') {
-        if (event.item.type === 'tool' && event.item.status !== 'running') changed()
+        if (event.item.type === 'tool' && event.item.status !== 'running' && touchesFolder(event, place.current.folder, taskMetas.current)) changed()
         if (event.item.type === 'approval') {
           const item = event.item
           // 答えたものはすぐ外す。増えたものは、タスクの情報ごと読み直す
@@ -419,7 +426,7 @@ function App() {
         }
       }
       if (event.type === 'deleted') {
-        if (wanted.current?.id === event.session) wanted.current = null
+        if (wanted.current?.id === event.session) dropWanted()
         setOpening((x) => x?.id === event.session ? null : x)
         setApp((x) => x && { ...x, sessions: x.sessions.filter((s) => s.id !== event.session) })
         setCurrent((x) => (x?.id === event.session ? null : x))
@@ -775,10 +782,10 @@ function App() {
     if (link?.kind === 'external') { if (phone) window.open(link.href, '_blank', 'noopener'); else shell.openLink(link.href).catch(fail) }
     if (link?.kind === 'file') openFile(link.path, link.line)
   }
-  const fresh = (to = '') => { wanted.current = null; setOpening(null); setTarget(to); setOverride({}); setCurrent(null); setOnList(false); setShown(null); uncover(); input.current?.focus() }
+  const fresh = (to = '') => { dropWanted(); setOpening(null); setTarget(to); setOverride({}); setCurrent(null); setOnList(false); setShown(null); uncover(); input.current?.focus() }
   const openFile = (path: string, line?: number) => setShown({ path, mode: 'text', line })
   const openChange = (x: ChangedFile) => setShown({ path: x.path, from: x.from, mode: 'diff', full: true })
-  const leave = () => { wanted.current = null; setOpening(null); setCurrent(null); setFolder(''); setShown(null); setGraph(false) }
+  const leave = () => { dropWanted(); setOpening(null); setCurrent(null); setFolder(''); setShown(null); setGraph(false) }
   const toggleGraph = () => { setGraph(!graph || !!shown); setShown(null) }
   const full = !narrow && wide && (graph || !!shown?.full)
   const turnWide = () => { localStorage.setItem('history-wide', wide ? 'no' : 'yes'); setWide(!wide) }

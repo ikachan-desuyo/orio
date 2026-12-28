@@ -170,6 +170,56 @@ function LazyDetails({ className, summary, body, initialOpen = false, onChange }
 
 type WorkOpen = { initialOpen?: boolean; onChange?(open: boolean): void }
 
+/** 開いている会話の番号。省いて送られた本文を読み直すときに使う */
+const SessionId = createContext('')
+/** 読み直した全文。閉じて開き直すたびに取りに行かないよう、少しだけ覚えておく */
+const fullItems = new Map<string, ToolItem | ThoughtItem>()
+const FULL_KEEP = 40
+
+/** 本文を省いて送られた項目（clipped）なら、開いたときに全文を取りに行く */
+function useFullItem<T extends ToolItem | ThoughtItem>(item: T): { full: T | null; error: string } {
+  const session = useContext(SessionId)
+  const key = `${session}\n${item.id}`
+  const cached = item.clipped ? fullItems.get(key) as T | undefined : undefined
+  const [state, setState] = useState<{ key: string; item?: T; error: string }>({ key, item: cached, error: '' })
+  useEffect(() => {
+    if (!item.clipped || cached || !session) return
+    let current = true
+    setState({ key, error: '' })
+    hub.getItem(session, item.id).then((full) => {
+      // 取りに行っている間に、ほかの項目に替わったか、別の形に変わったものは使わない
+      if (full.type !== item.type) throw new Error('この項目の中身を読めませんでした。')
+      fullItems.delete(key)
+      fullItems.set(key, full as T)
+      for (const old of [...fullItems.keys()].slice(0, -FULL_KEEP)) fullItems.delete(old)
+      if (current) setState({ key, item: full as T, error: '' })
+    }).catch((error: unknown) => { if (current) setState({ key, error: error instanceof Error ? error.message : String(error) }) })
+    return () => { current = false }
+  }, [key, item.clipped])
+  if (!item.clipped) return { full: item, error: '' }
+  // 全文が届くまでは null で返し、呼ぶ側で「読み込み中」を出す
+  const full = cached ?? (state.key === key ? state.item ?? null : null)
+  return { full, error: full || state.key !== key ? '' : state.error }
+}
+
+function ToolBody({ item }: { item: ToolItem }) {
+  const { full, error } = useFullItem(item)
+  if (error) return <p class="note error">{error}</p>
+  if (!full) return <p>読み込み中…</p>
+  return <>
+    {full.detail && <Code text={full.detail} />}
+    {full.output && <Code text={full.output} />}
+    {!full.detail && !full.output && <p>表示する内容はありません。</p>}
+  </>
+}
+
+function ThoughtBody({ item }: { item: ThoughtItem }) {
+  const { full, error } = useFullItem(item)
+  if (error) return <p class="note error">{error}</p>
+  if (!full) return <p>読み込み中…</p>
+  return <pre class="thought-text">{full.text}</pre>
+}
+
 function Tool({ item, grouped = false, ...open }: { item: ToolItem; grouped?: boolean } & WorkOpen) {
   const mark = { running: '', done: '', failed: '失敗', declined: '不許可' }[item.status]
   const elapsed = finishedToolTime(item)
@@ -182,11 +232,7 @@ function Tool({ item, grouped = false, ...open }: { item: ToolItem; grouped?: bo
         {mark && <span class="bad">{mark}</span>}
         {item.status === 'running' && <RunningToolTime start={toolStart(item)} />}
         {elapsed !== null && <span class="tool-time" lang="en">{formatElapsed(elapsed)}</span>}
-    </>} body={() => <>
-      {item.detail && <Code text={item.detail} />}
-      {item.output && <Code text={item.output} />}
-      {!item.detail && !item.output && <p>表示する内容はありません。</p>}
-    </>} />
+    </>} body={() => <ToolBody item={item} />} />
   )
 }
 
@@ -202,7 +248,7 @@ function Thought({ item, ...open }: { item: ThoughtItem } & WorkOpen) {
   if (!item.text) return <div class="tool thought flat" title={item.status === 'running' ? '考えている内容はまだ届いていません' : '思考の内容はこのAIからは届きません'}>{head}</div>
   return (
     <LazyDetails className="tool thought" {...open} summary={<><Icon name="next" />{head}</>}
-      body={() => <pre class="thought-text">{item.text}</pre>} />
+      body={() => <ThoughtBody item={item} />} />
   )
 }
 
@@ -393,12 +439,12 @@ export function ConversationItems({ items, onEarlier, ...props }: Omit<ItemViewP
     onEarlier()
     setBoundary(earlierBoundary(rows, start))
   }
-  return <ToolClock active={items.some((item) => (item.type === 'tool' || item.type === 'thought') && item.status === 'running')}>
+  return <SessionId.Provider value={props.session}><ToolClock active={items.some((item) => (item.type === 'tool' || item.type === 'thought') && item.status === 'running')}>
     {start > 0 && <button key="earlier" class="sub earlier" onClick={(e) => earlier(e.currentTarget)}>前のやり取りを表示</button>}
     {visible.map((row) => row.kind === 'work'
       ? <WorkGroup key={rowId(row)} items={row.items} />
       : <ItemView key={rowId(row)} item={row.item} {...props} />)}
-  </ToolClock>
+  </ToolClock></SessionId.Provider>
 }
 
 function ItemView({ item, session, busy, act, onRevise, onPass, onOpen, ...markdown }: ItemViewProps) {

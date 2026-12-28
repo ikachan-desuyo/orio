@@ -559,8 +559,8 @@ test('スマホ: 許可待ちの一覧と、許可待ちの通知', async () => 
   hub.openFolder(folder)
   const sent = []
   let fail = null
-  const server = new PhoneServer(path.join(root, 'data'), hub, path.resolve('dist/ui'), 18772, async (target, payload, vapid) => {
-    sent.push({ target, payload, vapid })
+  const server = new PhoneServer(path.join(root, 'data'), hub, path.resolve('dist/ui'), 18772, async (target, payload, vapid, topic) => {
+    sent.push({ target, payload, vapid, topic })
     if (fail) throw fail
   })
   server.publicOrigin = 'https://pc.example.ts.net:8443'
@@ -602,6 +602,7 @@ test('スマホ: 許可待ちの一覧と、許可待ちの通知', async () => 
     await until(() => sent.length === 2)
     for (const x of sent) {
       assert.equal(x.target.endpoint, 'https://web.push.apple.com/abc')
+      assert.equal(x.topic, 'orio-approve')
       const data = JSON.parse(x.payload)
       assert.deepEqual(Object.keys(data).sort(), ['body', 'open'])
       assert.equal(data.body, 'Orioで許可待ちがあります')

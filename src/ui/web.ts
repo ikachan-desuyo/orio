@@ -1,5 +1,6 @@
 import type { Bridge, Reply } from '../bridge.ts'
 import type { HubEvent, PushState } from '../shared.ts'
+import { shouldReconnect } from './link-health.mts'
 
 /** スマホ用の窓口。PC版の preload と同じ形を、HTTPで用意する */
 export const web: Bridge & {
@@ -15,15 +16,19 @@ export const web: Bridge & {
   let source: EventSource | null = null
   let refused = false
   const tell = (state: 'ok' | 'lost' | 'unpaired') => { for (const x of states) x(state) }
-  const post = (path: string, body: unknown) => fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Orio': '1' }, body: JSON.stringify(body) })
+  const post = (path: string, body: unknown, signal?: AbortSignal) => fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Orio': '1' }, body: JSON.stringify(body), signal })
 
+  /** 最後に何かが届いた時刻。裏にいる間に切られたのに気づいていない接続を見分ける */
+  let lastSeen = 0
   function connect() {
     source?.close()
     if (refused) return
     const stream = (source = new EventSource('/api/events'))
+    lastSeen = Date.now()
     // つながり直したときは、切れていた間の分を画面側で読み直す
-    stream.onopen = () => tell('ok')
-    stream.onmessage = (message) => { const event = JSON.parse(message.data); for (const x of events) x(event) }
+    stream.onopen = () => { lastSeen = Date.now(); tell('ok') }
+    stream.onmessage = (message) => { lastSeen = Date.now(); const event = JSON.parse(message.data); for (const x of events) x(event) }
+    stream.addEventListener('ping', () => { lastSeen = Date.now() })
     stream.onerror = () => {
       if (refused) return
       tell('lost')
@@ -33,19 +38,25 @@ export const web: Bridge & {
       setTimeout(() => { if (source === stream) connect() }, 3000)
     }
   }
-  async function call(method: string, args: unknown[]): Promise<Reply> {
+  async function call(method: string, args: unknown[], signal?: AbortSignal): Promise<Reply> {
     try {
-      const response = await post('/api/call', { method, args })
+      const response = await post('/api/call', { method, args }, signal)
       if (response.status === 401) { refused = true; source?.close(); tell('unpaired') }
       return await response.json()
-    } catch { return { ok: false, error: 'PCのOrioにつながりません。' } }
+    } catch {
+      if (signal?.aborted) return { ok: false, error: '取りやめました。' }
+      return { ok: false, error: 'PCのOrioにつながりません。' }
+    }
   }
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && source) connect() })
+  // 画面に戻るたびにつなぎ直すと、そのたびに開いている会話を丸ごと読み直すので、切れているときだけにする
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && source && shouldReconnect(source.readyState, lastSeen, Date.now())) connect()
+  })
 
   return {
-    async invoke(target, method, args): Promise<Reply> {
+    async invoke(target, method, args, signal): Promise<Reply> {
       if (target === 'shell') return method === 'startFolder' || method === 'titleBar' ? { ok: true, value: null } : { ok: false, error: 'PCのOrioで操作してください。' }
-      return call(method, args)
+      return call(method, args, signal)
     },
     onEvent(listener) { events.add(listener); if (!source) connect() },
     onOpenFolder() {},

@@ -35,7 +35,8 @@ export interface ShellApi {
 type Async<T> = { [K in keyof T]: T[K] extends (...args: infer A) => infer R ? (...args: A) => Promise<Awaited<R>> : never }
 export type Reply = { ok: true; value: unknown } | { ok: false; error: string }
 export interface Bridge {
-  invoke(target: 'hub' | 'shell', method: string, args: unknown[]): Promise<Reply>
+  /** signal はスマホでだけ効き、取りやめたら通信も切る。PCでは結果が届いてから捨てる */
+  invoke(target: 'hub' | 'shell', method: string, args: unknown[], signal?: AbortSignal): Promise<Reply>
   onEvent(listener: (event: HubEvent) => void): void
   onOpenFolder(listener: (folder: string) => void): void
   /** data が null なら終了した */

@@ -52,6 +52,8 @@ export interface ToolItem extends Base {
   startedAt?: number
   /** 実行が終わった時刻。終了を確認できないまま途切れた場合は無い */
   endedAt?: number
+  /** 画面に送るときに本文を省いた。開いたときに getItem で読み直す */
+  clipped?: true
 }
 export interface PlanItem extends Base { type: 'plan'; text: string; status: 'waiting' | 'approved' | 'closed' }
 export interface ApprovalItem extends Base {
@@ -75,6 +77,8 @@ export interface ThoughtItem extends Base {
   startedAt?: number
   /** 考え終わった時刻。終わりを確認できないまま途切れた場合は無い */
   endedAt?: number
+  /** 画面に送るときに本文を省いた。開いたときに getItem で読み直す */
+  clipped?: true
 }
 export type Item = UserItem | TextItem | ToolItem | ThoughtItem | PlanItem | ApprovalItem | QuestionItem | NoticeItem
 
@@ -428,6 +432,10 @@ export interface HubApi {
   /** 中のタスクもすべて消す */
   deleteWork(id: string): Promise<void>
   getSession(id: string): Session
+  /** 画面で開くときの形。閉じて表示する道具や思考の長い本文を省く（clipped が付く） */
+  viewSession(id: string): Session
+  /** 省いて送った項目の全文 */
+  getItem(id: string, item: string): Item
   setMode(id: string, mode: Mode): void
   rename(id: string, title: string): void
   deleteSession(id: string): Promise<void>
