@@ -49,7 +49,7 @@ export function PushSettings({ onError }: { onError(error: unknown): void }) {
   return (
     <>
       <h3>スマホへの通知</h3>
-      <p class="lead">通知は外部の配信サービス（Apple、Google、Mozilla、Microsoft）を通るため、「Orioで許可待ちがあります」「Orioで作業が終わりました」「Orioで確認待ちがあります」（テスト通知は「Orioのテスト通知です」）の決まった言葉だけを送ります。タスク名や内容は、通知を押してOrioを開いてから確かめます。PCが起きていて、Orioが動いている間だけ届きます。</p>
+      <p class="lead">通知は外部の配信サービス（Apple、Google、Mozilla、Microsoft）を通るため、「Orioで許可待ちがあります」「Orioで作業が終わりました」「Orioで確認待ちがあります」（テスト通知は「Orioのテスト通知です」）の決まった言葉だけを送ります。タスク名や内容は、通知を押してOrioを開いてから確かめます。PCが起きていて、Orioが動いている間だけ届きます。このスマホでOrioを前に出して見ている間は、画面の中で分かるので届きません（テスト通知は届きます）。</p>
       {problem && <div class="warn">{problem}</div>}
       {state && !problem && <div class="size">
         {state.on

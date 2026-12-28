@@ -16,6 +16,12 @@ const LETTERS = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'
 const GZIP_OVER = 1024
 /** SSEで、つながっていることを画面に知らせる間隔 */
 const PING_MS = 20_000
+/**
+ * スマホで画面を前に出していると知らされてから、通知を止めておく時間。
+ * 画面は前に出ている間 FRONT_BEAT_MS ごとに知らせ直す。「裏に回った」が届かなくても（電波が切れた、アプリを落とした）、
+ * この時間が過ぎれば通知が戻る
+ */
+const FRONT_MS = 50_000
 /** Accept-Encoding に gzip があり、q=0 で断っていないか */
 export function acceptsGzip(header: string | string[] | undefined): boolean {
   const value = Array.isArray(header) ? header.join(',') : header ?? ''
@@ -102,6 +108,10 @@ export class PhoneServer {
   #assets = new Map<string, { type: string; body: Buffer }>()
   /** 通知を送った許可。同じものは2度送らない */
   #notified = new Set<string>()
+  /** スマホで画面を前に出している端末と、その期限。見ている端末には通知を送らない（覚えるのはメモリだけ） */
+  #front = new Map<string, number>()
+  /** 前に出ている扱いを続ける時間（テストで短くする） */
+  frontMs = FRONT_MS
   /** Tailscaleでの名前。これ以外の名前で来た呼び出しは断る */
   publicOrigin = ''
 
@@ -145,6 +155,7 @@ export class PhoneServer {
     const server = this.#server
     this.#server = null
     this.#pairing = null
+    this.#front.clear()
     clearInterval(this.#timer)
     for (const x of this.#clients) x.response.end()
     if (server) await new Promise<void>((resolve) => { server.close(() => resolve()); server.closeAllConnections() })
@@ -159,6 +170,7 @@ export class PhoneServer {
   forget(id: string) {
     this.#config.devices = this.#config.devices.filter((x) => x.id !== id)
     this.#save()
+    this.#front.delete(id)
     for (const x of this.#clients) if (x.device === id) x.response.end()
   }
 
@@ -276,8 +288,13 @@ export class PhoneServer {
   }
 
   /** 通知を受け取るかどうかを、端末ごとに切り替える */
-  async #pushCall(device: Saved, data: { do?: unknown; subscription?: unknown; approval?: unknown; done?: unknown }): Promise<PushState> {
-    if (data.do === 'test') {
+  async #pushCall(device: Saved, data: { do?: unknown; subscription?: unknown; approval?: unknown; done?: unknown; visible?: unknown }): Promise<PushState> {
+    if (data.do === 'front') {
+      // スマホで画面を前に出した（知らせ直しも含む）・裏に回した。前に出ている間は、その端末への通知を止める
+      if (typeof data.visible !== 'boolean') throw new Error('画面の状態が正しくありません。')
+      if (data.visible) this.#front.set(device.id, Date.now() + this.frontMs)
+      else this.#front.delete(device.id)
+    } else if (data.do === 'test') {
       // 押した端末にだけ、決まった言葉を1つ送り、配信サービスが受け取ったかをその場で返す
       if (!device.push) throw new Error('このスマホの通知はまだ有効になっていません。「このスマホに通知する」を押してください。')
       await this.#send(device, JSON.stringify({ kind: 'test', body: TEST_TEXT }), 'orio-testing')
@@ -326,10 +343,21 @@ export class PhoneServer {
   #notify(wants: (device: Saved) => boolean, payload: string, topic: string) {
     // スマホ連携を止めている間は送らない
     if (!this.#server) return
-    const targets = this.#config.devices.filter((x) => x.push && wants(x))
+    // スマホで画面を前に出して見ている端末には送らない（画面の中で分かる）。送らなかったことは失敗として残さない。
+    // iPhoneは届いた通知を出さないと購読を切るので、スマホ側で捨てるのではなく、ここで送らない
+    const targets = this.#config.devices.filter((x) => x.push && wants(x) && !this.#inFront(x))
     if (!targets.length) return
     // 失敗は端末ごとに残し、スマホの設定で見られるようにする
     for (const device of targets) void this.#send(device, payload, topic)
+  }
+
+  /** その端末で、画面を前に出して見ているか。期限が切れたとき、画面とのつながりが無いときは見ていない扱いにする */
+  #inFront(device: Saved): boolean {
+    const until = this.#front.get(device.id)
+    if (until === undefined) return false
+    if (until <= Date.now()) { this.#front.delete(device.id); return false }
+    for (const x of this.#clients) if (x.device === device.id && !x.response.writableEnded) return true
+    return false
   }
 
   // ---------------------------------------------------------------- 知らせ
@@ -341,14 +369,18 @@ export class PhoneServer {
     response.write('retry: 1500\n\n')
     const client: Client = { response, device: device.id, pending: new Map() }
     this.#clients.add(client)
-    response.on('close', () => this.#clients.delete(client))
+    response.on('close', () => {
+      this.#clients.delete(client)
+      // 画面とのつながりが切れたら、前に出ている扱いをやめて通知を戻す
+      if (![...this.#clients].some((x) => x.device === client.device)) this.#front.delete(client.device)
+    })
   }
 
   #publish(event: HubEvent) {
     if (event.type === 'item' && event.item.type === 'approval') {
       const key = `${event.session}/${event.item.id}`
       if (event.item.status !== 'waiting') this.#notified.delete(key)
-      // 画面がつながっていても、スマホが裏にいれば見えないので、いつも送る
+      // 画面がつながっていても、スマホが裏にいれば見えないので送る（前に出して見ている端末にだけは送らない）
       else if (!this.#notified.has(key)) { this.#notified.add(key); this.#notify(wantsApproval, JSON.stringify({ body: PUSH_TEXT, open: `${event.session}/${event.item.id}` }), APPROVAL_TOPIC) }
     }
     if (event.type === 'attention') {

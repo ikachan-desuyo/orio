@@ -18,6 +18,26 @@ export const web: Bridge & {
   const tell = (state: 'ok' | 'lost' | 'unpaired') => { for (const x of states) x(state) }
   const post = (path: string, body: unknown, signal?: AbortSignal) => fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Orio': '1' }, body: JSON.stringify(body), signal })
 
+  /**
+   * 画面を前に出しているか・裏に回したかをPCに知らせる。前に出している間、PCはこの端末へ通知を送らない。
+   * 裏に回るときはページが止められる前に届くよう keepalive で送る。届かなくても、PCは知らせ直しが途切れれば通知を戻す
+   */
+  const front = (visible: boolean) => {
+    if (refused) return
+    void fetch('/api/push', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Orio': '1' }, body: JSON.stringify({ do: 'front', visible }), keepalive: !visible }).catch(() => {})
+  }
+  const shown = () => document.visibilityState === 'visible'
+  /** PCの FRONT_MS より十分短く */
+  const FRONT_BEAT_MS = 20_000
+  let beat: ReturnType<typeof setInterval> | undefined
+  const watchFront = () => {
+    if (beat) return
+    beat = setInterval(() => { if (shown() && source?.readyState === EventSource.OPEN) front(true) }, FRONT_BEAT_MS)
+    document.addEventListener('visibilitychange', () => front(shown()))
+    window.addEventListener('pagehide', () => front(false))
+    window.addEventListener('pageshow', () => { if (shown()) front(true) })
+  }
+
   /** 最後に何かが届いた時刻。裏にいる間に切られたのに気づいていない接続を見分ける */
   let lastSeen = 0
   function connect() {
@@ -26,7 +46,8 @@ export const web: Bridge & {
     const stream = (source = new EventSource('/api/events'))
     lastSeen = Date.now()
     // つながり直したときは、切れていた間の分を画面側で読み直す
-    stream.onopen = () => { lastSeen = Date.now(); tell('ok') }
+    // つながりが切れるとPCは前に出ている扱いをやめるので、つながり直したら知らせ直す
+    stream.onopen = () => { lastSeen = Date.now(); tell('ok'); if (shown()) front(true) }
     stream.onmessage = (message) => { lastSeen = Date.now(); const event = JSON.parse(message.data); for (const x of events) x(event) }
     stream.addEventListener('ping', () => { lastSeen = Date.now() })
     stream.onerror = () => {
@@ -58,7 +79,7 @@ export const web: Bridge & {
       if (target === 'shell') return method === 'startFolder' || method === 'titleBar' ? { ok: true, value: null } : { ok: false, error: 'PCのOrioで操作してください。' }
       return call(method, args, signal)
     },
-    onEvent(listener) { events.add(listener); if (!source) connect() },
+    onEvent(listener) { events.add(listener); watchFront(); if (!source) connect() },
     onOpenFolder() {},
     onTerminal: () => () => {},
     pathOf: () => '',

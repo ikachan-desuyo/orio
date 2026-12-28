@@ -311,6 +311,109 @@ test('スマホの通知: テスト通知と、送れなかったときの記録
   } finally { await server.stop() }
 })
 
+test('スマホの通知: Orioを前に出して見ている端末には送らない', async () => {
+  const hash = (x) => crypto.createHash('sha256').update(x).digest('hex')
+  const keys = { p256dh: 'B' + 'x'.repeat(86), auth: 'a'.repeat(22) }
+  const t1 = crypto.randomBytes(32).toString('base64url')
+  const t2 = crypto.randomBytes(32).toString('base64url')
+  const e1 = 'https://web.push.apple.com/front-1'
+  const e2 = 'https://fcm.googleapis.com/fcm/send/front-2'
+  const { hub, folder, root } = setup('push-front', (data) => fs.writeFileSync(path.join(data, 'phone.json'), JSON.stringify({
+    enabled: true,
+    devices: [
+      { id: 'd1', name: 'iPhone', createdAt: 1, lastSeen: 1, hash: hash(t1), push: { endpoint: e1, keys }, notifyDone: true },
+      { id: 'd2', name: 'Android', createdAt: 1, lastSeen: 1, hash: hash(t2), push: { endpoint: e2, keys }, notifyDone: true },
+    ],
+  })))
+  const sent = []
+  const server = new PhoneServer(path.join(root, 'data'), hub, path.resolve('dist/ui'), 18783, async (target, payload) => { sent.push({ to: target.endpoint, kind: JSON.parse(payload).kind ?? 'approval' }) })
+  server.publicOrigin = 'https://pc.example.ts.net:8443'
+  await server.start()
+  const saved = () => JSON.parse(fs.readFileSync(path.join(root, 'data', 'phone.json'), 'utf8')).devices
+  const post = (token, body) => fetch('http://127.0.0.1:18783/api/push', { method: 'POST', headers: { 'X-Orio': '1', Cookie: `orio_device=${token}` }, body: JSON.stringify(body) }).then((x) => x.json())
+  /** 画面とのつながり（SSE）。届いた知らせをためる */
+  const open = async (token) => {
+    const stop = new AbortController()
+    const response = await fetch('http://127.0.0.1:18783/api/events', { headers: { Cookie: `orio_device=${token}` }, signal: stop.signal })
+    const stream = { text: '', close: () => stop.abort() }
+    void (async () => { try { for await (const part of response.body) stream.text += Buffer.from(part).toString() } catch {} })()
+    return stream
+  }
+  const to = (endpoint) => sent.filter((x) => x.to === endpoint).map((x) => x.kind)
+  try {
+    const s1 = await open(t1)
+    await open(t2)
+    // 1台目だけ前に出す
+    assert.equal((await post(t1, { do: 'front', visible: true })).ok, true)
+    assert.equal((await post(t1, { do: 'front', visible: 'yes' })).ok, false)
+
+    // 完了: 前の端末には送らず、裏の端末には送る
+    const a = hub.createSession(folder, 'gemini', 'ask')
+    await hub.send(a.id, 'こんにちは')
+    await until(() => to(e2).length === 1)
+    await pause()
+    assert.deepEqual(to(e1), [])
+    assert.deepEqual(to(e2), ['done'])
+
+    // 許可待ち: 前の端末には送らないが、画面への知らせ（SSE）とアプリ内の許可待ちはそのまま
+    await hub.send(a.id, 'コマンド')
+    await until(() => hub.pendingApprovals().length === 1)
+    await until(() => to(e2).length === 2)
+    await until(() => s1.text.includes('"type":"approval"'))
+    await pause()
+    assert.deepEqual(to(e1), [])
+    assert.deepEqual(to(e2), ['done', 'approval'])
+    hub.resolveApproval(a.id, hub.pendingApprovals()[0].item.id, 'no')
+    await quiet(hub)
+    await until(() => to(e2).length === 3)
+
+    // 確認待ち
+    const p = hub.createSession(folder, 'gemini', 'plan')
+    await hub.send(p.id, '計画して')
+    await until(() => to(e2).length === 4)
+    await pause()
+    assert.deepEqual(to(e1), [])
+    assert.equal(to(e2)[3], 'check')
+    // 送らなかったことは、失敗として残さない
+    assert.equal(saved()[0].lastPush, undefined)
+    assert.equal((await post(t1, { do: 'status' })).value.last, undefined)
+
+    // テスト通知は前に出ていても送る
+    const tested = await post(t1, { do: 'test' })
+    assert.equal(tested.value.last.ok, true)
+    assert.deepEqual(to(e1), ['test'])
+
+    // 裏に回したら、また送る
+    sent.length = 0
+    await post(t1, { do: 'front', visible: false })
+    await hub.send(a.id, 'こんにちは')
+    await until(() => to(e1).length === 1 && to(e2).length === 1)
+    assert.deepEqual(to(e1), ['done'])
+
+    // 画面とのつながりが切れたら、「裏に回った」が届かなくても送る
+    sent.length = 0
+    await post(t1, { do: 'front', visible: true })
+    s1.close()
+    await pause(300)
+    await hub.send(a.id, 'こんにちは')
+    await until(() => to(e1).length === 1 && to(e2).length === 1)
+
+    // 知らせ直しが途切れて期限が切れたら、つながっていても送る
+    sent.length = 0
+    const s3 = await open(t1)
+    server.frontMs = 300
+    await post(t1, { do: 'front', visible: true })
+    await hub.send(a.id, 'こんにちは')
+    await until(() => to(e2).length === 1)
+    await pause()
+    assert.deepEqual(to(e1), [], '期限内は送らない')
+    await pause(400)
+    await hub.send(a.id, 'こんにちは')
+    await until(() => to(e1).length === 1 && to(e2).length === 2)
+    s3.close()
+  } finally { await server.stop() }
+})
+
 test('スマホの通知: 通知を出す仕組みは、決まった言葉と、毎回別の tag を使う', () => {
   const sw = fs.readFileSync(path.resolve('src/ui/sw.js'), 'utf8')
   assert.match(sw, /test: 'Orioのテスト通知です'/)
