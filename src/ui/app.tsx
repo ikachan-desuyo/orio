@@ -2,6 +2,7 @@ import { render } from 'preact'
 import type { ComponentType } from 'preact'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks'
 import { resolveMarkdownLink } from '../file-links.mts'
+import type { HubEvent } from '../shared.ts'
 import { ADETAILER_DENOISE, DRAW_NUMBERS, DRAW_PRESETS, leftOf, LOW_LEFT, pickService, SERVICES, type AppState, type ModelChoice, type PendingApproval, type DrawEngine, type DrawNumber, type DrawSize, type DrawState, type FileEntry, type Mode, type Palette, type ServiceId, type ShowRequest, type Session, type SessionMeta, type Work, type ChangedFile, type Changes } from '../shared.ts'
 import { bridge, hub, phone, shell } from './api.ts'
 import { DRAW_FORM, drawOptions, DrawPane, type DrawForm } from './draw.tsx'
@@ -141,10 +142,22 @@ const BACK = 'restart-back'
 const TASK_ID = /^[A-Za-z0-9-]{1,80}$/
 const TASK_HASH = /^#task=([A-Za-z0-9-]{1,80})$/
 
+type SessionChange = Extract<HubEvent, { type: 'session' | 'item' | 'removeItem' }>
+
+function applySessionChange(session: Session, event: SessionChange): Session {
+  if (event.type === 'session') return { ...event.meta, items: session.items }
+  if (event.type === 'removeItem') return { ...session, items: session.items.filter((item) => item.id !== event.id) }
+  const at = session.items.findIndex((item) => item.id === event.item.id)
+  return { ...session, items: at < 0 ? [...session.items, event.item] : session.items.with(at, event.item) }
+}
+
 function App() {
   const [app, setApp] = useState<AppState | null>(null)
   const [folder, setFolder] = useState('')
   const [current, setCurrent] = useState<Session | null>(null)
+  const [opening, setOpening] = useState<{ id: string; error?: string } | null>(null)
+  const taskMetas = useRef(app?.sessions)
+  taskMetas.current = app?.sessions
   const [tab, setTab] = useState<'work' | 'files' | 'search' | 'changes' | 'draw'>('work')
   const [drawForm, setDrawForm] = useState<DrawForm>(DRAW_FORM)
   const [drawing, setDrawing] = useState({ busy: '', made: 0 })
@@ -192,13 +205,13 @@ function App() {
   /** 許可待ちの一覧を開いているか。focus は通知から開いた許可、missed はそれがもう答え済みだったか */
   const [waitList, setWaitList] = useState<{ focus: string; missed: boolean } | null>(null)
   const panes = useRef<HTMLDivElement>(null)
-  const place = useRef({ folder: '', session: '', covers: false })
-  place.current = { folder, session: current?.id ?? '', covers: narrow || wide }
+  const place = useRef({ folder: '', session: '', covers: false, loading: false })
+  place.current = { folder, session: current?.id ?? '', covers: narrow || wide, loading: !!opening }
   const input = useRef<HTMLTextAreaElement>(null)
   const picker = useRef<HTMLInputElement>(null)
   const feed = useRef<HTMLDivElement>(null)
   const stick = useRef(true)
-  const wanted = useRef('')
+  const wanted = useRef<{ id: string; changes: SessionChange[] } | null>(null)
   /** AIからの、画面に出す頼みに応じる */
   const respond = useRef<(x: ShowRequest) => void>(() => {})
 
@@ -258,7 +271,8 @@ function App() {
     if (!path) return
     try {
       const full = await hub.openFolder(path)
-      wanted.current = ''
+      wanted.current = null
+      setOpening(null)
       setFolder(full)
       setCurrent(null)
       setTarget('')
@@ -269,20 +283,52 @@ function App() {
   }, [])
   const pick = useCallback(() => { shell.pickFolder().then(openFolder, fail) }, [])
 
-  const openSession = useCallback(async (meta: SessionMeta) => {
-    wanted.current = meta.id
+  const readSession = useCallback(async (id: string, accept: (session: Session) => void, reject: (error: unknown) => void) => {
+    const request = { id, changes: [] as SessionChange[] }
+    wanted.current = request
     try {
-      const session = await hub.getSession(meta.id)
-      if (wanted.current !== meta.id) return
+      const session = await hub.getSession(id)
+      if (wanted.current === request) accept(request.changes.reduce(applySessionChange, session))
+    } catch (error) {
+      if (wanted.current === request) reject(error)
+    } finally {
+      if (wanted.current === request) wanted.current = null
+    }
+  }, [])
+
+  const openSession = useCallback(async (task: SessionMeta | string) => {
+    const id = typeof task === 'string' ? task : task.id
+    const meta = typeof task === 'string' ? taskMetas.current?.find((x) => x.id === id) : task
+    const show = (at: string) => {
       stick.current = true
       setNaming(false)
       setOnList(false)
       uncover()
-      if (place.current.folder !== meta.folder) setShown(null)
-      setFolder(meta.folder)
-      setCurrent(session)
+      if (place.current.folder !== at) setShown(null)
+      setFolder(at)
       setTarget('')
-    } catch (error) { fail(error) }
+    }
+    if (!wanted.current && !place.current.loading && place.current.session === id) {
+      show(place.current.folder)
+      if (feed.current) feed.current.scrollTop = feed.current.scrollHeight
+      return
+    }
+    setOpening({ id })
+    if (meta) {
+      show(meta.folder)
+      setCurrent((x) => x?.id === id ? x : { ...meta, items: [] })
+    } else {
+      setOnList(false)
+      uncover()
+    }
+    await readSession(id, (session) => {
+      if (!meta) show(session.folder)
+      setCurrent(session)
+      setOpening(null)
+    }, (error) => {
+      setOpening({ id, error: error instanceof Error ? error.message : String(error) })
+      if (!place.current.folder) fail(error)
+    })
   }, [])
 
   /** 許可待ちを読み直す */
@@ -295,9 +341,7 @@ function App() {
   }, [])
 
   /** 通知から、そのタスクを開く */
-  const openTask = useCallback((id: string) => {
-    hub.getSession(id).then((x) => openSession(x), () => setToast('このタスクは、もうありません。'))
-  }, [])
+  const openTask = (id: string) => { void openSession(id) }
 
   useEffect(() => {
     // 作業の途中でも、ファイルが変わったら一覧と表示を新しくする
@@ -334,12 +378,18 @@ function App() {
         lost = false
         // 切れていた間に進んだ分を読み直す
         hub.state().then(setApp, () => {})
-        const { session } = place.current
-        if (session) hub.getSession(session).then((x) => setCurrent((now) => (now?.id === session ? x : now)), () => {})
+        const { session, loading } = place.current
+        if (session && !loading && !wanted.current) void readSession(session, (x) => setCurrent((now) => now?.id === session ? x : now), () => {})
         changed()
       })
     }
     bridge.onEvent((event) => {
+      if (event.type === 'session' || event.type === 'item' || event.type === 'removeItem') {
+        const id = event.type === 'session' ? event.meta.id : event.session
+        // 履歴を取り寄せている間の追記や確定を、取得した履歴にも反映する。
+        if (wanted.current?.id === id) wanted.current.changes.push(event)
+        setCurrent((x) => x?.id === id ? applySessionChange(x, event) : x)
+      }
       if (event.type === 'settings') setApp((x) => x && { ...x, settings: event.settings })
       // PCの通知が押された
       if (event.type === 'openTask') openTask(event.session)
@@ -356,7 +406,6 @@ function App() {
       if (event.type === 'workDeleted') { setApp((x) => x && { ...x, works: x.works.filter((w) => w.id !== event.work) }); setTarget((x) => (x === event.work ? '' : x)) }
       if (event.type === 'session') {
         setApp((x) => x && { ...x, sessions: [...x.sessions.filter((s) => s.id !== event.meta.id), event.meta] })
-        setCurrent((x) => (x?.id === event.meta.id ? { ...event.meta, items: x.items } : x))
         setPending((all) => (all.some((x) => x.session.id === event.meta.id) ? all.map((x) => (x.session.id === event.meta.id ? { ...x, session: event.meta } : x)) : all))
         if (event.meta.status !== 'running') setVersion((x) => x + 1)
       }
@@ -368,14 +417,10 @@ function App() {
           if (item.status !== 'waiting') setPending((all) => all.filter((x) => x.item.id !== item.id))
           else pendingChanged()
         }
-        setCurrent((x) => {
-          if (x?.id !== event.session) return x
-          const at = x.items.findIndex((i) => i.id === event.item.id)
-          return { ...x, items: at < 0 ? [...x.items, event.item] : x.items.with(at, event.item) }
-        })
       }
-      if (event.type === 'removeItem') setCurrent((x) => (x?.id === event.session ? { ...x, items: x.items.filter((i) => i.id !== event.id) } : x))
       if (event.type === 'deleted') {
+        if (wanted.current?.id === event.session) wanted.current = null
+        setOpening((x) => x?.id === event.session ? null : x)
         setApp((x) => x && { ...x, sessions: x.sessions.filter((s) => s.id !== event.session) })
         setCurrent((x) => (x?.id === event.session ? null : x))
         setPending((all) => all.filter((x) => x.session.id !== event.session))
@@ -435,7 +480,7 @@ function App() {
     shell.titleBar(hex('--pane'), hex('--ink')).catch(() => {})
   }, [palette])
 
-  useLayoutEffect(() => { if (stick.current && feed.current) feed.current.scrollTop = feed.current.scrollHeight }, [current])
+  useLayoutEffect(() => { if (stick.current && feed.current) feed.current.scrollTop = feed.current.scrollHeight }, [current, onList])
   useEffect(() => {
     const area = feed.current
     const content = area?.firstElementChild
@@ -533,7 +578,7 @@ function App() {
     return () => window.removeEventListener('keydown', press, true)
   }, [])
 
-  useEffect(() => { if (folder && !phone) input.current?.focus() }, [key])
+  useEffect(() => { if (folder && !phone && !opening) input.current?.focus({ preventScroll: true }) }, [key, !!opening])
 
   const running = !!current && current.status !== 'idle' && !(current.status === 'waiting' && current.items.at(-1)?.type === 'plan')
   const starting = !current && !!folder
@@ -582,7 +627,7 @@ function App() {
   }
 
   const send = async () => {
-    if (running || sending || missing || (!draft.text.trim() && !draft.images.length)) return
+    if (opening || running || sending || missing || (!draft.text.trim() && !draft.images.length)) return
     setSending(true)
     const { text, images } = draft
     try {
@@ -730,10 +775,10 @@ function App() {
     if (link?.kind === 'external') { if (phone) window.open(link.href, '_blank', 'noopener'); else shell.openLink(link.href).catch(fail) }
     if (link?.kind === 'file') openFile(link.path, link.line)
   }
-  const fresh = (to = '') => { wanted.current = ''; setTarget(to); setOverride({}); setCurrent(null); setOnList(false); setShown(null); uncover(); input.current?.focus() }
+  const fresh = (to = '') => { wanted.current = null; setOpening(null); setTarget(to); setOverride({}); setCurrent(null); setOnList(false); setShown(null); uncover(); input.current?.focus() }
   const openFile = (path: string, line?: number) => setShown({ path, mode: 'text', line })
   const openChange = (x: ChangedFile) => setShown({ path: x.path, from: x.from, mode: 'diff', full: true })
-  const leave = () => { wanted.current = ''; setCurrent(null); setFolder(''); setShown(null); setGraph(false) }
+  const leave = () => { wanted.current = null; setOpening(null); setCurrent(null); setFolder(''); setShown(null); setGraph(false) }
   const toggleGraph = () => { setGraph(!graph || !!shown); setShown(null) }
   const full = !narrow && wide && (graph || !!shown?.full)
   const turnWide = () => { localStorage.setItem('history-wide', wide ? 'no' : 'yes'); setWide(!wide) }
@@ -836,7 +881,7 @@ function App() {
     find: [...actions, ...sessions.map((x) => ({ label: x.title, note: app.works.find((w) => w.id === x.work)?.title ?? base(x.folder), run: () => { void openSession(x) } })), ...recents],
   }
   // PCでは、今開いているタスクの許可は会話に出ているので、ほかのタスクの分だけ知らせる
-  const scope = { phone, open: current?.id ?? '' }
+  const scope = { phone, open: opening ? '' : current?.id ?? '' }
   const waiting = waitingScope(pending, scope)
   const finder = dialog === 'find' || dialog === 'commands' || dialog === 'open' || dialog === 'recent' ? dialog : null
   // スマホの会話画面では下の並びが隠れるので、見出しからも利用枠の残りを開けるようにする
@@ -904,7 +949,7 @@ function App() {
               <div class="head">
                 {narrow && <button class="icon" aria-label="一覧に戻る" onClick={() => setOnList(true)}><Icon name="back" /></button>}
                 {work && work.title !== current?.title && <span class="path" title={work.title}>{work.title}<Icon name="next" /></span>}
-                {!current ? <><h1>{work ? '新しいタスク' : '新しい作業'}</h1>{phone && limitsButton}</> : <>
+                {opening ? <h1>{current?.id === opening.id ? current.title : 'タスク'}</h1> : !current ? <><h1>{work ? '新しいタスク' : '新しい作業'}</h1>{phone && limitsButton}</> : <>
                 {naming
                   ? <input autofocus aria-label="タスクの名前" defaultValue={current.title} onBlur={(e) => { setNaming(false); hub.rename(current.id, e.currentTarget.value).catch(fail) }} onKeyDown={(e) => { if (e.key === 'Enter' && !e.isComposing) e.currentTarget.blur() }} />
                   : <h1 title="ダブルクリックで名前を変える" onDblClick={() => setNaming(true)}>{current.title}</h1>}
@@ -917,23 +962,28 @@ function App() {
               </div>
             )}
             <div class="feed" ref={feed} onScroll={(e) => { const x = e.currentTarget; stick.current = x.scrollHeight - x.scrollTop - x.clientHeight < 60 }}>
-              {current ? (
+              {current || opening ? (
                 <div class="in">
-                  <ConversationItems key={current.id} items={current.items} session={current.id} folder={current.folder} busy={running} act={act}
-                    onImage={setPicture} onRevise={() => input.current?.focus()} onLink={follow}
-                    onOpen={(id) => {
-                      const sender = sessions.find((s) => s.id === id)
-                      if (sender) void openSession(sender)
-                      else setToast('このタスクは、もうありません。')
-                    }}
-                    onPass={usable.length ? (text) => passOn(current, text) : undefined} />
-                  {/* 考えている時間は上の作業過程に出るので、ここは依頼全体の経過として、同じ言葉を繰り返さない */}
-                  {current.status === 'running' && <p class="now" role="status" title="この依頼を始めてからの時間"><i class="dot" />{current.activity === '考えています' ? '依頼を進めています' : current.activity}<TurnTime since={current.runningSince} /></p>}
-                  {current.status === 'idle' && (() => { const busy = mine.filter((x) => x.askers.some((a) => a.id === current.id) || x.inbox.some((m) => m.ask && m.from.id === current.id)); return busy.length > 0 && <p class="now" role="status"><i class="dot" />{busy.map((x) => `「${x.title}」`).join('')}の返事を待っています</p> })()}
+                  {opening ? <div class="blank" role="status">
+                    <p>{opening.error ?? '会話を読み込んでいます…'}</p>
+                    {opening.error && <button class="sub" onClick={() => openSession(opening.id)}>読み直す</button>}
+                  </div> : current && <>
+                    <ConversationItems key={current.id} items={current.items} session={current.id} folder={current.folder} busy={running} act={act}
+                      onImage={setPicture} onRevise={() => input.current?.focus()} onLink={follow} onEarlier={() => { stick.current = false }}
+                      onOpen={(id) => {
+                        const sender = sessions.find((s) => s.id === id)
+                        if (sender) void openSession(sender)
+                        else setToast('このタスクは、もうありません。')
+                      }}
+                      onPass={usable.length ? (text) => passOn(current, text) : undefined} />
+                    {/* 考えている時間は上の作業過程に出るので、ここは依頼全体の経過として、同じ言葉を繰り返さない */}
+                    {current.status === 'running' && <p class="now" role="status" title="この依頼を始めてからの時間"><i class="dot" />{current.activity === '考えています' ? '依頼を進めています' : current.activity}<TurnTime since={current.runningSince} /></p>}
+                    {current.status === 'idle' && (() => { const busy = mine.filter((x) => x.askers.some((a) => a.id === current.id) || x.inbox.some((m) => m.ask && m.from.id === current.id)); return busy.length > 0 && <p class="now" role="status"><i class="dot" />{busy.map((x) => `「${x.title}」`).join('')}の返事を待っています</p> })()}
+                  </>}
                 </div>
               ) : <div class="blank"><b>何をしますか？</b><p>{work ? `「${work.title}」に、新しいタスクを足します。使うAIは、タスクごとに選べます。` : `${base(folder)} の中で作業します。画像は貼り付けて渡せます。`}</p>{!work && free.length > 0 && <button class="sub" onClick={makeTeam}>チームで始める</button>}{!work && free.length > 0 && <small>まとめ役と、{free.map((x) => x.label).join('、')}のタスクを用意します。</small>}</div>}
             </div>
-            <div class="comp">
+            <div class="comp" inert={!!opening}>
               {current && current.inbox.length > 0 && <div class="strip inbox"><span>{current.inbox.map((x) => `「${x.from.title}」`).filter((x, i, all) => all.indexOf(x) === i).join('')}から{current.inbox.length}件届いています。{current.held ? '止めているので、まだ渡していません。' : '手が空いたら渡します。'}</span>
                 {current.held && !running && <button class="sub" onClick={() => act((id) => hub.deliver(id))}>渡す</button>}
                 <button class="sub" onClick={() => act((id) => hub.dropInbox(id))}>取り消す</button></div>}

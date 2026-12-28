@@ -72,6 +72,7 @@ svg.i{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.7;stro
 .head span{color:var(--mute);display:flex;align-items:center;gap:6px;white-space:nowrap}
 .feed{flex:1;overflow:auto;padding:18px}
 .feed>.in{max-width:860px;margin:auto;display:grid;grid-template-columns:minmax(0,1fr);gap:12px}
+.feed .earlier{justify-self:center}
 .me{background:var(--soft);border-radius:12px 12px 2px 12px;padding:9px 13px;margin-left:15%;justify-self:end;max-width:85%;white-space:pre-wrap;overflow-wrap:anywhere}
 .shots{display:flex;flex-wrap:wrap;gap:8px}.me .shots:not(:last-child){margin-bottom:8px}
 .shot{position:relative}

@@ -8,6 +8,7 @@ import { progressSummary } from '../progress.mts'
 import { SERVICES, type SessionMeta, type UserItem } from '../shared.ts'
 import type { ApprovalItem, Item, PlanItem, ProgressStep, QuestionItem, ThoughtItem, ToolItem } from '../shared.ts'
 import { hub, phone } from './api.ts'
+import { earlierBoundary, historyStart, rowId, visibleConversation } from './conversation-window.mts'
 import { PREVIEW_SIDE, previewUrl, THUMB_SIDE, watchImage, type Picture } from './lazy-image.ts'
 import { finishedToolTime, formatElapsed, toolStart } from './tool-time.mts'
 import { COMMAND_TITLE, groupConversation, summarizeWork, workLabel, type WorkItem } from './work-group.mts'
@@ -47,6 +48,7 @@ export function Markdown({ text, folder, onLink, onImage }: MarkdownProps & { te
 
   // 画像は画面に近づいたものだけ、縮めて読み込む（共有の上限付き置き場で持つので、返答が追記されても読み直さない）。
   useLayoutEffect(() => {
+    if (!images.length) return
     let current = true
     const stops: (() => void)[] = []
     for (const slot of ref.current!.querySelectorAll<HTMLSpanElement>('span[data-md-image]')) {
@@ -154,28 +156,42 @@ function RunningToolTime({ start, count = 1 }: { start: number | null; count?: n
   return <span class="tool-time running" lang="en">Running{start !== null && ` ${formatElapsed(Math.max(0, now - start))}`}{count > 1 && ` (${count})`}</span>
 }
 
-function Tool({ item, grouped = false }: { item: ToolItem; grouped?: boolean }) {
+/** 見出しは常に表示し、中身とその画像の監視は展開中だけ持つ。 */
+function LazyDetails({ className, summary, body, initialOpen = false, onChange }: {
+  className: string; summary: ComponentChildren; body(): ComponentChildren; initialOpen?: boolean; onChange?(open: boolean): void
+}) {
+  const [open, setOpen] = useState(initialOpen)
+  return <details class={className} open={open} onToggle={(e) => {
+    const next = e.currentTarget.open
+    setOpen(next)
+    onChange?.(next)
+  }}><summary>{summary}</summary>{open && body()}</details>
+}
+
+type WorkOpen = { initialOpen?: boolean; onChange?(open: boolean): void }
+
+function Tool({ item, grouped = false, ...open }: { item: ToolItem; grouped?: boolean } & WorkOpen) {
   const mark = { running: '', done: '', failed: '失敗', declined: '不許可' }[item.status]
   const elapsed = finishedToolTime(item)
+  const newline = item.detail.indexOf('\n')
   return (
-    <details class="tool">
-      <summary>
+    <LazyDetails className="tool" {...open} summary={<>
         {grouped && <Icon name="next" />}
         {(!grouped || !item.detail) && <b>{item.title}</b>}
-        <code>{item.detail.split('\n')[0]}</code>
+        <code>{newline < 0 ? item.detail : item.detail.slice(0, newline)}</code>
         {mark && <span class="bad">{mark}</span>}
         {item.status === 'running' && <RunningToolTime start={toolStart(item)} />}
         {elapsed !== null && <span class="tool-time" lang="en">{formatElapsed(elapsed)}</span>}
-      </summary>
+    </>} body={() => <>
       {item.detail && <Code text={item.detail} />}
       {item.output && <Code text={item.output} />}
       {!item.detail && !item.output && <p>表示する内容はありません。</p>}
-    </details>
+    </>} />
   )
 }
 
 /** 考えていた時間と、AIが送ってきた思考の中身。返答とは分けて、畳んでおく */
-function Thought({ item }: { item: ThoughtItem }) {
+function Thought({ item, ...open }: { item: ThoughtItem } & WorkOpen) {
   const elapsed = finishedToolTime(item)
   const head = <>
     <b>考えています</b>
@@ -185,10 +201,8 @@ function Thought({ item }: { item: ThoughtItem }) {
   // 中身がまだ無い（または届かないAIの）ときは、開いても何も無いので、開けない1行にする。中身が届いたら開けるようになる
   if (!item.text) return <div class="tool thought flat" title={item.status === 'running' ? '考えている内容はまだ届いていません' : '思考の内容はこのAIからは届きません'}>{head}</div>
   return (
-    <details class="tool thought">
-      <summary><Icon name="next" />{head}</summary>
-      <pre class="thought-text">{item.text}</pre>
-    </details>
+    <LazyDetails className="tool thought" {...open} summary={<><Icon name="next" />{head}</>}
+      body={() => <pre class="thought-text">{item.text}</pre>} />
   )
 }
 
@@ -236,11 +250,11 @@ const AutoApproval = ({ item }: { item: ApprovalItem }) => <p class="auto" title
 
 /** 続けて並ぶ作業過程（道具・思考・自動許可）を、1つの折りたたみにまとめる。閉じていても、動いている時間と失敗は見える */
 function WorkGroup({ items }: { items: WorkItem[] }) {
+  const opened = useRef(new Set<string>())
   const s = summarizeWork(items)
   const { title, breakdown } = workLabel(s)
   return (
-    <details class="tool command-group work-group">
-      <summary>
+    <LazyDetails className="tool command-group work-group" summary={<>
         <Icon name="next" />
         <b>{title}</b>
         {breakdown && <span class="work-count">{breakdown}</span>}
@@ -249,13 +263,15 @@ function WorkGroup({ items }: { items: WorkItem[] }) {
           : s.longest !== null && <span class="tool-time" lang="en">{s.commands > 1 && 'Longest '}{formatElapsed(s.longest)}</span>}
         {s.failed > 0 && <span class="bad">失敗 {s.failed}件</span>}
         {s.declined > 0 && <span class="bad">不許可 {s.declined}件</span>}
-      </summary>
-      <div class="command-items">
-        {items.map((item) => item.type === 'thought' ? <Thought key={item.id} item={item} />
-          : item.type === 'approval' ? <AutoApproval key={item.id} item={item} />
-          : <Tool key={item.id} item={item} grouped={item.title === COMMAND_TITLE} />)}
-      </div>
-    </details>
+    </>} body={() => <div class="command-items">
+      {items.map((item) => {
+        if (item.type === 'approval') return <AutoApproval key={item.id} item={item} />
+        const onChange = (open: boolean) => { if (open) opened.current.add(item.id); else opened.current.delete(item.id) }
+        const initialOpen = opened.current.has(item.id)
+        return item.type === 'thought' ? <Thought key={item.id} item={item} initialOpen={initialOpen} onChange={onChange} />
+          : <Tool key={item.id} item={item} grouped={item.title === COMMAND_TITLE} initialOpen={initialOpen} onChange={onChange} />
+      })}
+    </div>} />
   )
 }
 
@@ -340,10 +356,9 @@ function Ask({ item, act }: { item: QuestionItem; act: Act }) {
 function Received({ item, onOpen, ...markdown }: MarkdownProps & { item: UserItem; onOpen(id: string): void }) {
   const from = item.from!
   return (
-    <details class="card from" open={item.text.length < 600}>
-      <summary><i class="th" style={{ background: SERVICES[from.service].color }} /><button class="link" onClick={(e) => { e.preventDefault(); onOpen(from.id) }}>{from.title}</button><span>{item.reply ? 'からの返事' : 'からの伝言'}</span></summary>
-      <Markdown text={item.text} {...markdown} />
-    </details>
+    <LazyDetails className="card from" initialOpen={item.text.length < 600}
+      summary={<><i class="th" style={{ background: SERVICES[from.service].color }} /><button class="link" onClick={(e) => { e.preventDefault(); onOpen(from.id) }}>{from.title}</button><span>{item.reply ? 'からの返事' : 'からの伝言'}</span></>}
+      body={() => <Markdown text={item.text} {...markdown} />} />
   )
 }
 
@@ -356,11 +371,34 @@ type ItemViewProps = MarkdownProps & {
   onPass?(text: string): void
 }
 
-export function ConversationItems({ items, ...props }: Omit<ItemViewProps, 'item'> & { items: Item[] }) {
+export function ConversationItems({ items, onEarlier, ...props }: Omit<ItemViewProps, 'item'> & { items: Item[]; onEarlier(): void }) {
   const rows = useMemo(() => groupConversation(items), [items])
-  return <ToolClock active={items.some((item) => (item.type === 'tool' || item.type === 'thought') && item.status === 'running')}>{rows.map((row) => row.kind === 'work'
-    ? <WorkGroup key={row.items[0].id} items={row.items} />
-    : <ItemView key={row.item.id} item={row.item} {...props} />)}</ToolClock>
+  const [boundary, setBoundary] = useState(() => earlierBoundary(rows))
+  const start = historyStart(rows, boundary)
+  const visible = useMemo(() => visibleConversation(rows, start), [rows, start])
+  const anchor = useRef<{ area: Element; row: Element; top: number } | null>(null)
+  useLayoutEffect(() => {
+    // ストリーミングの暫定行が消えたときは、残った境目から続ける。
+    if (boundary && (start !== boundary.index || !rows[start] || rowId(rows[start]!) !== boundary.id)) {
+      setBoundary(start ? { id: rowId(rows[start]!), index: start } : null)
+    }
+    const held = anchor.current
+    anchor.current = null
+    if (held?.row.isConnected) held.area.scrollTop += held.row.getBoundingClientRect().top - held.top
+  }, [boundary, rows, start])
+  const earlier = (button: HTMLButtonElement) => {
+    const area = button.closest('.feed')
+    const row = button.nextElementSibling
+    if (area && row) anchor.current = { area, row, top: row.getBoundingClientRect().top }
+    onEarlier()
+    setBoundary(earlierBoundary(rows, start))
+  }
+  return <ToolClock active={items.some((item) => (item.type === 'tool' || item.type === 'thought') && item.status === 'running')}>
+    {start > 0 && <button key="earlier" class="sub earlier" onClick={(e) => earlier(e.currentTarget)}>前のやり取りを表示</button>}
+    {visible.map((row) => row.kind === 'work'
+      ? <WorkGroup key={rowId(row)} items={row.items} />
+      : <ItemView key={rowId(row)} item={row.item} {...props} />)}
+  </ToolClock>
 }
 
 function ItemView({ item, session, busy, act, onRevise, onPass, onOpen, ...markdown }: ItemViewProps) {

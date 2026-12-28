@@ -15,14 +15,16 @@ export function isWorkItem(item: Item): item is WorkItem {
 /** 続けて並ぶ作業過程をまとめる。1件だけのときは、そのまま1行で出す */
 export function groupConversation(items: Item[]): ConversationRow[] {
   const rows: ConversationRow[] = []
-  let run: WorkItem[] = []
+  let run: [WorkItem, ...WorkItem[]] | undefined
   const flush = () => {
-    const [first, ...rest] = run
-    if (first) rows.push(rest.length ? { kind: 'work', items: [first, ...rest] } : { kind: 'item', item: first })
-    run = []
+    if (run) rows.push(run.length > 1 ? { kind: 'work', items: run } : { kind: 'item', item: run[0] })
+    run = undefined
   }
   for (const item of items) {
-    if (isWorkItem(item)) run.push(item)
+    if (isWorkItem(item)) {
+      if (run) run.push(item)
+      else run = [item]
+    }
     else { flush(); rows.push({ kind: 'item', item }) }
   }
   flush()
