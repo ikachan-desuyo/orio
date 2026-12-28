@@ -7,6 +7,13 @@ const sandboxes = []
 let desk = null
 const picks = []
 let instructions = ''
+let commandApprovals = [], commandDecisions = []
+function requestCommandApproval() {
+  const itemId = `cmd-${commandDecisions.length}`
+  const request = commandApprovals.shift()
+  if (!request) return say(JSON.stringify(commandDecisions))
+  out({ id: itemId, method: 'item/commandExecution/requestApproval', params: { threadId: 't1', turnId: 'u1', itemId, ...request } })
+}
 /** 「道具:名前 {引数}」と書かれていたら、Orioの受け口を本当に呼ぶ */
 async function useDesk(text) {
   const replies = []
@@ -19,6 +26,10 @@ async function useDesk(text) {
 }
 readline.createInterface({ input: process.stdin }).on('line', (line) => {
   const { id, method, params, result } = JSON.parse(line)
+  if (typeof id === 'string' && id.startsWith('cmd-') && result) {
+    commandDecisions.push(result.decision)
+    return requestCommandApproval()
+  }
   if (method === 'initialize') out({ id, result: {} })
   if (method === 'model/list') out({ id, result: { data: [{ model: 'm1', displayName: 'M1', isDefault: true, defaultReasoningEffort: 'low', supportedReasoningEfforts: [{ reasoningEffort: 'low' }, { reasoningEffort: 'high' }] }, { model: 'm2', displayName: 'M2', isDefault: false, defaultReasoningEffort: 'high', supportedReasoningEfforts: [] }, { model: 'm3', hidden: true, supportedReasoningEfforts: [] }], nextCursor: null } })
   if (method === 'config/read') out({ id, result: { config: process.env.FAKE_CODEX_SUMMARY ? { model_reasoning_summary: process.env.FAKE_CODEX_SUMMARY } : {} } })
@@ -46,6 +57,11 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
     if (text.includes('頼み合い')) return void useDesk(`道具:send_to_task ${JSON.stringify({ task: /番号 (\w{8})/.exec(text)[1], message: '頼み合い' })}`)
     if (text.includes('要約は')) return say(params.summary ?? 'なし')
     if (text.includes('判定は'))return say(params.approvalsReviewer ?? 'なし')
+    if (text.startsWith('コマンド確認: ')) {
+      commandApprovals = JSON.parse(text.slice('コマンド確認: '.length))
+      commandDecisions = []
+      return requestCommandApproval()
+    }
     if (text.includes('道具:')) return void useDesk(text)
     if (text.includes('落ちて')) process.exit(3)
     if (text.includes('進捗サンプル')) {

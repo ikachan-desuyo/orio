@@ -1270,15 +1270,94 @@ test('Venice: キーを確かめて登録し、使用料を出し、AIが立て�
   // 料金がかかるので、チームには入れず、AIが立てるときは確かめる
   const lead = hub.createTeam(folder)
   assert.deepEqual(hub.state().sessions.filter((x) => x.work === lead.work).map((x) => x.service), ['codex', 'codex'])
+  hub.setTrust({ services: ['codex', 'venice'], kinds: ['orio'], current: true })
   await hub.send(lead.id, '道具:create_task {"service":"venice","title":"x","message":"x"}')
   const ask = await until(() => hub.getSession(lead.id).items.find((x) => x.type === 'approval' && x.status === 'waiting'))
   assert.match(ask.detail, /料金/)
   hub.resolveApproval(lead.id, ask.id, 'no')
   assert.match((await settled(hub, lead.id)).items.at(-1).text, /許可しませんでした/)
+  await hub.send(lead.id, `道具:update_task ${JSON.stringify({ task: id, model: 'big' })}`)
+  const change = await until(() => hub.getSession(lead.id).items.find((x) => x.type === 'approval' && x.status === 'waiting'))
+  assert.equal(change.title, 'Veniceのモデルを変える')
+  hub.resolveApproval(lead.id, change.id, 'no')
+  assert.match((await settled(hub, lead.id)).items.at(-1).text, /許可しませんでした/)
   await hub.setVeniceKey('')
   assert.ok(!venice().found)
   await hub.send(id, 'x')
   assert.match((await settled(hub, id)).items.at(-1).text, /キーを登録/)
+})
+
+test('任せる範囲: CodexとVeniceでの開発コマンドとVeniceでの画像生成', async (t) => {
+  const server = await serve(t, (request, response) => {
+    response.setHeader('content-type', 'application/json')
+    if (request.url.startsWith('/models?')) return response.end(JSON.stringify({ data: [{ id: 'code', model_spec: {
+      name: 'V', traits: ['default_code'], capabilities: { supportsFunctionCalling: true, supportsResponseSchema: true }, pricing: { input: { usd: 1 }, output: { usd: 1 } },
+    } }] }))
+    if (request.url === '/sdapi/v1/txt2img') return response.end(JSON.stringify({ images: [PNG] }))
+    response.end('{}')
+  })
+  const root = path.join(temp, 'trust-codex-venice'), folder = path.join(root, 'work')
+  fs.mkdirSync(folder, { recursive: true })
+  const url = `http://127.0.0.1:${server.address().port}`
+  const fake = () => ({ file: process.execPath, args: [path.resolve('test/fake-codex.mjs')] })
+  const painter = new Painter(path.join(root, 'draw'), { comfy: url, webui: url }, [])
+  const hub = new Hub(path.join(root, 'data'), {
+    codex: new CodexAdapter(fake, 300),
+    venice: new VeniceAdapter(path.join(root, 'venice'), { get: () => 'test-key', set() {} }, url, fake, 300),
+  }, (id) => (id === 'codex' ? 'x' : null), painter)
+  t.after(() => hub.close())
+  hub.openFolder(folder)
+  const codex = hub.createSession(folder, 'codex').id, venice = hub.createSession(folder, 'venice').id
+
+  const approveCommands = async (id, commands, manual) => {
+    const session = () => hub.getSession(id)
+    const start = session().items.length
+    await hub.send(id, `コマンド確認: ${JSON.stringify(commands.map((x) => typeof x === 'string' ? { command: x } : x))}`)
+    for (const [detail, answer, title = 'コマンドを実行'] of manual) {
+      const item = await until(() => session().items.find((x) => x.type === 'approval' && x.status === 'waiting') ?? (hub.busy === 0 && session().items.at(-1)))
+      assert.equal(item.type, 'approval', item.text)
+      assert.equal(item.status, 'waiting')
+      assert.deepEqual([item.detail, item.title], [detail, title])
+      hub.resolveApproval(id, item.id, answer)
+    }
+    const items = (await settled(hub, id)).items.slice(start)
+    const decisions = JSON.parse(items.find((x) => x.type === 'text').text)
+    const auto = items.filter((x) => x.type === 'approval' && x.auto)
+    assert.ok(auto.every((x) => x.status === 'approved' && x.reason.includes('普段の開発コマンドとGit管理')))
+    return [decisions, auto.map((x) => x.detail)]
+  }
+
+  for (const id of [codex, venice]) {
+    assert.deepEqual(await approveCommands(id, ['git status'], [['git status', 'no']]), [['decline'], []])
+  }
+  hub.setTrust({ services: ['codex', 'venice'], kinds: ['dev', 'image'], current: true })
+  const shell = path.win32.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+  for (const id of [codex, venice]) {
+    const result = await approveCommands(id, [
+      'git status', `"${shell}" -Command 'npm run check'`,
+      'git push --force', { command: 'git status', cwd: root },
+      { command: 'git fetch', networkApprovalContext: { host: 'example.test' } },
+      { command: 'npm run check', additionalPermissions: { network: { enabled: true } } },
+      "other-powershell -Command 'git status'",
+      'cd ..', 'git status', `"${shell}" -Command 'Set-Location ..'`, 'git status',
+    ], [
+      ['git push --force', 'no'], ['git status', 'no'], ['git fetch', 'no', 'example.test への通信'],
+      ['npm run check', 'no'], ['git status', 'no'],
+      ['cd ..', 'no'], ['Set-Location ..', 'once'], ['git status', 'no'],
+    ])
+    assert.deepEqual(result, [
+      ['accept', 'accept', 'decline', 'decline', 'decline', 'decline', 'decline', 'decline', 'accept', 'accept', 'decline'],
+      ['git status', 'npm run check', 'git status'],
+    ])
+    assert.deepEqual(await approveCommands(id, ['git status'], []), [['accept'], ['git status']])
+  }
+
+  hub.setDraw({ engine: 'webui' })
+  await hub.send(venice, '道具:generate_image {"prompt":"tree","path":"art/tree.png"}')
+  const items = (await settled(hub, venice)).items
+  const image = items.filter((x) => x.type === 'approval' && x.title === '画像を作る')
+  assert.deepEqual(image.map((x) => [x.status, x.auto]), [['approved', true]])
+  assert.ok(fs.existsSync(path.join(folder, 'art', 'tree.png')))
 })
 
 test('画像: ComfyUIとSD WebUIで作って保存し、AIからは許可を得て作る', async (t) => {
@@ -1768,12 +1847,14 @@ test('任せる範囲: 検索は、パターンに書かれた場所も見る', 
   assert.equal(searchPlaces('Glob', {}, folder), null)
 })
 
-test('任せる範囲: 設定の確かめ、保存、解除', () => {
+test('任せる範囲: 設定の確かめ、保存、解除', (t) => {
   const { hub, make, folder, root } = setup('trust-settings')
-  const extra = path.join(root, 'extra')
+  const extra = path.join(root, 'extra'), testHome = path.join(root, 'home')
   fs.mkdirSync(extra)
+  fs.mkdirSync(testHome)
+  t.mock.method(os, 'homedir', () => testHome)
   assert.deepEqual(hub.state().settings.trust, TRUST_OFF)
-  assert.throws(() => hub.setTrust({ folders: [os.homedir()] }), /ホーム/)
+  assert.throws(() => hub.setTrust({ folders: [testHome] }), /ホーム/)
   assert.throws(() => hub.setTrust({ folders: [path.parse(folder).root] }), /ドライブ/)
   assert.throws(() => hub.setTrust({ folders: [path.join(root, 'data')] }), /Orioのデータ/)
   assert.throws(() => hub.setTrust({ folders: ['relative'] }), /ドライブから/)

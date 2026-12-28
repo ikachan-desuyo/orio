@@ -5,6 +5,7 @@ import { normalizeProgress } from '../progress.mts'
 import type { Limit, ModelInfo } from '../shared.ts'
 import { clip, reportProgress, span, type Adapter, type Run } from './adapter.ts'
 import { DESK, deskCall } from './desk.ts'
+import { DEV_REASON, devCommand, lex, movesFolder } from './devcommands.ts'
 import { commandRisk, fileRisk } from './risk.ts'
 import { childEnv, findTool } from './tools.ts'
 import { trusted } from './trust.ts'
@@ -28,7 +29,7 @@ export interface Host {
   /** 1回の依頼で使った量 */
   spent(run: Run, model: string, tokens: Tokens): Promise<void>
 }
-interface Active { spent: Tokens; run: Run; turn: string; texts: Map<string, string>; outputs: Map<string, string>; files: Map<string, Json[]>
+interface Active { spent: Tokens; run: Run; turn: string; moved: boolean; texts: Map<string, string>; outputs: Map<string, string>; files: Map<string, Json[]>
   /** 考えている途中の中身。要約（summary）と、モデルによっては生の思考（content）が、段落ごとに届く */
   thoughts: Map<string, { summary: string[]; content: string[] }>
   done(error?: Error): void
@@ -55,6 +56,19 @@ export function readableCommand(command: string): string {
   if (started) words.push(word)
   // 想定した形のときだけ短くし、それ以外は元のまま見せる
   return !quote && words.length === 3 && /(powershell|pwsh)(\.exe)?$/i.test(words[0]!) && /^-command$/i.test(words[1]!) ? words[2]!.trim() : command
+}
+
+/** 表示用の短縮を自動許可の判定に使うのは、既知の PowerShell に引用されたスクリプトを渡す形だけ */
+function devApprovalCommand(raw: string, shown: string): string {
+  if (raw === shown) return raw
+  const tokens = lex(raw)
+  if (tokens?.length !== 3) return raw
+  const [launcher, flag, script] = tokens
+  if (launcher?.t !== 'word' || flag?.t !== 'word' || flag.raw.toLowerCase() !== '-command' || script?.t !== 'word' || script.v.trim() !== shown) return raw
+  const shell = launcher.v.replace(/[\\/]+/g, '\\').toLowerCase()
+  const powershell = path.win32.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe').toLowerCase()
+  const pwsh = path.win32.join(process.env.ProgramFiles ?? 'C:\\Program Files', 'PowerShell', '7', 'pwsh.exe').toLowerCase()
+  return /^(powershell|pwsh)(\.exe)?$/.test(shell) || shell === powershell || shell === pwsh ? shown : raw
 }
 
 /** `codex app-server` を1つ動かし、複数の会話で使い回す */
@@ -241,7 +255,7 @@ export class CodexAdapter implements Adapter {
     if (auto) this.#reviewed.add(thread); else this.#reviewed.delete(thread)
     const finished = Promise.withResolvers<void>()
     const active: Active = {
-      spent: { input: 0, cached: 0, output: 0 }, run, turn: '', texts: new Map(), outputs: new Map(), files: new Map(), thoughts: new Map(),
+      spent: { input: 0, cached: 0, output: 0 }, run, turn: '', moved: false, texts: new Map(), outputs: new Map(), files: new Map(), thoughts: new Map(),
       done: (error) => (error ? finished.reject(error) : finished.resolve()),
     }
     finished.promise.catch(() => {})
@@ -364,11 +378,19 @@ export class CodexAdapter implements Adapter {
     switch (method) {
       case 'item/commandExecution/requestApproval': {
         const network = params.networkApprovalContext
-        const command = readableCommand(params.command ?? '')
-        return decide(await sink.approve({
-          title: network ? `${network.host} への通信` : 'コマンドを実行', detail: command, reason,
-          risk: commandRisk(folder, command, params.cwd ?? folder), canRemember: true,
-        }))
+        const raw = params.command ?? '', command = readableCommand(raw), cwd = params.cwd ?? folder
+        const request = {
+          title: network ? `${network.host} への通信` : 'コマンドを実行', detail: command,
+          risk: commandRisk(folder, command, cwd),
+        }
+        if (!network && !params.additionalPermissions && (params.kind ?? 'command') === 'command' && !active.moved && !active.run.signal.aborted
+          && devCommand(active.run.trust, devApprovalCommand(raw, command), cwd, folder)) {
+          sink.allowed({ ...request, reason: DEV_REASON })
+          return { decision: 'accept' }
+        }
+        const answer = await sink.approve({ ...request, reason, canRemember: true })
+        if (answer !== 'no' && (movesFolder(command) || movesFolder(raw))) active.moved = true
+        return decide(answer)
       }
       case 'item/fileChange/requestApproval': {
         const changes = active.files.get(params.itemId) ?? []
