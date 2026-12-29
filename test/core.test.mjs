@@ -1076,6 +1076,46 @@ test('モデルと利用枠', async () => {
   assert.deepEqual(groupModels('Fetching...\ng-4-high\tG 4 (High)\r\ng-4-xhigh\tG 4 (XHigh)\ng-4-medium\tG 4 (Medium)\norch\tOrch (Neon)\n'), [
     { id: 'g-4', label: 'G 4', efforts: ['medium', 'high', 'xhigh'], effort: 'medium', standard: false }, { id: 'orch', label: 'Orch (Neon)', efforts: [], effort: '', standard: false }])
 
+  // Geminiの利用枠は、公式ツールが weekly → 5h の順で返しても、各グループ内で 5時間 → 1週間 → その他（元の順）に並べる
+  const geminiArgs = []
+  const sortedGemini = new GeminiAdapter(undefined, 300, async (args) => {
+    geminiArgs.push(args)
+    return JSON.stringify({
+      command: {
+        data: {
+          groups: [
+            {
+              name: 'Gemini models',
+              buckets: [
+                { window: 'monthly', name: '1か月', remaining_fraction: 0.9, reset_time: null },
+                { window: 'weekly', name: 'Weekly', remaining_fraction: 0.75, reset_time: '2026-01-08T00:00:00Z' },
+                { window: 'daily', name: '1日', remaining_fraction: 0.8, reset_time: null },
+                { window: '5h', name: '5h', remaining_fraction: 0.6, reset_time: '2026-01-01T05:00:00Z' },
+                { window: '5h', name: 'skip', remaining_fraction: null, reset_time: null },
+              ],
+            },
+            {
+              name: 'Claude and GPT models',
+              buckets: [
+                { window: 'weekly', name: 'Weekly', remaining_fraction: 0.5, reset_time: '2026-01-08T00:00:00Z' },
+                { window: '5h', name: '5h', remaining_fraction: 0.25, reset_time: '2026-01-01T05:00:00Z' },
+              ],
+            },
+          ],
+        },
+      },
+    })
+  })
+  assert.deepEqual(await sortedGemini.limits(), [
+    { label: 'Gemini 5時間', used: 40, resetsAt: Date.parse('2026-01-01T05:00:00Z') },
+    { label: 'Gemini 1週間', used: 25, resetsAt: Date.parse('2026-01-08T00:00:00Z') },
+    { label: 'Gemini 1か月', used: 10, resetsAt: null },
+    { label: 'Gemini 1日', used: 20, resetsAt: null },
+    { label: 'Claude・GPT 5時間', used: 75, resetsAt: Date.parse('2026-01-01T05:00:00Z') },
+    { label: 'Claude・GPT 1週間', used: 50, resetsAt: Date.parse('2026-01-08T00:00:00Z') },
+  ])
+  assert.deepEqual(geminiArgs, [['usage', '--json']])
+
   hub.setSettings({ models: { codex: { model: 'm2', effort: '' } } })
   const { id, model } = hub.createSession(folder, 'codex')
   assert.equal(model, 'm2')

@@ -28,6 +28,8 @@ const isGuide = (call: Json) => /[\\/]\.gemini[\\/]antigravity[^\\/]*[\\/]mcp[\\
 const isOwn = (call: Json) => call.name === 'call_mcp_tool' && (call.rawInput ?? call.args)?.ServerName === DESK
 
 const LEVELS = ['low', 'medium', 'high', 'xhigh']
+/** 利用枠は短い期間から並べる。未知の期間は後ろに回し、元の順を保つ */
+const windowOrder = (window: unknown) => (window === '5h' ? 0 : window === 'weekly' ? 1 : 2)
 /** 公式ツールの一覧は、同じモデルが深さごとに分かれているので、1つにまとめる */
 export function groupModels(text: string): ModelInfo[] {
   const all = new Map<string, ModelInfo>()
@@ -73,7 +75,7 @@ export class GeminiAdapter implements Adapter {
   #standard = ''
   #list: ModelInfo[] | null = null
 
-  constructor(private command = () => ({ file: findTool('gemini'), args: ['acp'] }), private patience = 4000) {}
+  constructor(private command = () => ({ file: findTool('gemini'), args: ['acp'] }), private patience = 4000, private read?: (args: string[]) => Promise<string>) {}
 
   async run(run: Run): Promise<void> {
     const { sink, folder, signal, trust } = run
@@ -224,6 +226,7 @@ export class GeminiAdapter implements Adapter {
 
   /** 会話を始めずに、公式ツールに問い合わせる */
   #read(args: string[]): Promise<string> {
+    if (this.read) return this.read(args)
     const { file } = this.command()
     if (!file) throw new Error('Geminiの公式ツール（Antigravity CLI、agy）が見つかりません。')
     return new Promise((resolve, reject) => {
@@ -246,10 +249,13 @@ export class GeminiAdapter implements Adapter {
   async limits(): Promise<Limit[]> {
     const groups: Json[] = JSON.parse(await this.#read(['usage', '--json'])).command?.data?.groups ?? []
     if (!groups.length) throw new Error('Geminiの利用枠を確認できませんでした。ログインの状態を確かめてください。')
-    return groups.flatMap((g) => (g.buckets ?? []).filter((x: Json) => typeof x.remaining_fraction === 'number').map((x: Json) => ({
-      label: `${String(g.name).replace(/ models$/i, '').replace(' and ', '・')} ${x.window === 'weekly' ? '1週間' : x.window === '5h' ? '5時間' : x.name}`,
-      used: Math.round((1 - x.remaining_fraction) * 1000) / 10, resetsAt: x.reset_time ? Date.parse(x.reset_time) : null,
-    })))
+    return groups.flatMap((g) => (g.buckets ?? [])
+      .filter((x: Json) => typeof x.remaining_fraction === 'number')
+      .sort((a: Json, b: Json) => windowOrder(a.window) - windowOrder(b.window))
+      .map((x: Json) => ({
+        label: `${String(g.name).replace(/ models$/i, '').replace(' and ', '・')} ${x.window === 'weekly' ? '1週間' : x.window === '5h' ? '5時間' : x.name}`,
+        used: Math.round((1 - x.remaining_fraction) * 1000) / 10, resetsAt: x.reset_time ? Date.parse(x.reset_time) : null,
+      })))
   }
 
   #kill(child: ChildProcess) {
