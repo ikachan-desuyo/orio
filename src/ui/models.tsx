@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks'
 import { SERVICES, type ModelInfo, type ServiceId, type ServiceLimits, type ServiceState } from '../shared.ts'
 import { hub } from './api.ts'
 import { Dialog, Icon } from './parts.tsx'
-import { summarizeQuota } from './quota-format.mts'
+import { formatQuotaReset, summarizeQuota, unknownQuotaReset } from './quota-format.mts'
 
 const EFFORTS: Record<string, string> = { none: 'なし', minimal: '最小', low: '低', medium: '中', high: '高', xhigh: 'より高い', max: '最大' }
 
@@ -112,12 +112,6 @@ export function ModelPicker({ service, model, effort, disabled, narrow, onChange
   </>
 }
 
-const until = (time: number) => {
-  const minutes = Math.max(0, Math.round((time - Date.now()) / 60_000))
-  const left = minutes < 60 ? `${minutes}分後` : minutes < 1440 ? `${Math.floor(minutes / 60)}時間${minutes % 60}分後` : `${Math.floor(minutes / 1440)}日${Math.floor((minutes % 1440) / 60)}時間後`
-  return `${left}（${new Date(time).toLocaleString('ja', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })}）に戻ります`
-}
-
 export type QuotaReading = { at: number; list: ServiceLimits[] | null; busy: boolean; error: string }
 const quotaTone = (left: number) => left <= 10 ? 'out' : left <= 30 ? 'low' : ''
 const sidebarServices: ServiceId[] = ['codex', 'claude', 'gemini']
@@ -134,9 +128,9 @@ export function LimitsCard({ quota, services, onRefresh, onDetails }: {
     !SERVICES[x.service].metered && !sidebarServices.includes(x.service) && x.limits.length > 0).map((x) => x.service)]
   return <section class="quota-card" aria-labelledby="quota-title">
     <div class="quota-head">
-      <h2 id="quota-title">利用枠の残量</h2>
+      <h2 id="quota-title">利用枠の残り</h2>
       <button type="button" disabled={quota.busy} onClick={onRefresh}>{quota.busy ? '更新中' : '更新'}</button>
-      <button type="button" onClick={onDetails}>詳細</button>
+      <button type="button" aria-haspopup="dialog" onClick={onDetails}>詳細</button>
     </div>
     <div aria-busy={quota.busy}>
       {ids.map((id) => {
@@ -144,15 +138,21 @@ export function LimitsCard({ quota, services, onRefresh, onDetails }: {
         const service = services.find((x) => x.id === id)
         const usage = quota.list?.find((x) => x.service === id)
         const summary = summarizeQuota(usage, Math.max(now, quota.at))
-        return <div key={id} class={`limit quota-row ${summary ? quotaTone(summary.left) : ''}`}>
-          <span><i class="th" style={{ background: color }} />{label}</span>
-          {summary ? <>
-            <b>残り {Math.round(summary.left)}%</b>
-            <div class="meter" role="meter" aria-label={`${label}の利用枠の残り`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(summary.left)}>
-              <i style={{ width: `${summary.left}%` }} />
-            </div>
-            {summary.reset && <small>{summary.reset}</small>}
-          </> : <span class="quota-status" title={usage?.note || (service?.found === false ? service.hint : quota.error)}>
+        return <div key={id} class="quota-row" title={summary?.title || usage?.note || (service?.found === false ? service.hint : quota.error)}>
+          <button type="button" class="quota-open" aria-haspopup="dialog" aria-label={`${label}の利用枠の詳細を開く`} onClick={onDetails}>
+            <i class="th" style={{ background: color }} />{label}<Icon name="next" />
+          </button>
+          {summary ? <div class="quota-windows">
+            {summary.windows.map(({ label: period, left, reset }) => (
+              <div key={period} class={`quota-window ${quotaTone(left)}`}>
+                <span>{period}</span><b>{Math.round(left)}%</b>
+                <div class="meter" role="meter" aria-label={`${label} ${period}の利用枠の残り`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(left)}>
+                  <i style={{ width: `${left}%` }} />
+                </div>
+                <small>{reset || unknownQuotaReset}</small>
+              </div>
+            ))}
+          </div> : <span class="quota-status">
             {service?.found === false ? '未導入' : quota.list ? '取得できません' : '確認中…'}
           </span>}
         </div>
@@ -165,13 +165,14 @@ export function LimitsCard({ quota, services, onRefresh, onDetails }: {
 /** すべてのサービスの利用枠の残り */
 export function LimitsDialog({ quota, onRefresh, onClose }: { quota: QuotaReading; onRefresh(): void; onClose(): void }) {
   const { list, at, busy, error } = quota
+  const now = Math.max(Date.now(), at)
   return (
     <Dialog kind="limits" label="利用枠の残り" onClose={onClose}>
       <div class="top">
         <h2>利用枠の残り</h2>
         <div class="limits-actions">
           <button class="icon" title="調べ直す" aria-label="調べ直す" disabled={busy} onClick={onRefresh}><Icon name="reload" /></button>
-          <button class="icon" title="閉じる" aria-label="閉じる" onClick={onClose}><Icon name="x" /></button>
+          <button class="icon" title="閉じる" aria-label="閉じる" onClick={(e) => e.currentTarget.closest('dialog')?.close()}><Icon name="x" /></button>
         </div>
       </div>
       {error && <div class="warn">{error}</div>}
@@ -184,10 +185,11 @@ export function LimitsDialog({ quota, onRefresh, onClose }: { quota: QuotaReadin
             {x?.note && <p class="lead">{x.note}</p>}
             {x?.limits.map((l) => {
               const left = Math.max(0, Math.min(100, 100 - l.used))
+              const reset = formatQuotaReset(l.resetsAt, now)
               return <div class={`limit ${quotaTone(left)}`} key={l.label}>
                 <span>{l.label}</span><b>残り{Math.round(left)}%</b>
                 <div class="meter" role="meter" aria-label={`${SERVICES[id].label} ${l.label}の残り`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(left)}><i style={{ width: `${left}%` }} /></div>
-                {l.resetsAt && l.used > 0 && <small>{until(l.resetsAt)}</small>}
+                {reset && l.resetsAt !== null && <small>{reset}（{new Date(l.resetsAt).toLocaleString('ja', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })}）</small>}
               </div>
             })}
           </section>
