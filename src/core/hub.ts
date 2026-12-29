@@ -2,7 +2,7 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import {
-  adetailerDenoiseError, DRAW_NUMBERS, DRAW_PRESETS, drawNumberError, type DrawEngine, type DrawNumber, type DrawRequest, type DrawSettings, type DrawSize, SERVICES, VIEWS, type ShowRequest, type ApprovalItem, type AttentionKind,type FileEntry, type GitAction, type HandoffItem, type HubApi, type HubEvent, type ImageInput, type Item, type Message, type ModelInfo,
+  adetailerDenoiseError, DRAW_NUMBERS, DRAW_PRESETS, drawNumberError, type DiffScope, type DrawEngine, type DrawNumber, type DrawRequest, type DrawSettings, type DrawSize, SERVICES, VIEWS, type ShowRequest, type ApprovalItem, type AttentionKind,type FileEntry, type GitAction, type HandoffItem, type HubApi, type HubEvent, type ImageInput, type Item, type Message, type ModelInfo,
   type Links, type ModelChoice, pickService, type Question, type QuestionItem, type Sender, type ServiceId, type ServiceLimits, type Session, type SessionMeta, type Settings, type ThoughtItem, type ToolItem, type TrustSettings, type Work, SKIP_ALL_REASON,
 } from '../shared.ts'
 import { clip, type Adapter, type Sink } from './adapter.ts'
@@ -347,7 +347,7 @@ export class Hub implements HubApi {
     try { return await act(folder, action) } finally { this.#git.delete(folder); this.#restartSoon() }
   }
   async changes(folder: string) { this.#known(folder); this.#watch(folder); return changes(folder) }
-  async diff(folder: string, relative: string, from?: string, hash?: string) { this.#known(folder); return diff(folder, relative, from, hash) }
+  async diff(folder: string, relative: string, from?: string, hash?: string, scope?: DiffScope) { this.#known(folder); return diff(folder, relative, from, hash, scope) }
   async history(folder: string, count: number) { this.#known(folder); return history(folder, count) }
   async commit(folder: string, hash: string) { this.#known(folder); return commit(folder, hash) }
 

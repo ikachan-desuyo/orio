@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import type { GitAction, GitDoing, GitResult } from '../shared.ts'
+import { isInside } from './risk.ts'
 import { childEnv } from './tools.ts'
 
 const LOCAL = 600_000, NETWORK = 180_000
@@ -39,6 +40,72 @@ export async function doing(folder: string): Promise<GitDoing> {
 }
 
 export const remotes = async (folder: string) => (await must(folder, ['remote'])).split(/\r?\n/).filter(Boolean)
+
+/** 渡された相対パスがフォルダーの中であることを確かめる。リンクで外へ抜ける親や .git の中も断る */
+async function safePaths(folder: string, paths: string[]): Promise<string[]> {
+  if (!Array.isArray(paths) || !paths.length) throw new Error('対象のファイルを指定してください。')
+  const root = path.resolve(folder)
+  const rootReal = await fs.realpath(root)
+  const out: string[] = []
+  for (const raw of paths) {
+    if (typeof raw !== 'string' || !raw || raw.includes('\0') || path.isAbsolute(raw) || /^[A-Za-z]:/.test(raw)) {
+      throw new Error('フォルダーの外は操作できません。')
+    }
+    const normalized = raw.replaceAll('\\', '/')
+    const segments = normalized.split('/')
+    if (segments.some((seg) => !seg || seg === '.' || seg === '..' || seg === '.git')) {
+      throw new Error('フォルダーの外は操作できません。')
+    }
+    const full = path.resolve(root, normalized)
+    if (!isInside(root, full) || full === root) throw new Error('フォルダーの外は操作できません。')
+    // 存在する一番近い親が、リンクをたどった先でもフォルダーの中にあることを確かめる
+    let ancestor = path.dirname(full)
+    while (!(await fs.lstat(ancestor).catch(() => null))) {
+      const next = path.dirname(ancestor)
+      if (next === ancestor) break
+      ancestor = next
+    }
+    const ancestorReal = await fs.realpath(ancestor)
+    if (!isInside(rootReal, ancestorReal)) throw new Error('フォルダーの外は操作できません。')
+    // ファイル自体が存在し、リンクでない通常の実体なら、それも内側であることを確かめる
+    const stat = await fs.lstat(full).catch(() => null)
+    if (stat && !stat.isSymbolicLink()) {
+      const real = await fs.realpath(full)
+      if (!isInside(rootReal, real)) throw new Error('フォルダーの外は操作できません。')
+    }
+    out.push(normalized)
+  }
+  return out
+}
+
+/** 現在のフォルダー配下の未ステージ状態を分類する */
+async function unstagedStatus(folder: string): Promise<{ tracked: Set<string>; untracked: Set<string>; conflict: Set<string> }> {
+  const prefix = (await must(folder, ['rev-parse', '--show-prefix'])).trim()
+  const local = (name: string) => (name.startsWith(prefix) ? name.slice(prefix.length) : path.posix.relative(prefix, name))
+  const parts = (await must(folder, ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--', '.'])).split('\0')
+  const tracked = new Set<string>(), untracked = new Set<string>(), conflict = new Set<string>()
+  for (let i = 0; i < parts.length; i++) {
+    const entry = parts[i]!
+    if (!entry) continue
+    const code = entry.slice(0, 2)
+    const file = local(entry.slice(3))
+    if (/[RC]/.test(code)) i++
+    if (/U|AA|DD/.test(code)) conflict.add(file)
+    else if (code === '??') untracked.add(file)
+    else if (code[1] && code[1] !== ' ') tracked.add(file)
+  }
+  return { tracked, untracked, conflict }
+}
+
+/** 未追跡ファイルをフォルダー内検証のうえで安全に削除する */
+async function removeUntracked(folder: string, relative: string) {
+  const [safe] = await safePaths(folder, [relative])
+  const full = path.resolve(folder, safe!)
+  const stat = await fs.lstat(full).catch(() => null)
+  if (!stat) return
+  if (stat.isDirectory()) throw new Error(`フォルダーは削除できません: ${safe}`)
+  await fs.unlink(full)
+}
 
 /** 作業中のファイルを変えない操作。AIが動いている間にしてもよい */
 const QUIET = new Set<GitAction['do']>(['branch', 'renameBranch', 'deleteBranch', 'deleteRemoteBranch', 'tag', 'deleteTag', 'pushTag', 'push', 'fetch', 'stashDrop'])
@@ -80,6 +147,77 @@ export async function act(folder: string, action: GitAction): Promise<GitResult>
 
   switch (action.do) {
     case 'fetch': await must(folder, ['fetch', '--all'], NETWORK); break
+    case 'stage': {
+      if (action.paths === 'all') await must(folder, ['add', '-A', '--', '.'])
+      else {
+        const list = await safePaths(folder, action.paths)
+        await must(folder, ['add', '-A', '--', ...list])
+      }
+      break
+    }
+    case 'unstage': {
+      const hasHead = !(await run(folder, ['rev-parse', '--verify', '--quiet', 'HEAD'])).code
+      if (action.paths === 'all') {
+        await must(folder, hasHead ? ['reset', 'HEAD', '--', '.'] : ['rm', '--cached', '-f', '-r', '--ignore-unmatch', '--', '.'])
+      } else {
+        const list = await safePaths(folder, action.paths)
+        await must(folder, hasHead ? ['reset', 'HEAD', '--', ...list] : ['rm', '--cached', '-f', '-r', '--ignore-unmatch', '--', ...list])
+      }
+      break
+    }
+    case 'discard': {
+      const state = await unstagedStatus(folder)
+      if (action.paths === 'all') {
+        const tracked = [...state.tracked]
+        const untracked = [...state.untracked]
+        if (tracked.length) await must(folder, ['checkout', '--', ...tracked])
+        for (const file of untracked) await removeUntracked(folder, file)
+      } else {
+        const list = await safePaths(folder, action.paths)
+        const tracked: string[] = [], untracked: string[] = []
+        for (const file of list) {
+          if (state.conflict.has(file)) throw new Error(`変更の重なりがあるファイルは破棄できません: ${file}`)
+          if (state.untracked.has(file)) untracked.push(file)
+          else if (state.tracked.has(file) || !(await run(folder, ['ls-files', '--error-unmatch', '--', file])).code) tracked.push(file)
+          else throw new Error(`対象のファイルが見つかりません: ${file}`)
+        }
+        if (tracked.length) await must(folder, ['checkout', '--', ...tracked])
+        for (const file of untracked) await removeUntracked(folder, file)
+      }
+      break
+    }
+    case 'commit': {
+      if (typeof action.message !== 'string' || !action.message.trim()) throw new Error('コミットメッセージを入力してください。')
+      if (await doing(folder)) throw new Error('途中で止まっている操作があります。先に「続ける」か「取りやめる」を選んでください。')
+      const message = action.message.replace(/\r\n/g, '\n').trim()
+      if (action.stageAll) await must(folder, ['add', '-A', '--', '.'])
+      const stagedOut = await must(folder, ['diff', '--cached', '--name-only', '-z'])
+      if (!stagedOut.split('\0').some(Boolean)) {
+        throw new Error(action.stageAll ? 'コミットする変更がありません。' : 'ステージ済みの変更がありません。先にファイルをステージしてください。')
+      }
+      await must(folder, ['commit', '-m', message])
+      break
+    }
+    case 'sync': {
+      if (await doing(folder)) throw new Error('途中で止まっている操作があります。先に「続ける」か「取りやめる」を選んでください。')
+      const current = (await must(folder, ['branch', '--show-current'])).trim()
+      if (!current) throw new Error('ブランチに切り替えてから同期してください。')
+      const up = (await run(folder, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{upstream}'])).out.trim()
+      if (up) {
+        const x = await split(up)
+        const pulled = await may(['pull', '--no-rebase', '--no-edit', x.remote, x.branch], NETWORK)
+        if (pulled.note) return pulled
+        await must(folder, ['push', x.remote, `refs/heads/${current}:refs/heads/${x.branch}`], NETWORK)
+      } else {
+        const hasHead = !(await run(folder, ['rev-parse', '--verify', '--quiet', 'HEAD'])).code
+        if (!hasHead) throw new Error('まだコミットがありません。先にコミットしてください。')
+        const list = await remotes(folder)
+        if (!list.length) throw new Error('リモートが設定されていません。')
+        const targetRemote = action.remote ? await remote(action.remote) : list.includes('origin') ? 'origin' : list[0]!
+        await must(folder, ['push', '--set-upstream', targetRemote, `refs/heads/${current}:refs/heads/${current}`], NETWORK)
+      }
+      break
+    }
     case 'checkout': await must(folder, ['switch', '--no-guess', await name(action.name)]); break
     case 'checkoutRemote': await split(action.name); await must(folder, ['switch', '-c', await name(action.as), '--track', `refs/remotes/${action.name}`]); break
     case 'detach': checkHash(action.hash); await must(folder, ['switch', '--detach', action.hash]); break

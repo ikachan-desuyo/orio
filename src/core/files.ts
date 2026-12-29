@@ -3,7 +3,7 @@ import crypto from 'node:crypto'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { fileImageMime } from '../file-images.mts'
-import type { Changes, Commit, CommitDetail, CommitRef, FileDiff, FileView, History, SearchResult } from '../shared.ts'
+import { emptyChanges, type Changes, type Commit, type CommitDetail, type CommitFile, type CommitRef, type DiffScope, type FileDiff, type FileView, type History, type SearchResult } from '../shared.ts'
 import { checkHash, doing, remotes } from './git.ts'
 import { isInside } from './risk.ts'
 import { childEnv } from './tools.ts'
@@ -259,23 +259,85 @@ export const gitDir = (folder: string) => git(folder, ['rev-parse', '--absolute-
 
 export async function changes(folder: string): Promise<Changes> {
   let prefix: string
-  try { prefix = (await git(folder, ['rev-parse', '--show-prefix'])).toString().trim() } catch (error) { return { files: [], note: gitProblem(error) } }
-  // 最初のコミットの前は比べる相手が無いので、すべて新しいファイルとして数える
-  const compare = git(folder, ['diff', '--numstat', '-z', '-M', '--no-ext-diff', '--relative', 'HEAD', '--', '.']).then((x) => lineCounts(x.toString().split('\0')), () => new Map<string, Lines>())
-  const parts = (await git(folder, ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--', '.'])).toString().split('\0')
+  try { prefix = (await git(folder, ['rev-parse', '--show-prefix'])).toString().trim() } catch (error) { return emptyChanges(gitProblem(error)) }
   const local = (name: string) => (name.startsWith(prefix) ? name.slice(prefix.length) : path.posix.relative(prefix, name))
-  const files: Changes['files'] = []
+  const [headLines, stagedLines, unstagedLines, statusOut, branch, head, upstream, remoteList, currentDoing] = await Promise.all([
+    // 最初のコミットの前は比べる相手が無いので空マップにする
+    git(folder, ['diff', '--numstat', '-z', '-M', '--no-ext-diff', '--relative', 'HEAD', '--', '.']).then((x) => lineCounts(x.toString().split('\0')), () => new Map<string, Lines>()),
+    git(folder, ['diff', '--cached', '--numstat', '-z', '-M', '--no-ext-diff', '--relative', '--', '.']).then((x) => lineCounts(x.toString().split('\0')), () => new Map<string, Lines>()),
+    git(folder, ['diff', '--numstat', '-z', '-M', '--no-ext-diff', '--relative', '--', '.']).then((x) => lineCounts(x.toString().split('\0')), () => new Map<string, Lines>()),
+    git(folder, ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--', '.']).then((x) => x.toString()),
+    git(folder, ['branch', '--show-current']).then((x) => x.toString().trim(), () => ''),
+    git(folder, ['rev-parse', '--short', 'HEAD']).then((x) => x.toString().trim(), () => ''),
+    git(folder, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{upstream}']).then((x) => x.toString().trim(), () => ''),
+    remotes(folder).catch(() => []),
+    doing(folder).catch(() => '' as const),
+  ])
+  let ahead = 0, behind = 0
+  if (upstream && head) {
+    const counts = await git(folder, ['rev-list', '--left-right', '--count', 'HEAD...@{upstream}']).then((x) => x.toString().trim().split(/\s+/).map(Number), () => [0, 0])
+    ahead = Number.isFinite(counts[0]) ? counts[0]! : 0
+    behind = Number.isFinite(counts[1]) ? counts[1]! : 0
+  }
+  const parts = statusOut.split('\0')
+  const files: CommitFile[] = [], staged: CommitFile[] = [], unstaged: CommitFile[] = [], conflict: CommitFile[] = []
+  const stagedState = (x: string, hasFrom: boolean): CommitFile['state'] => (x === 'R' ? 'renamed' : x === 'A' || x === 'C' ? 'added' : x === 'D' ? 'deleted' : hasFrom ? 'renamed' : 'changed')
+  const unstagedState = (y: string): CommitFile['state'] => (y === 'D' ? 'deleted' : y === 'A' ? 'added' : y === 'R' ? 'renamed' : 'changed')
   for (let i = 0; i < parts.length; i++) {
     const entry = parts[i]!
     if (!entry) continue
     const code = entry.slice(0, 2)
+    const x = code[0] ?? ' ', y = code[1] ?? ' '
     const from = /[RC]/.test(code) ? local(parts[++i]!) : undefined
-    files.push({ path: local(entry.slice(3)), from, added: null, removed: null, state: /U|AA|DD/.test(code) ? 'conflict' : code === '??' || code.includes('A') ? 'added' : code.includes('D') ? 'deleted' : from ? 'renamed' : 'changed' })
+    const filePath = local(entry.slice(3))
+    const isConflict = /U|AA|DD/.test(code)
+    const isUntracked = code === '??'
+    files.push({
+      path: filePath, from, added: null, removed: null,
+      state: isConflict ? 'conflict' : isUntracked || code.includes('A') ? 'added' : code.includes('D') ? 'deleted' : from ? 'renamed' : 'changed',
+      ...(isUntracked ? { untracked: true } : {}),
+    })
+    if (isConflict) {
+      conflict.push({ path: filePath, from, added: null, removed: null, state: 'conflict' })
+      continue
+    }
+    if (isUntracked) {
+      unstaged.push({ path: filePath, added: null, removed: null, state: 'added', untracked: true })
+      continue
+    }
+    if (x !== ' ' && x !== '?' && x !== '!') {
+      staged.push({ path: filePath, ...(from && /[RC]/.test(x) ? { from } : {}), added: null, removed: null, state: stagedState(x, !!from && /[RC]/.test(x)) })
+    }
+    if (y !== ' ' && y !== '?' && y !== '!') {
+      unstaged.push({ path: filePath, ...(from && /[RC]/.test(y) ? { from } : {}), added: null, removed: null, state: unstagedState(y) })
+    }
   }
-  const lines = await compare, shown = files.slice(0, MAX_CHANGES)
+  const shown = files.slice(0, MAX_CHANGES)
+  const shownStaged = staged.slice(0, MAX_CHANGES)
+  const shownUnstaged = unstaged.slice(0, MAX_CHANGES)
+  const shownConflict = conflict.slice(0, MAX_CHANGES)
+  const counted = new Map<string, Promise<Lines>>()
   let left = MAX_COUNT_FILES
-  await Promise.all(shown.map(async (x) => Object.assign(x, lines.get(x.path) ?? (x.state === 'added' && left-- > 0 ? await countNew(folder, x.path) : {}))))
-  return { files: shown, note: files.length > MAX_CHANGES ? `${files.length}個のうち、${MAX_CHANGES}個を表示しています。` : '' }
+  const newLines = (name: string): Promise<Lines> => {
+    const hit = counted.get(name)
+    if (hit) return hit
+    if (left <= 0) return Promise.resolve({ added: null, removed: null })
+    left--
+    const promise = countNew(folder, name)
+    counted.set(name, promise)
+    return promise
+  }
+  await Promise.all([
+    ...shown.map(async (f) => Object.assign(f, headLines.get(f.path) ?? (f.state === 'added' ? await newLines(f.path) : {}))),
+    ...shownStaged.map(async (f) => Object.assign(f, stagedLines.get(f.path) ?? {})),
+    ...shownUnstaged.map(async (f) => Object.assign(f, unstagedLines.get(f.path) ?? (f.untracked ? await newLines(f.path) : {}))),
+  ])
+  const total = Math.max(files.length, staged.length, unstaged.length, conflict.length)
+  return {
+    files: shown, staged: shownStaged, unstaged: shownUnstaged, conflict: shownConflict,
+    branch, head, upstream, ahead, behind, remotes: remoteList, doing: currentDoing,
+    note: total > MAX_CHANGES ? `${total}個のうち、${MAX_CHANGES}個を表示しています。` : '',
+  }
 }
 
 function parseRefs(text: string): CommitRef[] {
@@ -342,22 +404,53 @@ export async function commit(folder: string, hash: string): Promise<CommitDetail
   }
 }
 
-/** 最後のコミットと今の内容、または、あるコミットとその1つ前を比べる */
-export async function diff(folder: string, relative: string, from?: string, hash?: string): Promise<FileDiff> {
+/** 最後のコミットと今の内容、ステージ済み／未ステージの差分、またはあるコミットとその1つ前を比べる */
+export async function diff(folder: string, relative: string, from?: string, hash?: string, scope: DiffScope = 'head'): Promise<FileDiff> {
   for (const name of [relative, from ?? '']) if (!isInside(folder, name)) throw new Error('フォルダーの外は表示できません。')
   if (hash) checkHash(hash)
   const stored = (revision: string, name: string) => git(folder, ['show', `${revision}:./${name.replaceAll('\\', '/')}`]).catch(() => Buffer.alloc(0))
-  const old = await stored(hash ? `${hash}^1` : 'HEAD', from ?? relative)
-  let now: Buffer = Buffer.alloc(0)
-  if (hash) now = await stored(hash, relative)
-  else try {
-    const file = await locate(folder, relative)
-    if ((await fs.stat(file)).size > MAX_TEXT) return { before: '', after: '', note: '大きいため差分を表示しません。' }
-    now = await fs.readFile(file)
-  } catch (error) { if (!/見つかりません/.test((error as Error).message)) throw error }
+  const indexed = async (name: string) => {
+    const prefix = (await git(folder, ['rev-parse', '--show-prefix']).catch(() => Buffer.alloc(0))).toString().trim()
+    return git(folder, ['show', `:0:${prefix}${name.replaceAll('\\', '/')}`]).catch(() => Buffer.alloc(0))
+  }
+  const working = async (): Promise<Buffer | { note: string }> => {
+    try {
+      const file = await locate(folder, relative)
+      if ((await fs.stat(file)).size > MAX_TEXT) return { note: '大きいため差分を表示しません。' }
+      return await fs.readFile(file)
+    } catch (error) {
+      if (!/見つかりません/.test((error as Error).message)) throw error
+      return Buffer.alloc(0)
+    }
+  }
+  let old: Buffer, now: Buffer
+  if (hash) {
+    old = await stored(`${hash}^1`, from ?? relative)
+    now = await stored(hash, relative)
+  } else if (scope === 'staged') {
+    old = await stored('HEAD', from ?? relative)
+    now = await indexed(relative)
+  } else if (scope === 'unstaged') {
+    old = await indexed(from ?? relative)
+    const cur = await working()
+    if (!Buffer.isBuffer(cur)) return { before: '', after: '', note: cur.note }
+    now = cur
+  } else {
+    old = await stored('HEAD', from ?? relative)
+    const cur = await working()
+    if (!Buffer.isBuffer(cur)) return { before: '', after: '', note: cur.note }
+    now = cur
+  }
   const before = decode(old), after = decode(now)
   if (before === null || after === null || old.length > MAX_TEXT || now.length > MAX_TEXT) return { before: '', after: '', note: before !== null && after !== null ? '大きいため差分を表示しません。' : '文字のファイルではないため、差分を表示できません。' }
   // 改行の種類だけの違いで、全部の行が変わって見えないようにする
   const lines = (text: string) => text.replaceAll('\r\n', '\n')
-  return { before: lines(before), after: lines(after), note: lines(before) === lines(after) ? hash ? 'このコミットで、中身は変わっていません。' : '最後のコミットから、中身は変わっていません。' : '' }
+  const sameNote = hash
+    ? 'このコミットで、中身は変わっていません。'
+    : scope === 'staged'
+      ? 'ステージ済みの差分はありません。'
+      : scope === 'unstaged'
+        ? 'ステージ済みの内容から、中身は変わっていません。'
+        : '最後のコミットから、中身は変わっていません。'
+  return { before: lines(before), after: lines(after), note: lines(before) === lines(after) ? sameNote : '' }
 }

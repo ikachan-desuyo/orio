@@ -3,8 +3,9 @@ import type { ComponentType } from 'preact'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks'
 import { resolveMarkdownLink } from '../file-links.mts'
 import type { HubEvent } from '../shared.ts'
-import { ADETAILER_DENOISE, DRAW_NUMBERS, DRAW_PRESETS, leftOf, LOW_LEFT, pickService, SERVICES, type AppState, type ModelChoice, type PendingApproval, type DrawEngine, type DrawNumber, type DrawSize, type DrawState, type FileEntry, type Palette, type ServiceId, type ShowRequest, type Session, type SessionMeta, type Work, type ChangedFile, type Changes } from '../shared.ts'
+import { ADETAILER_DENOISE, DRAW_NUMBERS, DRAW_PRESETS, emptyChanges, leftOf, LOW_LEFT, pickService, SERVICES, type AppState, type ModelChoice, type PendingApproval, type DrawEngine, type DrawNumber, type DrawSize, type DrawState, type FileEntry, type Palette, type ServiceId, type ShowRequest, type Session, type SessionMeta, type Work, type ChangedFile, type Changes, type DiffScope } from '../shared.ts'
 import { bridge, hub, hubWith, phone, shell } from './api.ts'
+import { ChangesPane } from './changes.tsx'
 import { touchesFolder } from './folder-events.mts'
 import { DRAW_FORM, drawOptions, DrawPane, type DrawForm } from './draw.tsx'
 import { FolderPicker } from './folders.tsx'
@@ -23,7 +24,7 @@ import { WaitingBar, WaitingList } from './waiting.tsx'
 import { waitingLabel, waitingScope } from './waiting-scope.mts'
 import { SearchPane } from './search.tsx'
 import { TrustPanel } from './trust.tsx'
-import { ChangeList, Kind, onViewer, STATES, Viewer, type Shown } from './viewer.tsx'
+import { Kind, onViewer, STATES, Viewer, type Shown } from './viewer.tsx'
 import { web } from './web.ts'
 import { groupWorks, Thread, WorkList } from './works.tsx'
 
@@ -460,7 +461,7 @@ function App() {
   useEffect(() => {
     if (!folder) return
     let current = true
-    hub.changes(folder).catch((error: Error): Changes => ({ files: [], note: error.message })).then((x) => { if (current) setChanges(x) })
+    hub.changes(folder).catch((error: Error): Changes => emptyChanges(error.message)).then((x) => { if (current) setChanges(x) })
     return () => { current = false }
   }, [folder, version])
 
@@ -801,7 +802,7 @@ function App() {
   }
   const fresh = (to = '') => { dropWanted(); setOpening(null); setTarget(to); setOverride({}); setCurrent(null); setOnList(false); setShown(null); uncover(); input.current?.focus() }
   const openFile = (path: string, line?: number) => setShown({ path, mode: 'text', line })
-  const openChange = (x: ChangedFile) => setShown({ path: x.path, from: x.from, deleted: x.state === 'deleted', mode: 'diff', full: true })
+  const openChange = (x: ChangedFile, scope?: DiffScope) => setShown({ path: x.path, from: x.from, deleted: x.state === 'deleted', mode: 'diff', scope, full: true })
   const leave = () => { dropWanted(); setOpening(null); setCurrent(null); setFolder(''); setShown(null); setGraph(false) }
   const toggleGraph = () => { setGraph(!graph || !!shown); setShown(null) }
   const full = !narrow && wide && (graph || !!shown?.full)
@@ -965,7 +966,7 @@ function App() {
             </> : tab === 'files' ? <div class="scroll" onContextMenu={(e) => { if (e.target === e.currentTarget) showMenu(e, fileMenu(null)) }}><Files onMenu={(e, x) => showMenu(e, fileMenu(x))} key={folder} folder={folder} active={shown && !shown.commit ? shown.path : ''} marks={marks} version={version} onOpen={openFile} onInsert={(x) => { uncover(); insert(x); setOnList(false) }} /></div>
               : tab === 'draw' ? <DrawPane key={folder} folder={folder} settings={app.settings.draw} form={drawForm} busy={drawing.busy} made={drawing.made} active={shown?.path ?? ''} onForm={setDrawForm} onOpen={openFile} onInsert={(x) => { uncover(); insert(x); setOnList(false) }} onSettings={drawSettings} onError={fail} />
               : tab === 'search' ? <SearchPane folder={folder} text={query} onText={setQuery} onOpen={openFile} />
-              : <div class="scroll"><ChangeList data={changes} active={shown?.mode === 'diff' && !shown.commit ? shown.path : ''} onOpen={openChange} /></div>}
+              : <ChangesPane folder={folder} data={changes} active={shown?.mode === 'diff' && !shown.commit ? { path: shown.path, scope: shown.scope } : null} onOpen={openChange} onRefresh={changed} onHistory={() => { setGraph(true); setShown(null) }} onMenu={showMenu} onForm={setForm} onNote={setToast} />}
           </aside>
           <div class="work"><div class={`panes ${full ? 'full' : ''}`} ref={panes}>
           <main class="main">

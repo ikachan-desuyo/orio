@@ -346,3 +346,34 @@ dialog.links{width:min(640px,calc(100vw - 20px));max-height:92vh;overflow:auto;-
 .picking{display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px;margin:6px 2px 0;color:var(--mute);font-size:12px}.picking>span{flex:1 1 260px;overflow-wrap:anywhere}
 dialog>.check{display:flex;gap:8px;align-items:baseline;margin-top:8px;flex-wrap:wrap}dialog>.check input{accent-color:var(--ac);flex:none}dialog>.check small{flex-basis:100%;padding-left:22px;color:var(--mute);font-size:12px}
 .restarting{position:fixed;left:50%;transform:translateX(-50%);top:calc(52px + env(safe-area-inset-top));z-index:8;display:flex;align-items:center;gap:10px;width:max-content;max-width:calc(100vw - 20px);padding:6px 8px 6px 14px;border:1px solid var(--line);border-radius:12px;background:var(--pane);box-shadow:0 4px 18px #0007;font-size:13px}.restarting button{flex:none;min-height:32px;padding:0 10px;border-radius:8px;font-weight:700;color:var(--ac)}.phone .restarting button{min-height:44px}
+
+.sc{display:flex;flex-direction:column;flex:1;min-height:0;overflow:hidden}.sc[aria-busy=true] .sc-list{opacity:.65}
+.sc-head{flex:none;display:flex;flex-direction:column;gap:4px;padding:6px 8px;border-bottom:1px solid var(--line)}
+.sc-status{display:flex;align-items:center;gap:5px;min-height:26px;font-size:13px}.sc-status>svg.i{width:15px;height:15px;color:var(--mute);flex:none}
+.sc-branch{flex:1;min-width:0;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sc-sync-count{flex:none;padding:1px 6px;border-radius:10px;background:var(--soft);color:var(--ac);font-size:11px;font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap}
+.sc-head-btns,.sc-bar{display:flex;align-items:center;gap:2px;flex:none}
+.sc-head .icon{width:26px;height:26px;border-radius:6px}.sc-head .icon svg.i{width:15px;height:15px}
+.sc-doing{flex:none;margin:6px 8px 0;padding:7px 9px;font-size:12px;display:flex;flex-direction:column;gap:4px}
+.sc-doing-acts{display:flex;gap:6px;margin-top:2px}.sc-doing-acts .sub{min-height:26px;padding:0 10px;font-size:12px;border-radius:6px}
+.sc-commit{flex:none;padding:8px;border-bottom:1px solid var(--line);display:flex;flex-direction:column;gap:6px}
+.sc-commit textarea{width:100%;min-height:52px;max-height:150px;resize:vertical;background:var(--bg);border:1px solid var(--line);border-radius:7px;padding:6px 8px;font-size:13px;line-height:1.45;field-sizing:content}
+.sc-commit textarea::placeholder{color:var(--mute);opacity:1}.sc-commit textarea:focus{border-color:var(--mute);outline:none}
+.sc-commit-btn{width:100%;min-height:32px;padding:0 10px;border-radius:7px;font-size:13px}
+.sc-list{padding:6px 6px 10px}.sc-sec{margin-bottom:6px}
+.sc-sec-head{display:flex;align-items:center;gap:2px;min-height:26px;padding:0 2px;border-radius:5px}.sc-sec-head:hover{background:color-mix(in srgb,var(--soft) 45%,transparent)}
+.sc-sec-toggle{flex:1;min-width:0;display:flex;align-items:center;gap:5px;height:26px;padding:0 4px;text-align:left;font-size:12px;font-weight:700;color:var(--mute)}
+.sc-sec-toggle svg.i{width:12px;height:12px;stroke-width:2.4;flex:none}.sc-sec-toggle[aria-expanded=true] svg.i{transform:rotate(90deg)}
+.sc-sec-toggle>span:first-of-type{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sc-sec-toggle .num{margin-left:auto;min-width:18px;line-height:18px;padding:0 5px;font-size:11px}
+.sc-sec-head.conflict .sc-sec-toggle{color:#ff8a80}.sc-sec-head.conflict .num{background:#c94a44}
+.sc-sec-acts{display:flex;align-items:center;gap:1px;flex:none}
+.sc-sec-acts .icon,.sc-row-acts .icon{width:22px;height:22px;border-radius:5px}.sc-sec-acts .icon svg.i,.sc-row-acts .icon svg.i{width:14px;height:14px}
+.sc-row{display:flex;align-items:center;border-radius:5px}.sc-row:hover{background:color-mix(in srgb,var(--soft) 55%,transparent)}
+.sc-row .change{flex:1;min-width:0}.sc-row .change:hover{background:none}
+.sc-row-acts{display:none;align-items:center;gap:1px;padding-right:4px;flex:none}
+.sc-row:hover .sc-row-acts,.sc-row:focus-within .sc-row-acts{display:flex}
+.sc-row:hover .count,.sc-row:focus-within .count{display:none}
+.scope-tag{display:inline-flex;align-items:center;flex:none;padding:1px 8px;border-radius:10px;background:var(--soft);color:var(--ac);font-size:12px;font-weight:700;white-space:nowrap}
+.phone .sc-head{padding:8px 12px}.phone .sc-sec-head{min-height:36px}.phone .sc-sec-toggle{height:36px;font-size:13px}
+.phone .sc-row:hover .count,.phone .sc-row:focus-within .count{display:inline}

@@ -1,7 +1,7 @@
 import type { ComponentChildren } from 'preact'
 import { useEffect, useMemo, useState } from 'preact/hooks'
 import { layout, tree, WORKING, type GraphRow, type TreeNode } from '../core/graph.ts'
-import type { ChangedFile, Changes, Commit, CommitDetail, CommitRef, GitAction, GitDoing, History } from '../shared.ts'
+import { emptyChanges, type ChangedFile, type Changes, type Commit, type CommitDetail, type CommitRef, type GitAction, type GitDoing, type History } from '../shared.ts'
 import { hub, phone } from './api.ts'
 import { commitMenu, refMenu, workingMenu, type GitTools } from './gitmenu.ts'
 import type { FormSpec, OpenMenu } from './menu.tsx'
@@ -106,7 +106,7 @@ export function HistoryPane({ folder, version, wide, onWide, onOpen, onClose, on
     let current = true
     void Promise.all([
       hub.history(folder, count).catch((e: Error): History => ({ commits: [], more: false, note: e.message, remotes: [], doing: '' })),
-      hub.changes(folder).catch((): Changes => ({ files: [], note: '' })),
+      hub.changes(folder).catch((): Changes => emptyChanges()),
     ]).then(([history, changes]) => {
       if (current) setData((before) => (JSON.stringify(before) === JSON.stringify({ history, changes }) ? before : { history, changes }))
     })

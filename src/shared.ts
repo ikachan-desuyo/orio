@@ -301,8 +301,28 @@ export interface AppState {
 export interface Places { path: string; parent: string; problem: string; folders: { name: string; path: string }[]; more: boolean }
 export interface FileEntry { name: string; path: string; dir: boolean }
 export type FileView = { kind: 'text'; text: string; stamp: string; /** 編集できない理由。空なら編集できる */ locked: string } | { kind: 'image'; url: string } | { kind: 'none'; note: string }
-export interface ChangedFile { path: string; from?: string; state: 'added' | 'changed' | 'deleted' | 'renamed' | 'conflict' }
-export interface Changes { files: CommitFile[]; note: string }
+export interface ChangedFile { path: string; from?: string; state: 'added' | 'changed' | 'deleted' | 'renamed' | 'conflict'; /** まだGitに追跡されていない新しいファイル */ untracked?: boolean }
+export type DiffScope = 'head' | 'staged' | 'unstaged'
+export interface Changes {
+  files: CommitFile[]
+  staged: CommitFile[]
+  unstaged: CommitFile[]
+  conflict: CommitFile[]
+  /** 現在のブランチ名（detached HEAD や非Gitでは空） */
+  branch: string
+  /** 現在のHEADの短縮ハッシュ（初回コミット前や非Gitでは空） */
+  head: string
+  /** 上流ブランチ名（未設定なら空） */
+  upstream: string
+  ahead: number
+  behind: number
+  remotes: string[]
+  doing: GitDoing
+  note: string
+}
+export const emptyChanges = (note = ''): Changes => ({
+  files: [], staged: [], unstaged: [], conflict: [], branch: '', head: '', upstream: '', ahead: 0, behind: 0, remotes: [], doing: '', note,
+})
 export interface CommitRef { name: string; kind: 'branch' | 'remote' | 'tag' | 'head' | 'stash'; current: boolean }
 export interface Commit { hash: string; parents: string[]; author: string; at: number; refs: CommitRef[]; subject: string }
 export interface History { commits: Commit[]; more: boolean; note: string; remotes: string[]; doing: GitDoing }
@@ -311,6 +331,9 @@ export type GitDoing = '' | 'merge' | 'rebase' | 'cherry-pick' | 'revert'
 export type GitTarget = { kind: 'branch' | 'remote' | 'commit'; name: string }
 export type GitAction =
   | { do: 'fetch' | 'continue' | 'abort' }
+  | { do: 'stage' | 'unstage' | 'discard'; paths: string[] | 'all' }
+  | { do: 'commit'; message: string; stageAll?: boolean }
+  | { do: 'sync'; remote?: string }
   | { do: 'checkout' | 'deleteRemoteBranch' | 'deleteTag' | 'pull'; name: string }
   | { do: 'checkoutRemote'; name: string; as: string }
   | { do: 'detach' | 'cherryPick' | 'revert' | 'drop' | 'stashApply' | 'stashPop' | 'stashDrop'; hash: string }
@@ -405,8 +428,8 @@ export interface HubApi {
   renameFile(folder: string, from: string, to: string): Promise<void>
   git(folder: string, action: GitAction): Promise<GitResult>
   changes(folder: string): Promise<Changes>
-  /** commit を渡すと、そのコミットで変わった内容。無ければ、最後のコミットと今の内容の違い */
-  diff(folder: string, path: string, from?: string, commit?: string): Promise<FileDiff>
+  /** commit を渡すと、そのコミットで変わった内容。無ければ、scope に応じた差分（既定は最後のコミットと今の内容） */
+  diff(folder: string, path: string, from?: string, commit?: string, scope?: DiffScope): Promise<FileDiff>
   history(folder: string, count: number): Promise<History>
   commit(folder: string, hash: string): Promise<CommitDetail>
   setSettings(patch: Partial<Pick<Settings, 'palette' | 'service' | 'models' | 'autoService' | 'autoModel' | 'notifyPc'>>): void
