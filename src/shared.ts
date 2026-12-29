@@ -228,7 +228,7 @@ export interface TrustSettings {
   claudeRules: string[]
   /**
    * Orioの操作確認をすべて省略する。ほかの選択が空でも、すべてのAIとOrio自身の確認を、その都度「今回だけ許可」で進める。
-   * AI側にいつまでも残る許可は足さない。PCの設定画面からだけ入れられ、スマホからは解除だけができる
+   * AI側にいつまでも残る許可は足さない。PCとスマホの設定画面からユーザーが変更でき、AIの道具からは変えられない
    */
   skipAll: boolean
 }
@@ -410,9 +410,9 @@ export interface HubApi {
   history(folder: string, count: number): Promise<History>
   commit(folder: string, hash: string): Promise<CommitDetail>
   setSettings(patch: Partial<Pick<Settings, 'palette' | 'service' | 'models' | 'autoService' | 'autoModel' | 'notifyPc'>>): void
-  /** 任せる範囲を変える。PCの画面からだけ呼べる */
+  /** 任せる範囲を変える。PCと登録済みスマホの設定画面から呼べる */
   setTrust(patch: Partial<TrustSettings>): void
-  /** 任せる範囲をすべて解除する。スマホからも呼べる */
+  /** 任せる範囲をすべて解除する。PCと登録済みスマホの設定画面から呼べる */
   clearTrust(): void
   /** fresh なら、控えを使わずに調べ直す */
   models(service: ServiceId, fresh?: boolean): Promise<ModelInfo[]>

@@ -184,9 +184,10 @@ export class Hub implements HubApi {
   }
 
   #updateSettings(patch: Partial<Settings>) {
-    this.#store.settings = { ...this.#store.settings, ...patch }
-    this.#store.saveSettings()
-    this.#emit({ type: 'settings', settings: this.#store.settings })
+    const settings = { ...this.#store.settings, ...patch }
+    this.#store.saveSettings(settings)
+    this.#store.settings = settings
+    this.#emit({ type: 'settings', settings })
   }
 
   setSettings(patch: Partial<Pick<Settings, 'palette' | 'service' | 'models' | 'autoService' | 'autoModel' | 'notifyPc'>>) {
@@ -198,10 +199,11 @@ export class Hub implements HubApi {
     this.#updateSettings({ ...(palette && { palette }), ...(service && { service }), ...(patch.models && { models }), ...(autoService !== undefined && { autoService }), ...(autoModel !== undefined && { autoModel }), ...(notifyPc !== undefined && { notifyPc }) })
   }
 
-  /** 任せる範囲。AIの道具からは呼べない。スマホからは解除だけができる */
-  setTrust(patch: Partial<TrustSettings>) {
-    if (!patch || typeof patch !== 'object') throw new Error('任せる範囲の指定が正しくありません。')
-    this.#updateSettings({ trust: checkTrust(patch, this.#store.settings.trust, this.#root) })
+  /** 任せる範囲。PCとスマホの設定画面から変更でき、AIの道具からは呼べない */
+  setTrust(patch: Partial<TrustSettings>, fromPhone = false) {
+    if (!patch || typeof patch !== 'object' || Array.isArray(patch)) throw new Error('任せる範囲の指定が正しくありません。')
+    const checkNewFolder = fromPhone ? (folder: string) => this.checkPlace(folder) : undefined
+    this.#updateSettings({ trust: checkTrust(patch, this.#store.settings.trust, this.#root, checkNewFolder) })
   }
   clearTrust() { this.#updateSettings({ trust: { ...TRUST_DEFAULTS } }) }
   #trust(meta: SessionMeta) { return resolveTrust(this.#store.settings.trust, meta.service, meta.folder, this.#root) }

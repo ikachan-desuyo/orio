@@ -1078,7 +1078,7 @@ function App() {
           <label class="check"><input type="checkbox" checked={app.settings.notifyPc} onChange={(e) => hub.setSettings({ notifyPc: e.currentTarget.checked }).catch(fail)} />作業が終わったらPCに通知する<small>タスクの作業が終わったときや、質問・許可の確認を待ち始めたときに、Windowsの通知で知らせます。通知を押すと、そのタスクを開きます。Orioの窓を前に出して見ている間は出しません。手で止めたときや、ほかのタスクに頼まれた返事を返しただけのときも出しません。</small></label></>}
         <h3>サービス連携</h3><p class="lead">各AI、Venice、Git・GitHubの、インストールとログインの様子、最初の手順、アカウントの切り替え。</p>
         <button class="sub" onClick={() => setDialog('links')}>サービス連携を開く</button>
-        <TrustPanel trust={app.settings.trust} onError={fail} />
+        <TrustPanel trust={app.settings.trust} />
         {!phone && <><h3>Venice（従量課金）</h3><div class="size"><button class="sub" onClick={() => { setDialog(null); veniceKey() }}>{veniceReady ? 'APIキーを変える' : 'APIキーを登録する'}</button>{veniceReady && <button class="sub" onClick={() => { setDialog(null); dropVenice() }}>登録を消す</button>}<button class="link" onClick={() => shell.openLink('https://venice.ai/settings/api')}>キーを作るページを開く</button></div></>}
         <h3>Orioの再起動</h3><p class="lead">新しくビルドしたOrioに切り替えるときなどに使います。動いている作業が終わってから再起動し、会話は残ります。{phone ? '少しの間つながらなくなり、自動でつなぎ直します。' : '開いているターミナルは閉じます。'}</p>
         <button class="sub" disabled={app.restart} onClick={restart}>{app.restart ? '再起動を待っています' : 'Orioを再起動する'}</button>

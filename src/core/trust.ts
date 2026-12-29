@@ -96,7 +96,7 @@ export function checkRule(rule: string): string {
 }
 
 /** 画面から届いた設定を確かめる。危ない場所や広すぎる規則は断る */
-export function checkTrust(patch: Partial<TrustSettings>, now: TrustSettings, dataRoot: string): TrustSettings {
+export function checkTrust(patch: Partial<TrustSettings>, now: TrustSettings, dataRoot: string, checkNewFolder?: (folder: string) => string): TrustSettings {
   const next: TrustSettings = { ...now }
   if (patch.services !== undefined) {
     if (!Array.isArray(patch.services) || patch.services.some((x) => !SERVICE_IDS.includes(x))) throw new Error('任せるAIの指定が正しくありません。')
@@ -115,9 +115,14 @@ export function checkTrust(patch: Partial<TrustSettings>, now: TrustSettings, da
     const home = real(os.homedir()), protect = guardedPaths(dataRoot)
     next.folders = [...new Set(patch.folders.map((x) => {
       if (typeof x !== 'string' || !path.isAbsolute(x)) throw new Error('フォルダーは、ドライブから始まる場所で指定してください。')
+      // スマホ独自の制限は新しく足す場所だけに適用する。保存済みの場所はそのまま残せる
+      if (checkNewFolder && now.folders.includes(x)) return x
       let full: string
-      try { full = fs.realpathSync.native(x) } catch { throw new Error(`フォルダーが見つかりません: ${x}`) }
-      if (!fs.statSync(full).isDirectory()) throw new Error(`フォルダーではありません: ${x}`)
+      if (checkNewFolder) full = checkNewFolder(x)
+      else {
+        try { full = fs.realpathSync.native(x) } catch { throw new Error(`フォルダーが見つかりません: ${x}`) }
+        if (!fs.statSync(full).isDirectory()) throw new Error(`フォルダーではありません: ${x}`)
+      }
       if (path.parse(full).root === full) throw new Error('ドライブ全体は任せられません。')
       if (isInside(full, home)) throw new Error('ホームフォルダーや、それを含むフォルダーは任せられません。')
       if (protect.some((p) => isInside(p, full) || isInside(full, p))) throw new Error('Orioのデータや、AIの設定の置き場は任せられません。')

@@ -5,7 +5,7 @@ import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
 import { after, test } from 'node:test'
-import { ClaudeAdapter, CodexAdapter, CopilotAdapter, GeminiAdapter, Hub, HUB_METHODS, loadTrust, MuseAdapter, Painter, VeniceAdapter } from '../dist/core.mjs'
+import { ClaudeAdapter, CodexAdapter, CopilotAdapter, GeminiAdapter, Hub, HUB_METHODS, loadTrust, MuseAdapter, Painter, PhoneServer, VeniceAdapter } from '../dist/core.mjs'
 
 const temp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'orio-skipall-')))
 const hubs = []
@@ -90,7 +90,7 @@ async function asks(hub, id, text, answer = 'no') {
   return { text: lastText(s), item }
 }
 
-test('操作確認の省略: 既定はオフ。PCの設定からだけ入れられ、不正な値は断り、解除で戻る', async () => {
+test('操作確認の省略: 既定はオフ。設定画面から変更でき、不正な値は断り、解除で戻る', async () => {
   const { hub, make, folder } = setup('settings')
   assert.deepEqual(hub.state().settings.trust, TRUST_OFF)
   for (const value of ['yes', 1, null, {}]) assert.throws(() => hub.setTrust({ skipAll: value }), /省略/)
@@ -112,18 +112,78 @@ test('操作確認の省略: 既定はオフ。PCの設定からだけ入れら�
 
   // AIの道具からは入れられない
   const { id } = hub.createSession(folder, 'codex')
-  for (const input of [{ skipAll: true }, { trust: { skipAll: true } }, { image: { skipAll: true } }]) {
+  const trust = { ...TRUST_OFF, skipAll: true, services: ['codex'], kinds: ['edit'], current: true }
+  for (const input of [{ skipAll: true }, { trust }, { image: { skipAll: true } }, { palette: 'miru', trust, skipAll: true }]) {
     await hub.send(id, `道具:change_settings ${JSON.stringify(input)}`)
-    await settled(hub, id)
-    assert.equal(hub.state().settings.trust.skipAll, false, JSON.stringify(input))
+    const task = await settled(hub, id)
+    assert.match(lastText(task), /変えるものを書いて|ユーザーが|設定を変えました/)
+    assert.deepEqual(hub.state().settings.trust, TRUST_OFF, JSON.stringify(input))
   }
+  assert.equal(hub.state().settings.palette, 'miru')
 })
 
-test('操作確認の省略: スマホの許可リストに setTrust は無く、clearTrust だけがある', () => {
-  const source = fs.readFileSync(path.resolve('src/core/phone.ts'), 'utf8')
-  const list = /const ALLOWED = new Set\(\[([\s\S]*?)\]\)/.exec(source)[1]
-  assert.ok(!/'setTrust'/.test(list))
-  assert.ok(/'clearTrust'/.test(list))
+test('操作確認の省略: 認証済みスマホから setTrust と clearTrust が使え、危ないフォルダーは断る', async () => {
+  const { hub, root } = setup('phone-trust')
+  const home = path.join(root, 'home'), extra = path.join(root, 'extra'), secret = path.join(home, '.ssh')
+  const appData = path.join(home, 'AppData', 'Roaming'), link = path.join(root, 'link')
+  for (const folder of [extra, secret, appData]) fs.mkdirSync(folder, { recursive: true })
+  fs.symlinkSync(secret, link, 'junction')
+  const before = process.env.USERPROFILE
+  process.env.USERPROFILE = home
+  const server = new PhoneServer(path.join(root, 'data'), hub, path.resolve('dist/ui'), 18789)
+  try {
+    await server.start()
+    const at = 'http://127.0.0.1:18789'
+    const post = (url, body, headers = {}) => fetch(at + url, { method: 'POST', headers: { 'X-Orio': '1', ...headers }, body: JSON.stringify(body) })
+    // 未認証のスマホからは呼べない
+    assert.equal((await post('/api/call', { method: 'setTrust', args: [{ skipAll: true }] })).status, 401)
+    assert.equal(hub.state().settings.trust.skipAll, false)
+
+    const { code } = server.startPairing()
+    const paired = await post('/api/pair', { code, name: 'Phone' })
+    assert.equal(paired.status, 200)
+    const Cookie = paired.headers.get('set-cookie').split(';')[0]
+    const call = async (method, ...args) => (await post('/api/call', { method, args }, { Cookie })).json()
+    const set = async (patch) => assert.equal((await call('setTrust', patch)).ok, true)
+
+    await set({ skipAll: true })
+    assert.equal((await post('/api/call', { method: 'clearTrust', args: [] })).status, 401)
+    assert.equal(hub.state().settings.trust.skipAll, true)
+    const patch = { services: ['claude'], kinds: ['edit', 'commands'], current: true, claudeRules: ['Bash(npm test)'], folders: [extra] }
+    await set({ ...patch, skipAll: false })
+    const saved = { ...patch, skipAll: false }
+    assert.deepEqual(hub.state().settings.trust, saved)
+
+    // 新たな場所は、既存の場所と一緒に送っても保護された場所なら保存できない
+    for (const folder of [secret, appData, link, process.env.SystemRoot, path.parse(root).root, home, path.join(root, 'data')]) {
+      assert.match((await call('setTrust', { folders: [extra, folder], skipAll: true })).error, /スマホからは開けません|全体は開けません/)
+      assert.deepEqual(hub.state().settings.trust, saved)
+    }
+    assert.match((await call('setTrust', { skipAll: 'yes' })).error, /省略/)
+    for (const method of ['setVeniceKey', 'phonePair']) assert.equal((await call(method)).ok, false)
+
+    // PC で保存済みの場所は、ほかの設定を変えるときや、別の場所を外すときに残せる
+    hub.setTrust({ folders: [secret, extra] })
+    await set({ skipAll: true })
+    await set({ folders: [secret] })
+    assert.deepEqual(hub.state().settings.trust, { ...saved, folders: [secret], skipAll: true })
+    await set({ folders: [secret, extra] })
+    await set({ folders: [extra] })
+    assert.deepEqual(hub.state().settings.trust.folders, [extra])
+    assert.match((await call('setTrust', { folders: [extra, secret] })).error, /スマホからは開けません/)
+
+    assert.equal((await call('clearTrust')).ok, true)
+    assert.deepEqual(hub.state().settings.trust, TRUST_OFF)
+
+    // 設定ファイルへの書き込みに失敗したときは、その場でも許可の設定は変わらない
+    fs.mkdirSync(path.join(root, 'data', 'settings.json.tmp'))
+    assert.equal((await call('setTrust', { skipAll: true })).ok, false)
+    assert.deepEqual(hub.state().settings.trust, TRUST_OFF)
+  } finally {
+    if (before === undefined) delete process.env.USERPROFILE
+    else process.env.USERPROFILE = before
+    await server.stop()
+  }
 })
 
 test('操作確認の省略: オフ（既定）では、これまでどおり確認が出る', async () => {

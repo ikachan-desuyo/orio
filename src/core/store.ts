@@ -97,7 +97,7 @@ export class Store {
     return work
   }
 
-  saveSettings() { writeJson(path.join(this.root, 'settings.json'), this.settings) }
+  saveSettings(settings: Settings) { writeJson(path.join(this.root, 'settings.json'), settings) }
 
   /** 履歴ごとすぐに書く。引き継ぎメモなど、最初から中身のある会話も途中で欠けないようにする */
   add(meta: SessionMeta, items: Item[] = []) {

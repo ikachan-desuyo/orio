@@ -3,13 +3,13 @@ import type { Places } from '../shared.ts'
 import { hub } from './api.ts'
 import { Dialog, Icon } from './parts.tsx'
 
-/** スマホで、PCの中のフォルダーを選ぶか、新しく作って開く */
-export function FolderPicker({ onOpen, onClose }: { onOpen(path: string): void; onClose(): void }) {
+/** スマホで、PCの中のフォルダーを選ぶ。作業フォルダーを開くときは新しく作ることもできる */
+export function FolderPicker({ onOpen, onClose, actionLabel = 'このフォルダーを開く', canCreate = true }: { onOpen(path: string): void | Promise<void>; onClose(): void; actionLabel?: string; canCreate?: boolean }) {
   const [at, setAt] = useState<Places | null>(null)
   const [error, setError] = useState('')
   const [name, setName] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
-  const run = async (work: () => Promise<void>) => {
+  const run = async (work: () => void | Promise<void>) => {
     setBusy(true)
     setError('')
     try { await work() } catch (cause) { setError((cause as Error).message) }
@@ -32,7 +32,7 @@ export function FolderPicker({ onOpen, onClose }: { onOpen(path: string): void; 
       </div>
       {at?.path && (name === null ? <>
         {at.problem && <p class="lead">{at.problem}</p>}
-        <div class="acts"><button class="sub" disabled={busy} onClick={() => setName('')}>ここに新しく作る</button><button class="go" disabled={busy || !!at.problem} onClick={() => onOpen(at.path)}>このフォルダーを開く</button></div>
+        <div class="acts">{canCreate && <button class="sub" disabled={busy} onClick={() => setName('')}>ここに新しく作る</button>}<button class="go" disabled={busy || !!at.problem} onClick={() => run(() => onOpen(at.path))}>{actionLabel}</button></div>
       </> : (
         <form onSubmit={(e) => { e.preventDefault(); if (name.trim() && !busy) void make() }}>
           <input autofocus aria-label="新しいフォルダーの名前" placeholder="新しいフォルダーの名前" value={name} onInput={(e) => setName(e.currentTarget.value)} />

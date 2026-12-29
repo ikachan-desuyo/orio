@@ -38,8 +38,8 @@ const TYPES: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.j
 const ALLOWED = new Set([
   'state', 'restart', 'cancelRestart', 'openFolder', 'browse', 'makeFolder', 'listFiles', 'allFiles', 'search', 'readFile', 'changes', 'diff', 'history', 'commit', 'setSettings', 'createSession', 'getSession', 'viewSession', 'getItem', 'rename', 'pin', 'renameWork', 'deleteWork',
   'deleteSession', 'closeTask', 'reopenTask', 'handoffBlocker', 'handoff', 'send', 'resolveApproval', 'pendingApprovals', 'answerQuestion', 'stop', 'image', 'models', 'limits', 'links', 'drawState', 'draw', 'cancelDraw', 'createTeam', 'setModel', 'pass', 'deliver', 'dropInbox', 'stopWork',
-  // 任せる範囲は、広げるのはPCの前だけにし、スマホからは解除だけができる
-  'clearTrust',
+  // 任せる範囲は、PC・スマホのどちらの設定画面からも変えられる（AIの道具からは変えられない）
+  'setTrust', 'clearTrust',
 ])
 
 /** ブラウザーが用意した通知の届け先 */
@@ -250,6 +250,7 @@ export class PhoneServer {
     if ((method === 'createSession' || method === 'createTeam') && !this.hub.state().settings.recent.includes(args[0])) {
       throw new Error('先にフォルダーを開いてください。')
     }
+    if (method === 'setTrust') return this.hub.setTrust(args[0], true)
     return (this.hub as unknown as Record<string, (...args: unknown[]) => unknown>)[method]!(...args)
   }
 
