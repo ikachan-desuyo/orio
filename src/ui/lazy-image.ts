@@ -92,7 +92,7 @@ function observer(root: Element | null) {
 /** 要素が画面に近づいたら読み込む。戻り値で見張りをやめる */
 export function watchImage(element: Element, key: string, holder: Holder, load: Load): () => void {
   // スクロールする枠が分かれば、その前後も先に読み込む。分からなければ画面を基準にする
-  const root = element.closest('.feed')
+  const root = element.closest('.feed, .draw')
   const seen = observer(root)
   const item: Watched = { key, holder, load, timer: undefined }
   watched.set(element, item)

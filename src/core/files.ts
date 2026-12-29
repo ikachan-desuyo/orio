@@ -10,6 +10,8 @@ import { childEnv } from './tools.ts'
 
 const MAX_TEXT = 2_000_000
 const MAX_IMAGE = 15_000_000
+/** スマホからダウンロードできるファイルの上限 */
+export const MAX_DOWNLOAD = 500_000_000
 const MAX_CHANGES = 500
 /** まだGitが知らないファイルの行数を数えるときの上限 */
 const MAX_COUNT_FILES = 200, MAX_COUNT_SIZE = 1_000_000
@@ -20,6 +22,10 @@ const MAX_HITS = 500
 const SEARCH_TIME = 10_000
 const MAX_COMMITS = 10_000
 
+export class DownloadError extends Error {
+  constructor(readonly code: number, message: string) { super(message) }
+}
+
 /** 名前の見た目だけでなく、リンクをたどった先もフォルダーの中かを確かめる */
 export async function locate(folder: string, relative: string): Promise<string> {
   const full = path.resolve(folder, relative)
@@ -28,6 +34,29 @@ export async function locate(folder: string, relative: string): Promise<string> 
   try { real = await fs.realpath(full) } catch { throw new Error(`ファイルが見つかりません: ${relative}`) }
   if (!isInside(await fs.realpath(folder), real)) throw new Error('フォルダーの外は表示できません。')
   return real
+}
+
+/** ダウンロードするファイルの場所と大きさを確かめる。フォルダーの外、リンクで外へ抜ける先、フォルダー自体、大きすぎるものは断る */
+export async function resolveDownload(folder: string, relative: string, maxSize = MAX_DOWNLOAD): Promise<{ file: string; name: string; size: number }> {
+  if (typeof relative !== 'string' || !relative || relative.includes('\0') || /[\\/]$/.test(relative)) {
+    throw new DownloadError(400, 'ファイルの指定が正しくありません。')
+  }
+  const full = path.resolve(folder, relative)
+  if (!isInside(folder, full)) throw new DownloadError(403, 'フォルダーの外はダウンロードできません。')
+  if (path.isAbsolute(relative) || /^[A-Za-z]:/.test(relative)) throw new DownloadError(400, 'ファイルの指定が正しくありません。')
+  let real: string
+  try { real = await fs.realpath(full) } catch { throw new DownloadError(404, `ファイルが見つかりません: ${relative}`) }
+  let rootReal: string
+  try { rootReal = await fs.realpath(folder) } catch { throw new DownloadError(404, 'フォルダーが見つかりません。') }
+  if (!isInside(rootReal, real)) throw new DownloadError(403, 'フォルダーの外はダウンロードできません。')
+  let stat: Awaited<ReturnType<typeof fs.stat>>
+  try { stat = await fs.stat(real) } catch { throw new DownloadError(404, `ファイルが見つかりません: ${relative}`) }
+  if (stat.isDirectory()) throw new DownloadError(400, 'フォルダーはダウンロードできません。')
+  if (!stat.isFile()) throw new DownloadError(400, 'このファイルはダウンロードできません。')
+  if (stat.size > maxSize) throw new DownloadError(413, `大きすぎるためダウンロードできません（${(stat.size / 1e6).toFixed(1)}MB）。`)
+  const name = path.basename(relative.replaceAll('\\', '/'))
+  if (!name || name === '.' || name === '..') throw new DownloadError(400, 'ファイルの指定が正しくありません。')
+  return { file: real, name, size: stat.size }
 }
 
 function decode(data: Buffer): string | null {

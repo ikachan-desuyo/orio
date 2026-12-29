@@ -801,7 +801,7 @@ function App() {
   }
   const fresh = (to = '') => { dropWanted(); setOpening(null); setTarget(to); setOverride({}); setCurrent(null); setOnList(false); setShown(null); uncover(); input.current?.focus() }
   const openFile = (path: string, line?: number) => setShown({ path, mode: 'text', line })
-  const openChange = (x: ChangedFile) => setShown({ path: x.path, from: x.from, mode: 'diff', full: true })
+  const openChange = (x: ChangedFile) => setShown({ path: x.path, from: x.from, deleted: x.state === 'deleted', mode: 'diff', full: true })
   const leave = () => { dropWanted(); setOpening(null); setCurrent(null); setFolder(''); setShown(null); setGraph(false) }
   const toggleGraph = () => { setGraph(!graph || !!shown); setShown(null) }
   const full = !narrow && wide && (graph || !!shown?.full)
@@ -819,7 +819,7 @@ function App() {
   respond.current = ({ view, path, line, text, task, zoom: to }) => {
     if (to && !phone) zoom(to)
     if (view === 'file' && path) openFile(path, line)
-    else if (view === 'diff' && path) setShown({ path, from: changes?.files.find((x) => x.path === path)?.from, mode: 'diff' })
+    else if (view === 'diff' && path) { const found = changes?.files.find((x) => x.path === path); setShown({ path, from: found?.from, deleted: found?.state === 'deleted', mode: 'diff' }) }
     else if (view === 'history') { setGraph(true); setShown(null) }
     else if (view === 'search') { if (text !== undefined) setQuery(text); showTab('search') }
     else if (view === 'images') showTab('draw')

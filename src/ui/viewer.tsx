@@ -4,6 +4,7 @@ import { hub, phone } from './api.ts'
 import { getDraft, hasDraft, setDraft } from './drafts.ts'
 import type { Shower, ViewerCommand } from './editor.ts'
 import { Icon } from './parts.tsx'
+import { web } from './web.ts'
 
 let showing: Shower | null = null
 /** 今開いているファイルの保存 */
@@ -16,7 +17,7 @@ const plain = (text: string) => text.replaceAll('\r\n', '\n')
 const SPLIT = phone ? 600 : 420
 
 /** full: 広い表示を選んでいれば、会話を隠して見せる */
-export interface Shown { path: string; from?: string; mode: 'text' | 'diff'; line?: number; commit?: string; full?: boolean }
+export interface Shown { path: string; from?: string; mode: 'text' | 'diff'; line?: number; commit?: string; full?: boolean; deleted?: boolean }
 type Loaded = { key: string; view?: FileView; diff?: FileDiff; error?: string }
 
 export function Viewer({ folder, shown, version, wide, onWide, onMode, onClose, onSaved, onDraft }: { wide: boolean | null; onWide(): void; folder: string; shown: Shown; version: number; onMode(mode: Shown['mode']): void; onClose(): void; /** 保存したあとに、変更の一覧などを新しくする */ onSaved(): void; /** 保存していない編集ができた、または無くなった */ onDraft(): void }) {
@@ -40,9 +41,12 @@ export function Viewer({ folder, shown, version, wide, onWide, onMode, onClose, 
   const [dirty, setDirty] = useState(false)
   const [outside, setOutside] = useState(false)
   const [problem, setProblem] = useState('')
+  const [downloading, setDownloading] = useState(false)
   const [again, setAgain] = useState(0)
+  const currentKey = useRef(key)
+  currentKey.current = key
 
-  useEffect(() => { setOutside(false); setProblem('') }, [key, again])
+  useEffect(() => { setOutside(false); setProblem(''); setDownloading(false) }, [key, again])
   useEffect(() => {
     let current = true
     const load: Promise<Loaded> = shown.mode === 'diff'
@@ -125,12 +129,28 @@ export function Viewer({ folder, shown, version, wide, onWide, onMode, onClose, 
 
   const discard = () => { work.current?.flush(); work.current = null; setDraft(folder, shown.path, null); setDirty(false); setAgain((x) => x + 1); onDraft() }
   const note = ready?.error ?? diff?.note ?? (view?.kind === 'none' ? view.note : '')
+  const missing = !!ready?.error || (shown.mode === 'diff' && !!shown.deleted)
+  const canDownload = phone && !shown.commit && !missing
+  const download = async () => {
+    if (!canDownload || downloading) return
+    const active = key
+    setDownloading(true)
+    setProblem('')
+    try {
+      await web.download(folder, shown.path)
+    } catch (error) {
+      if (currentKey.current === active) setProblem(error instanceof Error ? error.message : String(error))
+    } finally {
+      if (currentKey.current === active) setDownloading(false)
+    }
+  }
   return (
     <section class="viewer" ref={frame} aria-label={shown.path}>
       <div class="head">
         {phone && <button class="icon" aria-label="戻る" onClick={onClose}><Icon name="back" /></button>}
         <h1 title={shown.path}>{shown.path.split(/[\\/]/).at(-1)}{dirty && view && <i class="unsaved" title="保存していません" />}</h1>
         {shown.commit ? <span>{shown.commit.slice(0, 7)} での変更</span> : <div class="seg"><button aria-pressed={shown.mode === 'text'} onClick={() => onMode('text')}>内容</button><button aria-pressed={shown.mode === 'diff'} onClick={() => onMode('diff')}>差分</button></div>}
+        {canDownload && <button class="icon" title="ダウンロード" aria-label="ダウンロード" disabled={downloading || !ready} onClick={() => { void download() }}><Icon name="download" /></button>}
         {wide !== null && <button class="icon" title={wide ? '会話と並べて表示' : '広く表示'} aria-label={wide ? '会話と並べて表示' : '広く表示'} onClick={onWide}><Icon name={wide ? 'split' : 'widen'} /></button>}
         {!phone && <>
           {dirty && view && <><button class="icon" title="編集を取り消して、保存されている内容に戻す" aria-label="編集を取り消す" onClick={discard}><Icon name="undo" /></button>
@@ -141,7 +161,11 @@ export function Viewer({ folder, shown, version, wide, onWide, onMode, onClose, 
       {problem && <div class="warn strip" role="alert">{problem}</div>}
       {view?.kind === 'text' && view.locked && !phone && <p class="locked">{view.locked}</p>}
       {split && <div class="sides"><span>変更前{shown.from && `（${shown.from}）`}</span><span>変更後</span></div>}
-      {note ? <p class="empty">{note}</p> : view?.kind === 'image' ? <div class="pic"><img src={view.url} alt={shown.path} /></div> : <div class="edit" ref={place} />}
+      {note ? (
+        canDownload && view?.kind === 'none'
+          ? <div class="viewer-note"><p class="empty">{note}</p><button class="sub download-btn" disabled={downloading} onClick={() => { void download() }}><Icon name="download" />{downloading ? '準備しています…' : 'このファイルをダウンロード'}</button></div>
+          : <p class="empty">{note}</p>
+      ) : view?.kind === 'image' ? <div class="pic"><img src={view.url} alt={shown.path} /></div> : <div class="edit" ref={place} />}
     </section>
   )
 }

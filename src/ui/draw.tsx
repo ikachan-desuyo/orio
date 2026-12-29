@@ -1,11 +1,11 @@
 import { useEffect, useState } from 'preact/hooks'
 import { ADETAILER_DENOISE, ADETAILER_MODELS, adetailerDenoiseError, DRAW_FALLBACKS, DRAW_NUMBERS, DRAW_PRESETS, drawNumberError, type DrawNumber, type DrawRequest, type DrawSettings, type DrawState, type DrawWorkflowField } from '../shared.ts'
 import { hub, phone } from './api.ts'
+import { createDrawGallery, drawGalleryView, showMoreDrawImages, switchDrawFolder, updateDrawImages } from './draw-gallery.mts'
 import { THUMB_SIDE } from './lazy-image.ts'
 import { Icon, useLazyImage } from './parts.tsx'
 
 const FOLDER = 'generated_images'
-const MAX_THUMBS = 24
 export type DrawForm = { prompt: string; negative: string; count: number } & Partial<Record<DrawNumber | 'comfyModel' | 'webuiModel' | 'comfyVae' | 'webuiVae' | 'comfySampler' | 'webuiSampler' | 'comfyScheduler' | 'webuiScheduler'
   /** 空なら既定、on か off。SD WebUIだけ */ | 'adetailer' | 'adetailerModel' | 'adetailerDenoise', string>>
 export const DRAW_FORM: DrawForm = { prompt: '', negative: '', count: 1 }
@@ -35,14 +35,19 @@ export function DrawPane({ folder, settings, form, busy, made, active, onForm, o
   onForm(form: DrawForm): void; onOpen(path: string): void; onInsert(path: string): void; onSettings(state: DrawState | null): void; onError(error: unknown): void
 }) {
   const [state, setState] = useState<DrawState | null>(null)
-  const [images, setImages] = useState<string[]>([])
+  const [gallery, setGallery] = useState(() => createDrawGallery(folder))
   const [waiting, setWaiting] = useState(0)
   useEffect(() => { let current = true; hub.drawState().then((x) => { if (current) setState(x) }, (error) => { if (current) onError(error) }); return () => { current = false } }, [busy, settings])
   useEffect(() => {
+    setGallery((before) => switchDrawFolder(before, folder))
     let current = true
-    hub.listFiles(folder, FOLDER).then((all) => { if (current) setImages(all.filter((x) => !x.dir && /\.png$/i.test(x.name)).map((x) => x.path).reverse().slice(0, MAX_THUMBS)) }, () => { if (current) setImages([]) })
+    hub.listFiles(folder, FOLDER).then(
+      (all) => { if (current) setGallery((before) => updateDrawImages(before, folder, all)) },
+      () => { if (current) setGallery((before) => updateDrawImages(before, folder, [])) },
+    )
     return () => { current = false }
   }, [folder, made])
+  const { visible: images, remaining } = drawGalleryView(gallery)
   const id = settings.engine
   const engine = state?.engines.find((x) => x.id === id)
   const custom = id === 'comfy' && !!settings.workflow
@@ -153,6 +158,7 @@ export function DrawPane({ folder, settings, form, busy, made, active, onForm, o
         {!phone && state?.engines.some((x) => x.ours) && !busy && <button class="link" title="Orioが起動したものを止めて、GPUのメモリーを空けます" onClick={() => hub.quitDraw().then(() => hub.drawState()).then(setState).catch(onError)}>止める</button>}
         {!phone && <button class="icon" title="画像の設定" aria-label="画像の設定" onClick={() => onSettings(state)}><Icon name="settings" /></button>}</div>
       <div class="thumbs">{images.map((x) => <Thumb key={x} folder={folder} path={x} active={active === x} onOpen={onOpen} onInsert={onInsert} />)}</div>
+      {remaining > 0 && <button type="button" class="sub draw-more" onClick={() => setGallery((before) => showMoreDrawImages(before))}>もっと見る（あと{remaining}枚）</button>}
       {!images.length && <p class="empty">作った画像は、このフォルダーの {FOLDER} に入ります。</p>}
     </div>
   )

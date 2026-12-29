@@ -2,9 +2,11 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import http from 'node:http'
 import path from 'node:path'
+import { pipeline } from 'node:stream/promises'
 import zlib from 'node:zlib'
 import * as webpush from 'web-push'
 import type { HubEvent, PhoneDevice, PushResult, PushState } from '../shared.ts'
+import { DownloadError, MAX_DOWNLOAD } from './files.ts'
 import type { Hub } from './hub.ts'
 
 // 同じPC名で動くほかのアプリとCookieが混ざらないように（Cookieはポートが違っても共有される）、Orio専用の名前にする
@@ -22,6 +24,23 @@ const PING_MS = 20_000
  * この時間が過ぎれば通知が戻る
  */
 const FRONT_MS = 50_000
+/** ダウンロード用の使い捨てトークンの有効時間 */
+const DOWNLOAD_TTL_MS = 60_000
+/** 同時に覚えておく使い捨てトークンの上限 */
+const MAX_DOWNLOAD_TOKENS = 100
+/** ダウンロード時のファイル名の見出し。日本語や記号も正しく渡し、改行などの混入を防ぐ */
+export function contentDisposition(name: string): string {
+  const raw = String(name ?? '').split(/[\\/]/).at(-1)!.replace(/[\x00-\x1f\x7f]+/g, '').trim()
+  const clean = !raw || raw === '.' || raw === '..' ? 'download' : raw
+  const safeAscii = clean.replace(/[^\x20-\x7e]|["\\;]/g, '_')
+  const ext = path.extname(safeAscii)
+  const stem = safeAscii.slice(0, safeAscii.length - ext.length)
+  const fallback = /^[_\s.]*$/.test(stem)
+    ? `download${ext && /^[.][A-Za-z0-9_-]+$/.test(ext) ? ext : ''}`
+    : safeAscii
+  const encoded = encodeURIComponent(clean).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)
+  return `attachment; filename="${fallback}"; filename*=UTF-8''${encoded}`
+}
 /** Accept-Encoding に gzip があり、q=0 で断っていないか */
 export function acceptsGzip(header: string | string[] | undefined): boolean {
   const value = Array.isArray(header) ? header.join(',') : header ?? ''
@@ -55,6 +74,7 @@ const wantsApproval = (x: Saved) => x.notifyApproval !== false
 const wantsDone = (x: Saved) => x.notifyDone === true
 interface Config { enabled: boolean; devices: Saved[]; vapid?: { publicKey: string; privateKey: string } }
 interface Client { response: http.ServerResponse; device: string; pending: Map<string, HubEvent> }
+interface DownloadToken { device: string; folder: string; path: string; until: number }
 const digest = (text: string) => crypto.createHash('sha256').update(text).digest('hex')
 
 /** 通知を送ってよい先。ブラウザーの正規の配信先だけにする */
@@ -112,6 +132,12 @@ export class PhoneServer {
   #front = new Map<string, number>()
   /** 前に出ている扱いを続ける時間（テストで短くする） */
   frontMs = FRONT_MS
+  /** ダウンロード用の使い捨てトークン（鍵はSHA-256）。メモリだけに持つ */
+  #downloads = new Map<string, DownloadToken>()
+  /** ダウンロード用トークンの有効時間（テストで短くする） */
+  downloadTtlMs = DOWNLOAD_TTL_MS
+  /** ダウンロードできるファイルの上限（テストで小さくする） */
+  maxDownload = MAX_DOWNLOAD
   /** Tailscaleでの名前。これ以外の名前で来た呼び出しは断る */
   publicOrigin = ''
 
@@ -138,8 +164,9 @@ export class PhoneServer {
     }
     const server = http.createServer((request, response) => {
       this.#handle(request, response).catch((error) => {
-        if (!response.headersSent) this.#json(response, error instanceof Refused ? error.code : 500, { ok: false, error: String(error?.message ?? error) })
-        else response.end()
+        const code = error instanceof Refused || error instanceof DownloadError ? error.code : 500
+        if (!response.headersSent) this.#json(response, code, { ok: false, error: String(error?.message ?? error) })
+        else response.destroy()
       })
     })
     await new Promise<void>((resolve, reject) => {
@@ -156,6 +183,7 @@ export class PhoneServer {
     this.#server = null
     this.#pairing = null
     this.#front.clear()
+    this.#downloads.clear()
     clearInterval(this.#timer)
     for (const x of this.#clients) x.response.end()
     if (server) await new Promise<void>((resolve) => { server.close(() => resolve()); server.closeAllConnections() })
@@ -171,6 +199,7 @@ export class PhoneServer {
     this.#config.devices = this.#config.devices.filter((x) => x.id !== id)
     this.#save()
     this.#front.delete(id)
+    for (const [key, entry] of this.#downloads) if (entry.device === id) this.#downloads.delete(key)
     for (const x of this.#clients) if (x.device === id) x.response.end()
   }
 
@@ -208,10 +237,12 @@ export class PhoneServer {
     const origins = [`http://127.0.0.1:${this.port}`, ...(this.publicOrigin ? [this.publicOrigin] : [])]
     const host = (request.headers.host ?? '').replace(/:\d+$/, '').toLowerCase()
     if (!origins.some((x) => new URL(x).hostname === host)) throw new Refused(403, 'この名前では開けません。')
-    const url = new URL(request.url ?? '/', 'http://x').pathname
+    const parsed = new URL(request.url ?? '/', 'http://x')
+    const url = parsed.pathname
 
     if (request.method === 'GET') {
       if (url === '/api/events') return this.#stream(request, response)
+      if (url === '/api/download') return this.#download(request, response, parsed.searchParams.get('token') ?? '')
       const asset = this.#assets.get(url === '/' ? '/index.html' : url)
       if (!asset) throw new Refused(404, 'ありません。')
       response.writeHead(200, { 'Content-Type': asset.type, 'Content-Encoding': 'gzip', 'Cache-Control': 'no-cache' })
@@ -222,10 +253,14 @@ export class PhoneServer {
     // 別のページから勝手に操作されないようにする
     if (request.headers['x-orio'] !== '1' || (request.headers.origin && !origins.includes(request.headers.origin))) throw new Refused(403, 'この画面からは呼べません。')
     if (url === '/api/pair') return this.#pair(await this.#body(request, 2000), response)
-    if (url !== '/api/call' && url !== '/api/push') throw new Refused(404, 'ありません。')
+    if (url !== '/api/call' && url !== '/api/push' && url !== '/api/download') throw new Refused(404, 'ありません。')
     const device = this.#device(request)
     if (!device) throw new Refused(401, 'このスマホは登録されていません。')
     if (Date.now() - device.lastSeen > 60_000) { device.lastSeen = Date.now(); this.#save() }
+    if (url === '/api/download') {
+      const data = await this.#body(request, 16_000)
+      return this.#prepareDownload(device, data, response)
+    }
     if (url === '/api/push') {
       const data = await this.#body(request, 4000)
       try {
@@ -279,6 +314,72 @@ export class PhoneServer {
     this.#config.devices.push({ id: crypto.randomUUID(), name: String(data.name ?? '').slice(0, 40) || 'スマホ', createdAt: now, lastSeen: now, hash: digest(token) })
     this.#save()
     this.#json(response, 200, { ok: true }, { 'Set-Cookie': `${COOKIE}=${token}; Max-Age=31536000; Path=/; HttpOnly; Secure; SameSite=Strict` })
+  }
+
+  #pruneDownloads(now = Date.now()) {
+    for (const [key, entry] of this.#downloads) if (entry.until <= now) this.#downloads.delete(key)
+  }
+
+  /** ファイルの妥当性を確かめてから、1回限りのダウンロード用トークンを返す */
+  async #prepareDownload(device: Saved, data: { folder?: unknown; path?: unknown }, response: http.ServerResponse) {
+    const info = await this.hub.resolveDownload(data.folder, data.path, this.maxDownload)
+    const now = Date.now()
+    this.#pruneDownloads(now)
+    if (this.#downloads.size >= MAX_DOWNLOAD_TOKENS) {
+      const oldest = this.#downloads.keys().next().value
+      if (oldest !== undefined) this.#downloads.delete(oldest)
+    }
+    const token = crypto.randomBytes(32).toString('base64url')
+    this.#downloads.set(digest(token), { device: device.id, folder: data.folder as string, path: data.path as string, until: now + this.downloadTtlMs })
+    this.#json(response, 200, { ok: true, value: { token, name: info.name, size: info.size } })
+  }
+
+  /** 使い捨てトークンを検証して、ファイルをストリームで返す */
+  async #download(request: http.IncomingMessage, response: http.ServerResponse, token: string) {
+    const device = this.#device(request)
+    if (!device) throw new Refused(401, 'このスマホは登録されていません。')
+    if (Date.now() - device.lastSeen > 60_000) { device.lastSeen = Date.now(); this.#save() }
+    const now = Date.now()
+    this.#pruneDownloads(now)
+    if (!token || token.length > 200) throw new Refused(403, 'ダウンロードの有効期限が切れているか、使えません。')
+    const key = digest(token)
+    const entry = this.#downloads.get(key)
+    if (!entry || entry.until <= now || entry.device !== device.id) {
+      if (entry && entry.until <= now) this.#downloads.delete(key)
+      throw new Refused(403, 'ダウンロードの有効期限が切れているか、使えません。')
+    }
+    // 1回だけ使えるように、ファイルを開く前に消費する
+    this.#downloads.delete(key)
+    const info = await this.hub.resolveDownload(entry.folder, entry.path, this.maxDownload)
+    let handle: fs.promises.FileHandle | null = null
+    try {
+      try {
+        handle = await fs.promises.open(info.file, 'r')
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') throw new DownloadError(404, `ファイルが見つかりません: ${entry.path}`)
+        throw error
+      }
+      const stat = await handle.stat()
+      if (stat.isDirectory()) throw new DownloadError(400, 'フォルダーはダウンロードできません。')
+      if (!stat.isFile()) throw new DownloadError(400, 'このファイルはダウンロードできません。')
+      if (stat.size > this.maxDownload) throw new DownloadError(413, `大きすぎるためダウンロードできません（${(stat.size / 1e6).toFixed(1)}MB）。`)
+      const stream = handle.createReadStream()
+      handle = null
+      response.writeHead(200, {
+        'Content-Type': 'application/octet-stream',
+        'Content-Disposition': contentDisposition(info.name),
+        'Content-Length': String(stat.size),
+        'Cache-Control': 'no-store',
+        'Content-Security-Policy': "default-src 'none'; sandbox",
+      })
+      try {
+        await pipeline(stream, response)
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException)?.code !== 'ERR_STREAM_PREMATURE_CLOSE') throw error
+      }
+    } finally {
+      if (handle) await handle.close().catch(() => {})
+    }
   }
 
   // ---------------------------------------------------------------- スマホの通知

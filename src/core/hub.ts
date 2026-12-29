@@ -9,7 +9,7 @@ import { clip, type Adapter, type Sink } from './adapter.ts'
 import { DESK, Desk, IMAGE_SETTINGS } from './desk.ts'
 import { DRAW_DEFAULTS, ENGINES, Painter } from './draw.ts'
 import { handoffMemo, handoffTitle, nextRules, readRange } from './handoff.ts'
-import { allFiles, changes, commit, createFile, diff, gitDir, HIDDEN, history, locate, readFile, renameFile, saveNew, search, writeFile } from './files.ts'
+import { allFiles, changes, commit, createFile, diff, DownloadError, gitDir, HIDDEN, history, locate, readFile, renameFile, resolveDownload, saveNew, search, writeFile } from './files.ts'
 import { act, touchesFiles } from './git.ts'
 import { browse, checkPlace, makeFolder } from './places.ts'
 import { fileRisk, isInside } from './risk.ts'
@@ -327,6 +327,12 @@ export class Hub implements HubApi {
   async allFiles(folder: string) { this.#known(folder); return allFiles(folder) }
   async search(folder: string, text: string) { this.#known(folder); return search(folder, text) }
   async readFile(folder: string, relative: string) { this.#known(folder); return readFile(folder, relative) }
+  /** スマホからダウンロードするファイルの場所と大きさを確かめる。開いているフォルダーの中だけを通す */
+  async resolveDownload(folder: unknown, relative: unknown, maxSize?: number) {
+    if (typeof folder !== 'string' || !this.#store.settings.recent.includes(folder)) throw new DownloadError(403, '開いていないフォルダーです。')
+    if (typeof relative !== 'string') throw new DownloadError(400, 'ファイルの指定が正しくありません。')
+    return resolveDownload(folder, relative, maxSize)
+  }
   async writeFile(folder: string, relative: string, text: string, stamp: string) { this.#known(folder); return writeFile(folder, relative, text, stamp) }
   async createFile(folder: string, relative: string, dir: boolean) { this.#known(folder); return createFile(folder, relative, dir) }
   async renameFile(folder: string, from: string, to: string) { this.#known(folder); return renameFile(folder, from, to) }

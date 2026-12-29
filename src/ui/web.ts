@@ -10,6 +10,8 @@ export const web: Bridge & {
   /** choose は、何を知らせるか（許可待ち、作業の完了と確認待ち）を、この端末について変える */
   /** test は、この端末にだけテスト通知を送り、配信サービスが受け取ったかを last に入れて返す */
   push(action: 'status' | 'unsubscribe' | 'test' | { subscribe: PushSubscriptionJSON } | { choose: { approval?: boolean; done?: boolean } }): Promise<PushState>
+  /** 作業フォルダー内のファイルをダウンロードする（使い捨てトークンを受け取ってからGETで取得する） */
+  download(folder: string, path: string): Promise<void>
 } = (() => {
   const events = new Set<(event: HubEvent) => void>()
   const states = new Set<(state: 'ok' | 'lost' | 'unpaired') => void>()
@@ -99,6 +101,24 @@ export const web: Bridge & {
       } catch { reply = { ok: false, error: 'PCのOrioにつながりません。' } }
       if (!reply.ok) throw new Error(reply.error)
       return reply.value as PushState
+    },
+    async download(folder, filePath) {
+      let reply: Reply
+      try {
+        const response = await post('/api/download', { folder, path: filePath })
+        if (response.status === 401) { refused = true; source?.close(); tell('unpaired') }
+        reply = await response.json()
+      } catch { reply = { ok: false, error: 'PCのOrioにつながりません。' } }
+      if (!reply.ok) throw new Error(reply.error)
+      const { token, name } = reply.value as { token: string; name: string }
+      const a = document.createElement('a')
+      a.href = `/api/download?token=${encodeURIComponent(token)}`
+      a.download = name
+      a.rel = 'noopener'
+      a.style.display = 'none'
+      document.body.append(a)
+      a.click()
+      setTimeout(() => a.remove(), 0)
     },
   }
 })()

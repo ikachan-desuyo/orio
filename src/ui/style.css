@@ -206,6 +206,7 @@ dialog.find{margin-top:7px;padding:8px;width:min(560px,calc(100vw - 40px))}
 .work{display:flex;flex-direction:column;overflow:hidden}.panes{flex:1;display:flex;min-height:0}.panes>.main{flex:1}
 .grip{width:5px;cursor:col-resize;background:var(--line);touch-action:none}.grip:hover{background:var(--ac)}
 .viewer{height:100%;display:flex;flex-direction:column}.edit,.pic{flex:1;min-height:0;overflow:auto}.pic{display:grid;place-items:center;padding:16px}.pic img{max-width:100%}
+.viewer-note{display:flex;flex-direction:column;align-items:flex-start;gap:12px;padding:14px 12px}.viewer-note .empty{padding:0}.download-btn{display:inline-flex;align-items:center;gap:8px}
 .seg{display:flex;border:1px solid var(--line);border-radius:8px;overflow:hidden;flex:none}.seg button{padding:3px 11px;font-size:13px;color:var(--mute)}.seg button[aria-pressed=true]{background:var(--soft);color:var(--ink);font-weight:700}
 .change{--state:#e2c08d;display:flex;align-items:center;gap:7px;width:100%;min-height:28px;padding-right:8px;border-radius:5px;text-align:left;white-space:nowrap}.change:hover{background:color-mix(in srgb,var(--soft) 55%,transparent)}.change[aria-pressed=true]{background:var(--soft)}
 .change.conflict,.file.conflict{--state:#ff8a80}.change.added{--state:#8fd3a3}.change.deleted{--state:#f0a099}.change.renamed{--state:#6fb3d9}.change.deleted .name{text-decoration:line-through}
@@ -325,6 +326,7 @@ select.chip{background:var(--pane);cursor:pointer}select.chip option{background:
 .drawstate{display:flex;align-items:center;gap:4px;color:var(--mute);font-size:12px}.drawstate span{flex:1}.thumbs{display:grid;grid-template-columns:repeat(auto-fill,minmax(100px,1fr));gap:6px}
 .thumb{position:relative}.thumb>button:first-child{display:block;width:100%;aspect-ratio:1;border-radius:7px;overflow:hidden;background:var(--bg);border:1px solid var(--line)}.thumb.on>button:first-child{border-color:var(--ac)}.thumb img{width:100%;height:100%;object-fit:cover;display:block}
 .thumb .put{position:absolute;right:4px;bottom:4px;padding:2px 8px;border-radius:5px;background:var(--pane);font-size:12px;opacity:0}.thumb:hover .put,.thumb .put:focus-visible,.phone .thumb .put{opacity:1}
+.draw-more{width:100%;min-height:34px;padding:6px 12px;font-size:13px}.phone .draw-more{font-size:inherit}
 dialog.folders{width:min(560px,calc(100vw - 20px));--pad:14px}.folders .at{display:flex;align-items:center;gap:6px}.folders .at b{overflow-wrap:anywhere;font-size:13px}.folders .warn{margin:8px 0}.places{height:min(46dvh,420px);overflow:auto;margin:8px 0;border-block:1px solid var(--line)}.places button{display:flex;align-items:center;gap:10px;width:100%;min-height:46px;padding:6px 8px;text-align:left}.places button:hover{background:var(--soft)}.places span{flex:1;overflow-wrap:anywhere}.places small{display:block;color:var(--mute)}.folders form input{width:100%;min-height:44px;padding:0 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg)}
 dialog:has(.form){max-height:92vh;overflow:auto}
 /* どの画面にいても出す許可待ち（スマホは浮かせ、PCは下で帯にする） */
