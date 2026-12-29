@@ -27,6 +27,18 @@ async function answer(text) {
     tell({ sessionUpdate: 'tool_call', toolCallId: 'r', name: 'read_file', kind: 'read', status: 'in_progress', title: 'File a.txt', ...file('a.txt') })
     tell({ sessionUpdate: 'tool_call_update', toolCallId: 'r', kind: 'read', status: 'completed', rawOutput: 'hello' })
     say('答え')
+  } else if (text.includes('いつもだけ')) {
+    // 1回だけの許可が無く、許すといつまでも残る選択肢しかない確認
+    const call = { toolCallId: `a${++step}`, name: 'run_command', kind: 'execute', title: 'ls', rawInput: { CommandLine: 'ls' } }
+    tell({ sessionUpdate: 'tool_call', status: 'pending', ...call })
+    const id = String(++next)
+    const { outcome } = await new Promise((resolve) => { answers.set(id, resolve); write({ id, method: 'session/request_permission', params: { sessionId: session, toolCall: call, options: [{ optionId: 'always', kind: 'allow_always' }, { optionId: 'deny', kind: 'reject_once' }] } }) })
+    say(String(outcome.optionId ?? outcome.outcome))
+  } else if (text.includes('選択肢なし')) {
+    const call = { toolCallId: `n${++step}`, name: 'run_command', kind: 'execute', title: 'ls', rawInput: { CommandLine: 'ls' } }
+    const id = String(++next)
+    const { outcome } = await new Promise((resolve) => { answers.set(id, resolve); write({ id, method: 'session/request_permission', params: { sessionId: session, toolCall: call, options: [{ optionId: 'deny', kind: 'reject_once' }] } }) })
+    say(String(outcome.optionId ?? outcome.outcome))
   } else if (text.includes('コマンド')) {
     // 「コマンド: 文面 @ 場所」で、動かすコマンドと場所を選べる
     const [line = 'rm -rf x', cwd] = (text.split('コマンド: ')[1] ?? '').split(' @ ').map((x) => x.trim()).filter(Boolean)

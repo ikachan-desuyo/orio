@@ -1804,7 +1804,7 @@ test('画像: 止まっているSD WebUIのADetailerは、フォルダーで確�
 
 // ---------------------------------------------------------------- 任せる範囲
 
-const TRUST_OFF = { services: [], current: false, folders: [], kinds: [], claudeRules: [] }
+const TRUST_OFF = { services: [], current: false, folders: [], kinds: [], claudeRules: [], skipAll: false }
 
 test('任せる範囲: 既定では任せず、場所・種類・守る場所・規則を見分ける', () => {
   const root = path.join(temp, 'trust-unit'), folder = path.join(root, 'work'), data = path.join(root, 'data')
@@ -1862,7 +1862,7 @@ test('任せる範囲: 設定の確かめ、保存、解除', (t) => {
   assert.throws(() => hub.setTrust({ kinds: ['delete'] }), /操作/)
   assert.throws(() => hub.setTrust({ services: ['other'] }), /AI/)
   hub.setTrust({ services: ['claude'], kinds: ['edit'], current: true, folders: [extra], claudeRules: ['Bash(npm test)'] })
-  assert.deepEqual(make().state().settings.trust, { services: ['claude'], kinds: ['edit'], current: true, folders: [extra], claudeRules: ['Bash(npm test)'] })
+  assert.deepEqual(make().state().settings.trust, { services: ['claude'], kinds: ['edit'], current: true, folders: [extra], claudeRules: ['Bash(npm test)'], skipAll: false })
   hub.clearTrust()
   assert.deepEqual(make().state().settings.trust, TRUST_OFF)
 })

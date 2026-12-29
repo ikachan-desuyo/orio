@@ -19,7 +19,7 @@ export interface Trust {
   protect: string[]
 }
 
-export const TRUST_DEFAULTS: TrustSettings = { services: [], current: false, folders: [], kinds: [], claudeRules: [] }
+export const TRUST_DEFAULTS: TrustSettings = { services: [], current: false, folders: [], kinds: [], claudeRules: [], skipAll: false }
 const KINDS: TrustKind[] = ['read', 'edit', 'auto', 'dev', 'commands', 'image', 'orio']
 const SERVICE_IDS: ServiceId[] = ['codex', 'claude', 'gemini', 'venice', 'copilot', 'muse']
 /** どのフォルダーの中でも、許可の設定やGitの中身なので、自動では触らせない */
@@ -130,6 +130,10 @@ export function checkTrust(patch: Partial<TrustSettings>, now: TrustSettings, da
     for (const rule of rules) { const problem = checkRule(rule); if (problem) throw new Error(problem) }
     next.claudeRules = [...new Set(rules)]
   }
+  if (patch.skipAll !== undefined) {
+    if (typeof patch.skipAll !== 'boolean') throw new Error('操作確認を省略する設定の指定が正しくありません。')
+    next.skipAll = patch.skipAll
+  }
   return next
 }
 
@@ -143,5 +147,6 @@ export function loadTrust(value: unknown): TrustSettings {
     folders: list<string>(x.folders, (y) => typeof y === 'string' && path.isAbsolute(y)),
     kinds: list<TrustKind>(x.kinds, (y) => KINDS.includes(y as TrustKind)),
     claudeRules: list<string>(x.claudeRules, (y) => typeof y === 'string' && !checkRule(y)),
+    skipAll: x.skipAll === true,
   }
 }

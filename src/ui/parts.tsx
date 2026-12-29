@@ -5,7 +5,7 @@ import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } fro
 import { resolveMarkdownImage } from '../file-images.mts'
 import { resolveMarkdownLink } from '../file-links.mts'
 import { progressSummary } from '../progress.mts'
-import { SERVICES, type SessionMeta, type UserItem } from '../shared.ts'
+import { SERVICES, SKIP_ALL_REASON, type SessionMeta, type UserItem } from '../shared.ts'
 import type { ApprovalItem, HandoffItem, Item, PlanItem, ProgressStep, QuestionItem, ThoughtItem, ToolItem } from '../shared.ts'
 import { hub, phone } from './api.ts'
 import { earlierBoundary, historyStart, rowId, visibleConversation } from './conversation-window.mts'
@@ -292,7 +292,7 @@ export function TaskProgress({ steps }: { steps: ProgressStep[] }) {
 }
 
 /** 任せた範囲で確かめずに許可したものの、1行の記録 */
-const AutoApproval = ({ item }: { item: ApprovalItem }) => <p class="auto" title={item.detail}>任せた範囲で許可: {item.title}</p>
+const AutoApproval = ({ item }: { item: ApprovalItem }) => <p class="auto" title={item.detail}>{item.reason === SKIP_ALL_REASON ? SKIP_ALL_REASON : '任せた範囲で許可'}: {item.title}</p>
 
 /** 続けて並ぶ作業過程（道具・思考・自動許可）を、1つの折りたたみにまとめる。閉じていても、動いている時間と失敗は見える */
 function WorkGroup({ items }: { items: WorkItem[] }) {

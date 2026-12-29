@@ -228,7 +228,7 @@ export class MuseAdapter implements Adapter {
         return void send(choices.once)
       }
       if (!choices.once && !choices.session) return void send(choices.no)
-      const answer = await sink.approve({ title: shown.title, detail: shown.detail, risk: shown.risk, reason: x.reviewerReason ? `Muse Codeの判定: ${String(x.reviewerReason).slice(0, 300)}` : '', canRemember: !!choices.session && !!choices.once && !x.protectedWrite })
+      const answer = await sink.approve({ title: shown.title, detail: shown.detail, risk: shown.risk, reason: x.reviewerReason ? `Muse Codeの判定: ${String(x.reviewerReason).slice(0, 300)}` : '', canRemember: !!choices.session && !!choices.once && !x.protectedWrite, noOnce: !choices.once })
       if (answer === 'no' || signal.aborted) return void send(choices.no)
       // 続けて使うシェルの場所が動いたかもしれないので、この実行の間は、コマンドを自動では許可しない
       if (movesFolder(command)) moved = true

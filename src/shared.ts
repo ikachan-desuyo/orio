@@ -226,7 +226,14 @@ export interface TrustSettings {
   kinds: TrustKind[]
   /** Claude Code の許可の規則。例 Bash(npm run test:*) */
   claudeRules: string[]
+  /**
+   * Orioの操作確認をすべて省略する。ほかの選択が空でも、すべてのAIとOrio自身の確認を、その都度「今回だけ許可」で進める。
+   * AI側にいつまでも残る許可は足さない。PCの設定画面からだけ入れられ、スマホからは解除だけができる
+   */
+  skipAll: boolean
 }
+/** 操作確認をすべて省略する設定で許可したときに、記録に残す理由 */
+export const SKIP_ALL_REASON = '共通設定で許可'
 export interface Settings {
   palette: Palette; service: ServiceId; recent: string[]; models: Partial<Record<ServiceId, ModelChoice>>; draw: DrawSettings; trust: TrustSettings
   /** 新しいタスクのサービスを、利用枠の残りで選ぶ。タスクごとに手で変えられる */

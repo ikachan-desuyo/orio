@@ -94,11 +94,17 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
       return out({ id: 'a2', method: 'item/fileChange/requestApproval', params: { threadId: 't1', turnId: 'u1', itemId: 'f1' } })
     }
     if (text.includes('質問して')) return out({ id: 'q1', method: 'item/tool/requestUserInput', params: { threadId: 't1', turnId: 'u1', questions: [{ id: 'q', header: '選ぶ', question: 'どれにしますか', options: [{ label: 'A', description: '' }] }] } })
+    if (text.includes('権限を足して')) return out({ id: 'p1', method: 'item/permissions/requestApproval', params: { threadId: 't1', turnId: 'u1', permissions: { fileSystem: { write: [params.cwd] } } } })
+    if (text.includes('拡張の確認')) return out({ id: 'e1', method: 'mcpServer/elicitation/request', params: { threadId: 't1', serverName: 'other', message: '進めますか', ...(text.includes('URL') && { mode: 'url', url: 'https://example.test' }) } })
+    if (text.includes('知らない問い合わせ')) return out({ id: 'x1', method: 'item/unknown/requestApproval', params: { threadId: 't1', turnId: 'u1' } })
     if (text.includes('確認して')) { approval = 'a1'; return out({ id: 'a1', method: 'item/commandExecution/requestApproval', params: { threadId: 't1', turnId: 'u1', itemId: 'c1', command: 'del C:\\other\\x.txt', cwd: params.cwd } }) }
     say('実行しました ' + sandboxes.join(','))
   }
   if (id === 'a1' && result) say('判断 ' + result.decision)
   if (id === 'a2' && result) say('変更 ' + result.decision)
+  if (id === 'p1' && result) say('権限 ' + (result.scope ?? 'なし'))
+  if (id === 'e1' && result) say('拡張 ' + result.action)
+  if (id === 'x1') say('未対応 ' + (result ? 'ok' : 'error'))
   if (id === 'q1' && result) say('答え ' + JSON.stringify(result.answers))
 })
 function end(status = 'completed') { out({ method: 'turn/completed', params: { threadId: 't1', turn: { id: 'u1', status, items: [] } } }) }

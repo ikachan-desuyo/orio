@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import {
   adetailerDenoiseError, DRAW_NUMBERS, DRAW_PRESETS, drawNumberError, type DrawEngine, type DrawNumber, type DrawRequest, type DrawSettings, type DrawSize, SERVICES, VIEWS, type ShowRequest, type ApprovalItem, type AttentionKind,type FileEntry, type GitAction, type HandoffItem, type HubApi, type HubEvent, type ImageInput, type Item, type Message, type ModelInfo,
-  type Links, type ModelChoice, pickService, type Question, type QuestionItem, type Sender, type ServiceId, type ServiceLimits, type Session, type SessionMeta, type Settings, type ThoughtItem, type ToolItem, type TrustSettings, type Work,
+  type Links, type ModelChoice, pickService, type Question, type QuestionItem, type Sender, type ServiceId, type ServiceLimits, type Session, type SessionMeta, type Settings, type ThoughtItem, type ToolItem, type TrustSettings, type Work, SKIP_ALL_REASON,
 } from '../shared.ts'
 import { clip, type Adapter, type Sink } from './adapter.ts'
 import { DESK, Desk, IMAGE_SETTINGS } from './desk.ts'
@@ -1157,13 +1157,18 @@ export class Hub implements HubApi {
       activity: (activity) => { if (alive() && this.#store.get(id).status === 'running') this.#patch(id, { activity: activity.slice(0, 80) }) },
       progress: (steps) => { if (alive()) this.#patch(id, { progress: steps.length ? steps : undefined }) },
       notice: (text) => { if (text && alive()) this.#put(id, { type: 'notice', level: 'info', text }) },
-      approve: async (request) => {
+      approve: async ({ noOnce, ...request }) => {
         if (!alive()) return 'no'
         endThought()
+        // 操作確認をすべて省略する設定。その都度「今回だけ許可」として進め、続けて残る許可は返さない
+        if (this.#store.settings.trust.skipAll === true && !noOnce) {
+          this.#put<ApprovalItem>(id, { type: 'approval', status: 'approved', ...request, canRemember: false, auto: true, reason: SKIP_ALL_REASON })
+          return 'once'
+        }
         const item = this.#put<ApprovalItem>(id, { type: 'approval', status: 'waiting', ...request })
         return (await wait(item, '許可を待っています')) ?? 'no'
       },
-      allowed: (request) => {
+      allowed: ({ noOnce: _, ...request }) => {
         if (alive()) this.#put<ApprovalItem>(id, { type: 'approval', status: 'approved', canRemember: false, auto: true, ...request })
       },
       question: async (questions: Question[]) => {

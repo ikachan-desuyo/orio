@@ -41,6 +41,10 @@ async function turn(turnId, text) {
   } else if (text.includes('書き込んで')) {
     const picked = await ask({ kind: 'fileAccess', access: 'write', path: 'x.txt', toolName: 'write_file' }, choices)
     say(picked)
+  } else if (text.includes('会話中だけ')) {
+    // 1回だけの許可が無い確認
+    const picked = await ask({ kind: 'shell', command: 'ls' }, choices.filter((x) => x.scope !== 'once' || x.decision === 'reject'))
+    say(String(picked))
   } else if (text.includes('断れない')) {
     const picked = await ask({ kind: 'shell', command: 'ls' }, [choices[0]])
     say(String(picked))

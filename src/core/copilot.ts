@@ -172,7 +172,7 @@ export class CopilotAdapter implements Adapter {
         sink.allowed({ ...describeCall(folder, call), reason: DEV_REASON })
         return { outcome: { outcome: 'selected', optionId: once.optionId } }
       }
-      const answer = await sink.approve({ ...describeCall(folder, call), reason: '', canRemember: !!always && !!once })
+      const answer = await sink.approve({ ...describeCall(folder, call), reason: '', canRemember: !!always && !!once, noOnce: !once })
       if (answer === 'no' || signal.aborted) return no()
       // 続けて使うシェルの場所が動いたかもしれないので、この実行の間は、コマンドを自動では許可しない
       if (movesFolder(command)) moved = true

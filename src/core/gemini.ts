@@ -164,7 +164,7 @@ export class GeminiAdapter implements Adapter {
         sink.allowed({ ...describe(folder, call), reason: DEV_REASON })
         return { outcome: { outcome: 'selected', optionId: once.optionId } }
       }
-      const answer = await sink.approve({ ...describe(folder, call), reason: '', canRemember: !!always && !!once })
+      const answer = await sink.approve({ ...describe(folder, call), reason: '', canRemember: !!always && !!once, noOnce: !once })
       if (answer === 'no' || signal.aborted) return no()
       if (movesFolder(command)) moved = true
       return { outcome: { outcome: 'selected', optionId: (answer === 'session' ? always ?? once : once ?? always)!.optionId } }

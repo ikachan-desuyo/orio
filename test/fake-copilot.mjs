@@ -16,10 +16,11 @@ const opened = () => ({
   models: { currentModelId: model, availableModels: [{ modelId: 'gpt-x', name: 'GPT X' }, { modelId: 'claude-y', name: 'Claude Y' }] },
   configOptions: [{ id: 'effort', name: 'Effort', category: 'thought_level', type: 'select', currentValue: 'medium', options: [{ value: 'low', name: 'Low' }, { value: 'medium', name: 'Medium' }, { value: 'high', name: 'High' }] }],
 })
-const ask = (call) => new Promise((resolve) => {
+const ALL = [{ optionId: 'yes', kind: 'allow_once', name: 'Yes' }, { optionId: 'always', kind: 'allow_always', name: 'Always' }, { optionId: 'no', kind: 'reject_once', name: 'No' }]
+const ask = (call, options = ALL) => new Promise((resolve) => {
   const id = String(++next)
   answers.set(id, resolve)
-  write({ id, method: 'session/request_permission', params: { sessionId: session, toolCall: call, options: [{ optionId: 'yes', kind: 'allow_once', name: 'Yes' }, { optionId: 'always', kind: 'allow_always', name: 'Always' }, { optionId: 'no', kind: 'reject_once', name: 'No' }] } })
+  write({ id, method: 'session/request_permission', params: { sessionId: session, toolCall: call, options } })
 })
 
 async function answer(text) {
@@ -34,6 +35,10 @@ async function answer(text) {
     tell({ sessionUpdate: 'tool_call', ...call })
     const { outcome } = await ask(call)
     tell({ sessionUpdate: 'tool_call_update', toolCallId: call.toolCallId, status: outcome.optionId === 'yes' || outcome.optionId === 'always' ? 'completed' : 'failed', rawOutput: outcome.optionId === 'no' ? 'The user rejected this tool call' : 'ok' })
+    say(String(outcome.optionId ?? outcome.outcome))
+  } else if (text.includes('いつもだけ')) {
+    // 1回だけの許可が無く、許すといつまでも残る選択肢しかない確認
+    const { outcome } = await ask({ toolCallId: `a${++step}`, title: 'ls', kind: 'execute', status: 'pending', rawInput: { command: 'ls' } }, ALL.filter((x) => x.kind !== 'allow_once'))
     say(String(outcome.optionId ?? outcome.outcome))
   } else if (text.includes('コマンド')) {
     // 「コマンド: 文面」で、動かすコマンドを選べる

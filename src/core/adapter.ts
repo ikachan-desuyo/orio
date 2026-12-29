@@ -2,7 +2,11 @@ import type { Limit, ModelInfo, ProgressStep, Question, Risk, ToolItem } from '.
 import type { DeskAccess } from './desk.ts'
 import type { Trust } from './trust.ts'
 
-export interface ApprovalRequest { title: string; detail: string; reason: string; risk: Risk; canRemember: boolean }
+export interface ApprovalRequest {
+  title: string; detail: string; reason: string; risk: Risk; canRemember: boolean
+  /** 「今回だけ許可」が選べず、許可すると続けて残る許可になる。操作確認をすべて省略する設定でも、自動では許可せずに確かめる */
+  noOnce?: boolean
+}
 
 /** サービスごとの違いを吸収して、中心部分に伝える相手 */
 export interface Sink {
@@ -17,6 +21,7 @@ export interface Sink {
   activity(text: string): void
   progress(steps: ProgressStep[]): void
   notice(text: string): void
+  /** 操作確認をすべて省略する設定のときは、確かめずに「共通設定で許可」と記録して 'once' を返す（noOnce のときを除く） */
   approve(request: ApprovalRequest): Promise<'once' | 'session' | 'no'>
   /** 任せた範囲なので確かめずに許可したことを、記録に残す */
   allowed(request: Omit<ApprovalRequest, 'canRemember'>): void
